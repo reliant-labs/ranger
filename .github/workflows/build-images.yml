@@ -60,14 +60,14 @@ jobs:
       ref: ${{ steps.ref.outputs.ref }}
       digest: ${{ steps.ref.outputs.digest }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@v4
 
       - name: Install forge
         # The version comes from the project at run time — go.mod's forge, the
@@ -145,7 +145,7 @@ jobs:
         # repository's image the same provenance as a cosign attestation. On
         # Enterprise Cloud, drop this condition (and the next step).
         if: ${{ !github.event.repository.private }}
-        uses: actions/attest-build-provenance@v1
+        uses: actions/attest-build-provenance@v4
         with:
           subject-name: ${{ steps.ref.outputs.image }}
           subject-digest: ${{ steps.ref.outputs.digest }}
@@ -211,13 +211,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # A job is a fresh runner, and installing forge compiles it — so this
       # job needs Go even though it only scans. From go.mod, never a literal:
       # the runner's preinstalled Go is older than go.mod's `go` directive
       # sooner or later, and `go install` then refuses before forge exists.
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
 
@@ -277,7 +277,7 @@ jobs:
 
       - name: Restore the vulnerability database
         id: vulndb
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ${{ env.FORGE_VULN_DB_DIR }}
           key: forge-vulndb-v6-${{ steps.vulndb-key.outputs.day }}
@@ -307,7 +307,7 @@ jobs:
         # Under today's key, whatever the scan found, once the refresh left a
         # current database in place; never after an exact hit.
         if: always() && steps.vulndb-pull.outcome == 'success'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: ${{ env.FORGE_VULN_DB_DIR }}
           key: forge-vulndb-v6-${{ steps.vulndb-key.outputs.day }}

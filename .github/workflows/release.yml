@@ -64,14 +64,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           # Full history, for `forge lint`: it grades a new rule by the forge
           # pin the project came from, read from git history. A depth-1 clone
           # would grade by the pin alone, unlike the checkout that was
           # reviewed.
           fetch-depth: 0
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
       - name: Install forge
@@ -96,7 +96,7 @@ jobs:
               exit 1 ;;
           esac
           go install "$forge/cmd/forge@${v}"
-      - uses: arduino/setup-task@v2
+      - uses: arduino/setup-task@v3
         with:
           version: 3.x
           repo-token: ${{ secrets.GITHUB_TOKEN }}
@@ -121,7 +121,7 @@ jobs:
           set -o pipefail
           task test -- -json ./... | tee test.json >/dev/null
           forge ci verify-test-run --from test.json --gate-json gates/test.json
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: gates
@@ -134,8 +134,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
       - name: Install forge
@@ -198,8 +198,8 @@ jobs:
       promotion-id: ${{ steps.deploy.outputs.promotion-id }}
       next-current: ${{ steps.capture.outputs.current }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
       - name: Install forge
@@ -224,7 +224,7 @@ jobs:
               exit 1 ;;
           esac
           go install "$forge/cmd/forge@${v}"
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: gates
           path: gates/
@@ -258,8 +258,8 @@ jobs:
     outputs:
       promotion-id: ${{ steps.deploy.outputs.promotion-id }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
       - name: Install forge
@@ -284,7 +284,7 @@ jobs:
               exit 1 ;;
           esac
           go install "$forge/cmd/forge@${v}"
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: gates
           path: gates/
