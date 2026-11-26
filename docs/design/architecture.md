@@ -110,8 +110,15 @@ tokens (cannot express load-driven split/merge).
   `JobSpec.balancer_params`. Pure functions make every balancer testable in
   a simulator (`ranger sim`, `pkg/balancer/sim`) without a database.
 * **Load sources** (`internal/loadsource`). Interface returning per-slice
-  load for a job. `slicelet` (default): the latest per-slice report from each
-  task (table `task_load_reports`). `prometheus`: per-task utilization from a
+  load for a job. `slicelet` (default): the per-slice reports tasks send with
+  every heartbeat (table `task_load_reports`, a short history), summed over a
+  window — the job's `rebalance_interval`, or `load_source_params.window` —
+  with each task's window anchored at its newest report and one common
+  divisor, so keys that moved mid-window add up. Rejected: measuring one
+  heartbeat (5s) of load, as v0.1 did — at modest request rates its sampling
+  noise exceeds `min_imbalance` and weighted-move chases it forever
+  (`docs/simulation.md`); and a slicelet-side sliding window, which every
+  client SDK would have to reimplement. `prometheus`: per-task utilization from a
   PromQL query, spread over that task's slices proportionally to key-space
   width — coarser, cannot find a hot slice, useful when apps will not
   report. `none`: every slice weighs its key-space width.
@@ -141,7 +148,7 @@ tokens (cannot express load-driven split/merge).
 |---|---|
 | `jobs` | forge entity. `namespace`, `name` (unique together), `spec JSONB` (`JobSpec`), managed timestamps. Deleting a job deletes it (no soft delete) and cascades to its tasks, load reports, assignments and lease; recreating the name makes a new job id whose generations restart. |
 | `tasks` | `(job_id, task_id)` PK, `incarnation`, `started_at` (orders incarnations: an older process heartbeating under a newer one's task id is refused as superseded), `address`, `capacity`, `zone`, `labels JSONB`, `state` (`ACTIVE`/`DRAINING`), `applied_generation`, `registered_at`, `last_heartbeat_at`. Liveness = `last_heartbeat_at > now() - task_ttl`. |
-| `task_load_reports` | `(job_id, task_id)` PK — the latest report only: `generation` the report was measured against, `window_start`, `window_end`, `payload BYTEA` (proto `LoadReport`). |
+| `task_load_reports` | `(job_id, task_id, window_end)` PK — one row per reported window, pruned by the task's next heartbeat after `ranger.load_report_max_age`; a report replaces earlier ones of its task whose window it overlaps. `generation` the report was measured against, `window_start`, `window_end`, `payload BYTEA` (proto `LoadReport`). |
 | `assignments` | `(job_id, generation)` PK, `payload BYTEA` (proto `Assignment`, slices encoded column-wise in a `SliceTable`), stats (`imbalance`, `key_churn`, `total_load`, `slice_count`, `task_count`, `balancer`, `reason`), `leader`, `epoch`, `created_at`. History is pruned to the last `history_limit` generations. |
 | `job_leases` | `job_id` PK, `holder`, `epoch BIGINT`, `expires_at`. |
 | `api_keys` | hashed keys with a role and an optional job scope, `last_used_at` (see Security). No foreign key to `jobs`: a scoped key outlives its job and then authorizes nothing. |

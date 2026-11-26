@@ -180,6 +180,48 @@ func sortU(xs []uint64) {
 	}
 }
 
+// TestProfileDensityPrecisionNextToHotKey is the regression test for a
+// cancellation bug: the profile's sweep kept one running density sum, so a
+// one-key slice carrying a hot key (density ~1e4 per key) left a rounding
+// residue of ~1e-12 per key behind it, swamping the true density of the wide
+// cold slices after it (~1e-13 per key). Every slice from there to the end
+// of the key space was then modelled as idle or as many times hotter than it
+// was; weighted-move merged real load onto one task for dozens of rounds
+// (sim scenario hotkey-10/t100/r3 went from imbalance 3.3 to 19).
+func TestProfileDensityPrecisionNextToHotKey(t *testing.T) {
+	const hot = keyspace.Size / 3
+	var load []keyspace.RangeLoad
+	var want []float64
+	var ranges []keyspace.Range
+	add := func(lo, hi uint64, l float64, reps int) {
+		for range reps {
+			load = append(load, rl(lo, hi, l/float64(reps)))
+		}
+		ranges = append(ranges, keyspace.Range{Start: lo, End: hi})
+		want = append(want, l)
+	}
+	// Cold slices of 1/1000 of the key space, the hot key alone in a slice of
+	// width 1 replicated three times, then cold slices to the end.
+	step := keyspace.Size / 1000
+	lo := uint64(0)
+	for lo+step <= hot {
+		add(lo, lo+step, 900, 1)
+		lo += step
+	}
+	add(lo, hot, 900*float64(hot-lo)/float64(step), 1)
+	add(hot, hot+1, 1e5/3*3, 3)
+	for lo = hot + 1; lo < keyspace.Size; lo += step {
+		hi := min(lo+step, keyspace.Size)
+		add(lo, hi, 900*float64(hi-lo)/float64(step), 1)
+	}
+	got := NewLoadProfile(load).Project(ranges)
+	for i := range want {
+		if math.Abs(got[i]-want[i]) > 1e-6*max(want[i], 1) {
+			t.Fatalf("range %d %v: projected %v, reported %v", i, ranges[i], got[i], want[i])
+		}
+	}
+}
+
 func TestProjectLoadMisalignedSlices(t *testing.T) {
 	// Load was measured against 2 slices; the assignment now has 4.
 	slices := make([]keyspace.Slice, 4)

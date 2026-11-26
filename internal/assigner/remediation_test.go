@@ -484,7 +484,7 @@ func TestChangedRebalanceIntervalTakesEffectPromptly(t *testing.T) {
 	hourly := &jobsv1.JobSpec{RebalanceInterval: durationpb.New(time.Hour)}
 	lw.setJobs(testJob(hourly))
 	var loadReads atomic.Int64
-	lw.m.ListLoadReportsFunc = func(context.Context, string) ([]store.LoadReport, error) {
+	lw.m.ListLoadReportsFunc = func(context.Context, string, time.Duration) ([]store.LoadReport, error) {
 		loadReads.Add(1)
 		return nil, nil
 	}

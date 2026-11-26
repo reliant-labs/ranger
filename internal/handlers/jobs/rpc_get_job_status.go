@@ -13,6 +13,7 @@ import (
 	sharedv1 "github.com/reliant-labs/ranger/gen/shared/v1"
 	"github.com/reliant-labs/ranger/internal/handlers/access"
 	"github.com/reliant-labs/ranger/internal/jobspec"
+	"github.com/reliant-labs/ranger/internal/loadsource"
 	"github.com/reliant-labs/ranger/internal/store"
 	"github.com/reliant-labs/ranger/pkg/keyspace"
 )
@@ -64,14 +65,21 @@ func (s *Service) GetJobStatus(
 	if err != nil {
 		return nil, svcerr.Wrap(err)
 	}
-	reports, err := s.deps.Store.ListLoadReports(ctx, job.ID)
+	// Each task's load is its rate over the window the slicelet load source
+	// balances on, so the status shows what the balancer sees.
+	maxAge := s.deps.Config.GetRanger().GetLoadReportMaxAge().AsDuration()
+	if maxAge <= 0 {
+		maxAge = store.DefaultLoadReportRetention
+	}
+	window, err := loadsource.LoadWindow(settings.LoadSourceParams, settings.RebalanceInterval, maxAge)
+	if err != nil || settings.LoadSource != loadsource.Default {
+		window = min(settings.RebalanceInterval, maxAge)
+	}
+	reports, err := s.deps.Store.ListLoadReports(ctx, job.ID, window)
 	if err != nil {
 		return nil, svcerr.Wrap(err)
 	}
-	loads := make(map[string]float64, len(reports))
-	for _, r := range reports {
-		loads[r.TaskID] = loadRate(r)
-	}
+	loads := loadRates(reports)
 
 	sort.Slice(tasks, func(i, j int) bool { return tasks[i].TaskID < tasks[j].TaskID })
 	for _, t := range tasks {
@@ -125,18 +133,26 @@ func dupInPrefix(reps []keyspace.Replica, j int) bool {
 	return false
 }
 
-// loadRate is a task's reported load as a per-second rate over its report's
-// window; 0 when the window is empty.
-func loadRate(r store.LoadReport) float64 {
-	window := r.WindowEnd.Sub(r.WindowStart).Seconds()
-	if window <= 0 {
-		return 0
+// loadRates is each task's reported load as a per-second rate over the
+// windows of its reports: total load over total reported time. Reports with
+// an empty window are skipped.
+func loadRates(reports []store.LoadReport) map[string]float64 {
+	load, secs := map[string]float64{}, map[string]float64{}
+	for _, r := range reports {
+		window := r.WindowEnd.Sub(r.WindowStart).Seconds()
+		if window <= 0 {
+			continue
+		}
+		for _, rl := range keyspace.LoadFromProto(r.Report) {
+			load[r.TaskID] += rl.Load
+		}
+		secs[r.TaskID] += window
 	}
-	var sum float64
-	for _, rl := range keyspace.LoadFromProto(r.Report) {
-		sum += rl.Load
+	out := make(map[string]float64, len(secs))
+	for task, sec := range secs {
+		out[task] = load[task] / sec
 	}
-	return sum / window
+	return out
 }
 
 // jobToWire projects a store job onto the wire message.

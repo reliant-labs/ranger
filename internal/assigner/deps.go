@@ -24,6 +24,6 @@ type Store interface {
 	PublishAssignment(ctx context.Context, lease store.Lease, a *sharedv1.Assignment, historyLimit int) (store.AssignmentMeta, error)
 	ListTasks(ctx context.Context, jobID string) ([]store.Task, error)
 	DeleteStaleTasks(ctx context.Context, jobID string, before time.Time) (int, error)
-	ListLoadReports(ctx context.Context, jobID string) ([]store.LoadReport, error)
+	ListLoadReports(ctx context.Context, jobID string, within time.Duration) ([]store.LoadReport, error)
 	ListenJobEvents(ctx context.Context, fn func(jobID string, event store.JobEvent)) error
 }

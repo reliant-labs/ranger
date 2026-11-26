@@ -338,6 +338,10 @@ fmt.Println(tr.MeanImbalance(5, 20), tr.MaxChosenChurn())
 ```
 
 `sim.Run` checks `balancer.CheckResult` every round. Workloads: `Uniform`,
-`Zipf`, `ShiftingHotspot`, `Mix`. Import `pkg/balancer/weightedmove` (blank) to
+`Zipf`, `HotKey`, `HotRange`, `ShiftingHotspot`, `Mix`; `Config.Noise` samples
+measurements as request counts and `Config.WindowRounds` averages several
+rounds of them. `tr.Equilibrium(sim.DefaultCriteria())` reports rounds to
+equilibrium; `sim.RunScenario` adds the lower bound. The `ranger sim` command
+and [`simulation.md`](simulation.md) cover the scenario catalog. Import `pkg/balancer/weightedmove` (blank) to
 register the built-in. A custom balancer implements `balancer.Balancer` and
 calls `balancer.Register` from `init`.

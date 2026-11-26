@@ -28,7 +28,7 @@ import (
 // cmd/ranger/cmd/root.go consumes it; forge never edits this file. Return
 // nil (the default) for no extra commands.
 func userCommands(deps Deps) []*cobra.Command {
-	return []*cobra.Command{newAPIKeyCmd(deps)}
+	return []*cobra.Command{newAPIKeyCmd(deps), newSimCmd(deps)}
 }
 
 // newAPIKeyCmd builds `ranger apikey`: the bootstrap path for credentials.

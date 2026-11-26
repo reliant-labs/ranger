@@ -204,7 +204,7 @@ computed when it **published** the current generation, from the load it saw
 then. A generation produced without any measured load (the bootstrap, or a
 membership change before the first load report) reports 1 and a reason ending
 in `[no load measured: …]`. Each task's `load` is its
-latest load report. Compare the tasks' `load` values for the imbalance right
+rate over the load window (its reports in the last `rebalance_interval`). Compare the tasks' `load` values for the imbalance right
 now. `ListGenerations` shows each generation's reason, imbalance and key churn.
 
 ## 6. Watch it adapt

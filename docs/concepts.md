@@ -52,6 +52,7 @@ config block are held to the same ceilings at startup.
 | `history_limit` | at most 10,000 | history is kept in Postgres, one full assignment per generation |
 | `min_replicas`, `max_replicas` | at most 16 | each replica multiplies the assignment's size and every task's work |
 | `balancer_params` slices per task (`merge_`, `split_`, `bootstrap_slices_per_task`) | at most 10,000; total slices at most `max_total_slices` | bounds the balancer's memory and the assignment's size |
+| `load_source_params.window` (slicelet) | 1s to the server's `ranger.load_report_max_age` (default 5m) | reports older than that are pruned, so a longer window would read nothing |
 | `load_source_params.timeout` (prometheus) | below half the server's `lease_ttl` (default 3s) | a slow load source must not cost the leader its lease |
 | `load_source_params.url` (prometheus) | the host of the server's `prometheus_url`, or one listed in `ranger.prometheus_allowed_hosts` | the control plane is not a proxy to arbitrary internal addresses |
 
@@ -254,6 +255,11 @@ Balancers are pluggable: a third-party balancer is a package that calls
 one without a database, drive it with `pkg/balancer/sim` (see
 [`sdk-go.md`](sdk-go.md#testing-balancers-in-the-simulator)).
 
+How fast does a skew balance, and where does it stop? `ranger sim` throws
+load skews at a balancer and reports rounds to equilibrium, the plateau against
+its theoretical lower bound, churn and oscillation:
+[`simulation.md`](simulation.md).
+
 ## Load
 
 A Slicelet counts the cost you give `RecordLoad(key, cost)` per slice and sends
@@ -266,6 +272,24 @@ look hot on the wrong task.
 Load is reported against slice boundaries of the generation the task measured
 under, and the control plane re-projects it onto the current slices (uniform
 density inside a reported range; unreported keys assume the mean density).
+
+The balancer sees load **over a window**, not one heartbeat. Every heartbeat's
+report is kept (pruned after `ranger.load_report_max_age`, 5m by default), and
+the default `slicelet` load source sums each task's reports over the job's
+`rebalance_interval` — what the next rebalance acts on — divided by one
+common duration, so keys that moved mid-window add up correctly. Set
+`load_source_params.window` (e.g. `"3m"`) to measure over longer than the
+rebalance interval: a longer window averages measurement noise down, at the
+price of reacting to a shift later.
+
+The window matters because a load measurement is a sample. With `RecordLoad(key,
+1)` per request, a task that serves λ requests in a window reports λ ± √λ, so
+even a perfectly even job measures an imbalance of about 1 + √(2 ln N / λ) over
+N tasks — 1.10 at λ = 1,000 for 100 tasks. Whenever that exceeds
+`min_imbalance` (1.05 by default), weighted-move keeps moving keys to chase the
+noise. Keep λ (requests per task per window) in the thousands, or raise
+`min_imbalance` above that floor. [`simulation.md`](simulation.md) has the
+measurements and tuning guidance.
 
 ## Fail static
 

@@ -104,7 +104,7 @@ func statusStore() *store.MockService {
 			{TaskID: "c", Incarnation: "i3", Address: "c:1", Capacity: 1, State: store.TaskStateActive, HeartbeatAge: 15 * time.Second, LastHeartbeatAt: start},
 		}, nil
 	}
-	m.ListLoadReportsFunc = func(context.Context, string) ([]store.LoadReport, error) {
+	m.ListLoadReportsFunc = func(context.Context, string, time.Duration) ([]store.LoadReport, error) {
 		return []store.LoadReport{
 			{TaskID: "a", WindowStart: start, WindowEnd: start.Add(10 * time.Second), Report: &sharedv1.LoadReport{
 				Slices: []*sharedv1.SliceLoad{{Start: 0, End: half, Load: 30}, {Start: half, End: 1 << 63, Load: 20}},
@@ -312,7 +312,7 @@ func TestGetJobStatus_Errors(t *testing.T) {
 			m.ListTasksFunc = func(context.Context, string) ([]store.Task, error) { return nil, boom }
 		}, connect.CodeInternal},
 		{"load reports failure", statusReq(), func(m *store.MockService) {
-			m.ListLoadReportsFunc = func(context.Context, string) ([]store.LoadReport, error) { return nil, boom }
+			m.ListLoadReportsFunc = func(context.Context, string, time.Duration) ([]store.LoadReport, error) { return nil, boom }
 		}, connect.CodeInternal},
 	}
 	for _, tc := range tests {
@@ -404,7 +404,7 @@ func TestGetJobStatus_SliceCountsLargeAssignment(t *testing.T) {
 		}
 		return append(out, store.Task{TaskID: "unassigned"}), nil
 	}
-	st.ListLoadReportsFunc = func(context.Context, string) ([]store.LoadReport, error) { return nil, nil }
+	st.ListLoadReportsFunc = func(context.Context, string, time.Duration) ([]store.LoadReport, error) { return nil, nil }
 	resp, err := statusSvc(t, st).GetJobStatus(t.Context(), statusReq())
 	if err != nil {
 		t.Fatal(err)

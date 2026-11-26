@@ -9,7 +9,7 @@ schema ConfigSecretRef:
     key: str
 
 # forge:section schema AppConfigRanger
-# forge:hash=586b3593677588a71bd18d94d65c9bd6c1efdbda86fc6a6fa97659b58fc98c10
+# forge:hash=594f42eb911a29babd6633c1fe6adda3c5d4a5c384534cc07e8632e3c5eb7c0e
 # AppConfigRanger is the ranger block (RangerConfig) — author its values in config.k as `ranger.<field> = ...`.
 schema AppConfigRanger:
     # Default interval between load-driven rebalances of a job (JobSpec.rebalance_interval overrides it). Membership changes are handled immediately regardless.
@@ -26,7 +26,7 @@ schema AppConfigRanger:
     replica_id: str = ""
     # How often each replica lists jobs, tries to take the leases of unled ones and stops driving deleted ones.
     sweep_interval: str = "2s"
-    # The slicelet load source ignores a task's load report older than this.
+    # How long tasks' load reports are kept: the slicelet load source ignores older ones, the heartbeat prunes them, and no job's load window may be longer.
     load_report_max_age: str = "5m"
     # Base URL of the Prometheus HTTP API the prometheus load source queries when a job's load_source_params name no url, e.g. http://prometheus:9090.
     prometheus_url: str = ""

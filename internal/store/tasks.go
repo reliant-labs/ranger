@@ -20,11 +20,18 @@ const taskColumns = `job_id, task_id, incarnation, address, capacity, zone, labe
 	registered_at, started_at, last_heartbeat_at, EXTRACT(EPOCH FROM (now() - last_heartbeat_at))::float8`
 
 // Heartbeat registers or refreshes a task of a job and, in the same
-// transaction, stores its latest load report when load is non-nil.
+// transaction, records its load report when load is non-nil.
 //
-// A heartbeat under a new incarnation replaces the task's row, resets
-// registered_at and drops the previous incarnation's load report — but only
-// when the new incarnation is the newer process. Incarnations are ordered by
+// Load reports are kept as a short history, one row per reported window, so
+// the load source can measure over a window longer than one heartbeat. A new
+// report replaces any earlier report of the task whose window overlaps it (a
+// window the slicelet re-sent folded into a later one after a heartbeat whose
+// reply was lost), and the task's reports older than load_report_max_age are
+// pruned. Reports of a previous incarnation are kept until they age out: they
+// measured real load on the keys the task served.
+//
+// A heartbeat under a new incarnation replaces the task's row and resets
+// registered_at — but only when the new incarnation is the newer process. Incarnations are ordered by
 // HeartbeatInput.StartedAt: the heartbeat replaces the stored incarnation
 // when its StartedAt is later than the stored one (a stored row without one
 // counts as oldest; a heartbeat without one counts as older than any stored
@@ -32,7 +39,7 @@ const taskColumns = `job_id, task_id, incarnation, address, capacity, zone, labe
 // incarnation has been silent for StaleAfter. Otherwise it is refused:
 // HeartbeatResult.Superseded is set and nothing is written, so a zombie
 // process still heartbeating under its replacement's task id can neither
-// flip the row back and forth nor overwrite its load report. When neither
+// flip the row back and forth nor record load. When neither
 // side carries a StartedAt (two old SDKs) the newcomer wins, as before.
 //
 // The returned HeartbeatResult.Changed tells the assigner whether membership
@@ -114,11 +121,6 @@ func (s *service) Heartbeat(ctx context.Context, jobID string, in HeartbeatInput
 			res.IncarnationChanged = old.Incarnation != in.Incarnation
 			res.Changed = res.IncarnationChanged || old.Address != in.Address || old.Zone != in.Zone ||
 				old.Capacity != in.Capacity || old.State != in.State
-			if res.IncarnationChanged {
-				if _, err := s.deps.DB.Exec(ctx, `DELETE FROM task_load_reports WHERE job_id = $1 AND task_id = $2`, jobID, in.TaskID); err != nil {
-					return err
-				}
-			}
 			row = s.deps.DB.QueryRow(ctx, `UPDATE tasks SET incarnation = $3, address = $4, capacity = $5, zone = $6,
 					labels = $7::jsonb, state = $8, applied_generation = $9,
 					registered_at = CASE WHEN incarnation = $3 THEN registered_at ELSE now() END,
@@ -141,11 +143,17 @@ func (s *service) Heartbeat(ctx context.Context, jobID string, in HeartbeatInput
 			if load.GetWindowEnd() != nil {
 				we = load.GetWindowEnd().AsTime()
 			}
+			// Drop what the new report supersedes (an overlapping window)
+			// and what has aged out, then record it.
+			if _, err := s.deps.DB.Exec(ctx, `DELETE FROM task_load_reports WHERE job_id = $1 AND task_id = $2
+				AND (window_end > COALESCE($3::timestamptz, now()) OR reported_at < now() - make_interval(secs => $4))`,
+				jobID, in.TaskID, ws, s.loadReportRetention().Seconds()); err != nil {
+				return err
+			}
 			_, err = s.deps.DB.Exec(ctx, `INSERT INTO task_load_reports (job_id, task_id, generation, window_start, window_end, payload, reported_at)
 				VALUES ($1, $2, $3, COALESCE($4::timestamptz, now()), COALESCE($5::timestamptz, now()), $6, now())
-				ON CONFLICT (job_id, task_id) DO UPDATE SET generation = EXCLUDED.generation,
-					window_start = EXCLUDED.window_start, window_end = EXCLUDED.window_end,
-					payload = EXCLUDED.payload, reported_at = now()`,
+				ON CONFLICT (job_id, task_id, window_end) DO UPDATE SET generation = EXCLUDED.generation,
+					window_start = EXCLUDED.window_start, payload = EXCLUDED.payload, reported_at = now()`,
 				jobID, in.TaskID, int64(load.GetGeneration()), ws, we, payload)
 			if err != nil {
 				return err
@@ -246,14 +254,16 @@ func (s *service) DeleteStaleTasks(ctx context.Context, jobID string, before tim
 	return int(n), nil
 }
 
-// ListLoadReports returns the latest load report of every task of the job
-// that has one, ordered by task id. A report whose payload cannot be decoded
-// is skipped with a warning: load is advisory, and one bad row must not stall
-// the rebalance sweep.
-func (s *service) ListLoadReports(ctx context.Context, jobID string) ([]LoadReport, error) {
+// ListLoadReports returns the load reports of the job's tasks received within
+// the last within (by the database's clock; within <= 0 means every stored
+// report), ordered by task id and then window. A report whose payload cannot
+// be decoded is skipped with a warning: load is advisory, and one bad row
+// must not stall the rebalance sweep.
+func (s *service) ListLoadReports(ctx context.Context, jobID string, within time.Duration) ([]LoadReport, error) {
 	rows, err := s.deps.DB.Query(ctx, `SELECT task_id, generation, window_start, window_end, payload, reported_at,
 			EXTRACT(EPOCH FROM (now() - reported_at))::float8
-		FROM task_load_reports WHERE job_id = $1 ORDER BY task_id`, jobID)
+		FROM task_load_reports WHERE job_id = $1 AND ($2 <= 0 OR reported_at > now() - make_interval(secs => $2))
+		ORDER BY task_id, window_end`, jobID, within.Seconds())
 	if err != nil {
 		return nil, fmt.Errorf("store: list load reports %s: %w", jobID, err)
 	}
@@ -308,4 +318,17 @@ func scanTask(r rowScanner) (Task, error) {
 		}
 	}
 	return t, nil
+}
+
+// DefaultLoadReportRetention is how long load reports are kept when the
+// configuration does not say (ranger.load_report_max_age).
+const DefaultLoadReportRetention = 5 * time.Minute
+
+// loadReportRetention is how long a task's load reports are kept: the
+// configured load_report_max_age, past which the load source ignores them.
+func (s *service) loadReportRetention() time.Duration {
+	if d := s.deps.Config.GetRanger().GetLoadReportMaxAge().AsDuration(); d > 0 {
+		return d
+	}
+	return DefaultLoadReportRetention
 }
