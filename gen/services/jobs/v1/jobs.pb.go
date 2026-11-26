@@ -147,7 +147,7 @@ type JobSpec struct {
 	// How tasks report liveness: "heartbeat" (default).
 	MembershipSource       string           `protobuf:"bytes,8,opt,name=membership_source,json=membershipSource,proto3" json:"membership_source,omitempty"`
 	MembershipSourceParams *structpb.Struct `protobuf:"bytes,9,opt,name=membership_source_params,json=membershipSourceParams,proto3" json:"membership_source_params,omitempty"`
-	// Where load comes from: "slicelet" (default), "prometheus", "none".
+	// Where load comes from: "rangelet" (default), "prometheus", "none".
 	LoadSource       string             `protobuf:"bytes,10,opt,name=load_source,json=loadSource,proto3" json:"load_source,omitempty"`
 	LoadSourceParams *structpb.Struct   `protobuf:"bytes,11,opt,name=load_source_params,json=loadSourceParams,proto3" json:"load_source_params,omitempty"`
 	Consistency      v1.ConsistencyMode `protobuf:"varint,12,opt,name=consistency,proto3,enum=shared.v1.ConsistencyMode" json:"consistency,omitempty"`
@@ -418,8 +418,8 @@ type TaskStatus struct {
 	Live            bool                   `protobuf:"varint,6,opt,name=live,proto3" json:"live,omitempty"`
 	Draining        bool                   `protobuf:"varint,7,opt,name=draining,proto3" json:"draining,omitempty"`
 	LastHeartbeatAt *timestamppb.Timestamp `protobuf:"bytes,8,opt,name=last_heartbeat_at,json=lastHeartbeatAt,proto3" json:"last_heartbeat_at,omitempty"`
-	// Slices and load assigned to the task in the current generation.
-	SliceCount    uint32  `protobuf:"varint,9,opt,name=slice_count,json=sliceCount,proto3" json:"slice_count,omitempty"`
+	// Ranges and load assigned to the task in the current generation.
+	RangeCount    uint32  `protobuf:"varint,9,opt,name=range_count,json=rangeCount,proto3" json:"range_count,omitempty"`
 	Load          float64 `protobuf:"fixed64,10,opt,name=load,proto3" json:"load,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -511,9 +511,9 @@ func (x *TaskStatus) GetLastHeartbeatAt() *timestamppb.Timestamp {
 	return nil
 }
 
-func (x *TaskStatus) GetSliceCount() uint32 {
+func (x *TaskStatus) GetRangeCount() uint32 {
 	if x != nil {
-		return x.SliceCount
+		return x.RangeCount
 	}
 	return 0
 }
@@ -1084,7 +1084,7 @@ const file_services_jobs_v1_jobs_proto_rawDesc = "" +
 	"generation\x12N\n" +
 	"\x15generation_created_at\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\x13generationCreatedAt\x120\n" +
 	"\x05stats\x18\x05 \x01(\v2\x1a.shared.v1.AssignmentStatsR\x05stats\x122\n" +
-	"\x05tasks\x18\x06 \x03(\v2\x1c.services.jobs.v1.TaskStatusR\x05tasks\"\xbe\x02\n" +
+	"\x05tasks\x18\x06 \x03(\v2\x1c.services.jobs.v1.TaskStatusR\x05tasks\"\xcb\x02\n" +
 	"\n" +
 	"TaskStatus\x12\x17\n" +
 	"\atask_id\x18\x01 \x01(\tR\x06taskId\x12 \n" +
@@ -1095,10 +1095,10 @@ const file_services_jobs_v1_jobs_proto_rawDesc = "" +
 	"\x04live\x18\x06 \x01(\bR\x04live\x12\x1a\n" +
 	"\bdraining\x18\a \x01(\bR\bdraining\x12F\n" +
 	"\x11last_heartbeat_at\x18\b \x01(\v2\x1a.google.protobuf.TimestampR\x0flastHeartbeatAt\x12\x1f\n" +
-	"\vslice_count\x18\t \x01(\rR\n" +
-	"sliceCount\x12\x12\n" +
+	"\vrange_count\x18\t \x01(\rR\n" +
+	"rangeCount\x12\x12\n" +
 	"\x04load\x18\n" +
-	" \x01(\x01R\x04load\"\xca\x01\n" +
+	" \x01(\x01R\x04loadR\vslice_count\"\xca\x01\n" +
 	"\x10CreateJobRequest\x12%\n" +
 	"\tnamespace\x18\x01 \x01(\tB\a\xbaH\x04r\x02\x18?R\tnamespace\x12>\n" +
 	"\x04name\x18\x02 \x01(\tB*\xbaH'r%\x10\x01\x18?2\x1f^[a-z0-9]([a-z0-9-]*[a-z0-9])?$R\x04name\x12 \n" +

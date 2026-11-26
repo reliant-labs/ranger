@@ -28,7 +28,7 @@ ranger sim --workload uniform --noise-rate 100 --param min_imbalance=1.3 --json
 
 Output is a table by default; `--json` (everything, recoveries included),
 `--csv` and `--markdown` are the alternatives, and `--trace FILE` writes every
-run's per-round trace (imbalance, the balancer's own estimate, churn, slices,
+run's per-round trace (imbalance, the balancer's own estimate, churn, ranges,
 disturbances) as CSV for plotting. Custom scenarios take `--workload`
 (`uniform`, `zipf`, `hotkey`, `hotrange`, `hotspot`) and the knobs `--zipf-s`,
 `--keys`, `--hot-fraction`, `--hot-width`, `--shift-every`, `--tasks`,
@@ -44,7 +44,7 @@ A round is one `rebalance_interval`. The simulator does what the control plane
 does each interval:
 
 1. Membership changes at the start of a round run a **membership-only** step
-   (slices of departed tasks move to the coldest task; nothing else), as the
+   (ranges of departed tasks move to the coldest task; nothing else), as the
    assigner does the moment a task joins or leaves.
 2. Load is **measured on the assignment tasks were serving** during the
    previous round — the only one the control plane can measure — and **one
@@ -73,7 +73,7 @@ from the real system.
   0 means the bootstrap was already balanced; "never" means not confirmed
   before the run ended.
 - **Lower bound**: no balancer can split a key. The hottest key, with load
-  _h_, lives in one slice whose load its _R_ = min(max*replicas, tasks)
+  _h_, lives in one range whose load its _R_ = min(max*replicas, tasks)
   replicas share equally, so some task carries at least \_h/R*. For equal
   capacities the best possible imbalance is
   `max(1, hottestKeyLoad / meanTaskLoad / R)`. With unequal capacities the
@@ -201,10 +201,10 @@ numbers):
 `TestEquilibriumClosedLoop` (`task sim:e2e`; an `integration`-tagged test in
 `internal/app`, so `task test:integration` and `task ci` run it too) runs the real
 control plane on embedded Postgres, with the real composition graph and API
-keys, ten real Slicelets and a real Clerk. A seeded Zipf generator (s = 0.9
+keys, ten real Rangelets and a real Router. A seeded Zipf generator (s = 0.9
 over 100,000 keys; the hottest key is 4.5% of load against a 10% fair share,
 so the bound is 1.00) sends up to 80,000 requests per wall-clock second.
-The Clerk routes each one and the receiving Slicelet records it. Rebalancing
+The Router routes each one and the receiving Rangelet records it. Rebalancing
 runs every second with weighted-move's defaults, and heartbeats every 200 ms.
 The test uses a 10-second TTL so a busy CI runner does not turn a delayed
 heartbeat into a simulated task loss; the task in the final phase leaves by
@@ -243,7 +243,7 @@ final/bound instead.
 
 **Continuous hot spots are fully fixable.** Half the load on 0.1% of the key
 space (`hotrange`) starts at imbalance 10.5 and is balanced (1.05) in 2 rounds:
-phase 5 splits the hot slices so phase 4 can spread them. When the hot spot
+phase 5 splits the hot ranges so phase 4 can spread them. When the hot spot
 jumps (`hotspot-shift`), each of its five moves is recovered in 3 rounds,
 spending 0.2–5% of the key space.
 
@@ -254,7 +254,7 @@ of budget (20% churn, all forced), and balance is back in 2 rounds with
 replicas. With one replica, scale-out and failure are bound by Zipf 0.8's hot
 key, whose bound rises with the task count.
 
-**Size.** The 1,000-task Zipf 0.8 runs now settle after one round instead of 28. The extra rounds used to spend about 27% cumulative key churn on slice
+**Size.** The 1,000-task Zipf 0.8 runs now settle after one round instead of 28. The extra rounds used to spend about 27% cumulative key churn on range
 cleanup without a material improvement. Both replica settings still finish
 within 0.1% of the lower bound.
 
@@ -263,10 +263,10 @@ within 0.1% of the lower bound.
 The simulator and the closed loop exposed four sources of unnecessary churn.
 
 1. **Load-profile precision bug (fixed).** `balancer.NewLoadProfile` swept
-   reported ranges with one running density sum. A one-key slice holding a hot
-   key is ~10¹⁷ times denser than a wide cold slice, so adding and removing its
+   reported ranges with one running density sum. A one-key range holding a hot
+   key is ~10¹⁷ times denser than a wide cold range, so adding and removing its
    density left a rounding residue larger than every cold density after it.
-   From there to the end of the key space, slices were modeled as idle or as
+   From there to the end of the key space, ranges were modeled as idle or as
    many times hotter than they were. Weighted-move then merged real load onto
    one task for dozens of rounds: `hotkey-10/t100/r3` went from the optimal 3.3
    to 19.2, and the closed loop sat at 1.2–1.7 for 20+ rounds. The sum is now
@@ -276,7 +276,7 @@ The simulator and the closed loop exposed four sources of unnecessary churn.
    kept one row per task, overwritten on every heartbeat, so weighted-move
    balanced on the last `heartbeat_interval` (5s) of load whatever the
    `rebalance_interval` (60s). Reports are now a short history (pruned after
-   `ranger.load_report_max_age`), and the slicelet load source sums them over
+   `ranger.load_report_max_age`), and the rangelet load source sums them over
    the job's `rebalance_interval`, or `load_source_params.window`. All tasks
    contribute to the same time span. The source aligns each task's report
    timestamps to its fastest received heartbeat, so delivery jitter doesn't
@@ -286,13 +286,13 @@ The simulator and the closed loop exposed four sources of unnecessary churn.
    tasks measures an imbalance of about `1 + √(2 ln N / λ)` (`sim.NoiseFloor`),
    where λ is the number of requests per task per window. Before sample-aware
    balancing, the two noisy uniform rows churned 11% and 107% over 60 rounds.
-   Both now have zero churn. The SDK sends `SliceLoad.samples`, the number of
+   Both now have zero churn. The SDK sends `Range.samples`, the number of
    accepted `RecordLoad` calls, and the source clips counts along with the
    load but does not divide counts by time. Weighted-move triggers at the
    larger of `min_imbalance` and `1 + noise_margin × √(2 ln N / λ)`; for
    unequal capacities it uses the expected count at the smallest task's fair
    share. It also rejects moves whose predicted benefit is smaller than the
-   uncertainty of the utilization changes for the slice being moved. When
+   uncertainty of the utilization changes for the range being moved. When
    counts are available, the stopping threshold sits halfway from the trigger
    to 1. This leaves room for the next sample to fluctuate without triggering
    another rebalance. Legacy reports and load sources without counts keep the
@@ -308,7 +308,7 @@ The simulator and the closed loop exposed four sources of unnecessary churn.
    that reduces aggregate utilization spread without raising the peak also
    counts, so a tight budget can relieve tied hot tasks one round at a time.
    The balancer keeps ownership-preserving merges and splits to improve measurement resolution
-   without moving keys. Membership repair and the hard slice-cap path still
+   without moving keys. Membership repair and the hard range-cap path still
    run independently.
 
 ## Tuning
@@ -322,7 +322,7 @@ Measured with the commands shown (100 tasks unless stated).
 | `noise_aware` (`true`), `noise_margin` (1.5)                     | Raise the trigger by the estimated sampling error when counts are available. A larger margin waits for stronger evidence of a skew.                                                                          | At 100 and 1,000 samples/task, the default removes all churn from the noisy uniform cases.                  | `ranger sim --scenario 'uniform-noisy*'`; compare with `--param noise_aware=false`.            |
 | Load window (`load_source_params.window`, sim `--window-rounds`) | A longer window reacts later: a hot spot move is recovered in 3 rounds with a 1-round window, 9 with an 8-round one.                                                                                         | Averages noise down by √rounds: churn spent chasing noise at λ = 100 drops from 56% to 7% of the key space. | `TestLongerWindowAveragesNoise`                                                                |
 | `merge_churn` (1%), `min_improvement` (1%)                       | The budget caps the paid merge pass. The improvement guard avoids spending it at a plateau.                                                                                                                  | `zipf-1.0/t100/r3` now settles in 1 round with 3.1% churn, down from 17 rounds and 17.9% churn.             | `ranger sim --scenario 'zipf-1.0/t100/r3'`; compare with `--param min_improvement=0`.          |
-| `max_replicas`                                                   | Divides the hot-key bound by the replica count. Replicated optima are found in 1–2 rounds.                                                                                                                   | Replicas cost key churn (a new replica loads the slice) and memory on every replica.                        | the matrix, `/r1` vs `/r3` rows                                                                |
+| `max_replicas`                                                   | Divides the hot-key bound by the replica count. Replicated optima are found in 1–2 rounds.                                                                                                                   | Replicas cost key churn (a new replica loads the range) and memory on every replica.                        | the matrix, `/r1` vs `/r3` rows                                                                |
 
 Rules of thumb:
 

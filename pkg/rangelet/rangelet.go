@@ -1,8 +1,8 @@
-// Package slicelet is the server-side half of Ranger (the paper's Slicelet).
-// A job's server process embeds a Slicelet to join the job, learn which keys
+// Package rangelet is the server-side half of Ranger (the paper's Rangelet).
+// A job's server process embeds a Rangelet to join the job, learn which keys
 // it owns, and tell Ranger how much load those keys carry:
 //
-//	sl, err := slicelet.New(slicelet.Config{
+//	sl, err := rangelet.New(rangelet.Config{
 //		Config: rangerclient.Config{
 //			Target: "https://ranger.example.com",
 //			APIKey: key,
@@ -27,15 +27,15 @@
 //
 // Ignoring the ownership API is valid — an application may simply serve
 // whatever reaches it and let Ranger improve its cache hit rate. Heartbeats
-// and load reports are then all the Slicelet does.
+// and load reports are then all the Rangelet does.
 //
 // The lifecycle is New (validate, no network), Start (register, heartbeat and
-// watch in the background), Close (deregister); the Clerk has the same shape.
+// watch in the background), Close (deregister); the Router has the same shape.
 //
-// A Slicelet fails static: if Ranger is unreachable it keeps answering
+// A Rangelet fails static: if Ranger is unreachable it keeps answering
 // ownership queries from the last assignment received, indefinitely, and keeps
 // retrying in the background. It is safe for concurrent use.
-package slicelet
+package rangelet
 
 import (
 	"context"
@@ -59,10 +59,10 @@ import (
 	"github.com/reliant-labs/ranger/pkg/rangerclient"
 )
 
-// ErrSuperseded is what Err returns once Ranger has told this Slicelet that a
+// ErrSuperseded is what Err returns once Ranger has told this Rangelet that a
 // newer process registered under the same TaskID. The older process must stop
 // serving: it no longer owns anything, and exiting is the right response.
-var ErrSuperseded = errors.New("slicelet: superseded by a newer incarnation of this task")
+var ErrSuperseded = errors.New("rangelet: superseded by a newer incarnation of this task")
 
 // DefaultHeartbeatInterval is used until the server states one.
 const DefaultHeartbeatInterval = 5 * time.Second
@@ -75,7 +75,7 @@ const minHeartbeatTimeout = 200 * time.Millisecond
 // heartbeat after failures; older load no longer describes the present.
 const maxCarry = 5 * time.Minute
 
-// Config configures a Slicelet. The embedded rangerclient.Config supplies the
+// Config configures a Rangelet. The embedded rangerclient.Config supplies the
 // connection settings; set Prehashed there if the job uses PREHASHED keys.
 type Config struct {
 	rangerclient.Config
@@ -93,9 +93,9 @@ type Config struct {
 	Labels map[string]string
 }
 
-// Slicelet represents one running task of a job. Create it with New, then
+// Rangelet represents one running task of a job. Create it with New, then
 // Start it.
-type Slicelet struct {
+type Rangelet struct {
 	conn        *rangerconn.Conn
 	watcher     *rangerclient.Watcher
 	pushSub     func(*keyspace.Assignment)
@@ -137,17 +137,17 @@ type carried struct {
 	start time.Time
 }
 
-// New validates cfg and returns a Slicelet. It does not touch the network;
-// call Start. The Slicelet's start time, which orders it against other
+// New validates cfg and returns a Rangelet. It does not touch the network;
+// call Start. The Rangelet's start time, which orders it against other
 // processes using the same TaskID, is taken here.
-func New(cfg Config) (*Slicelet, error) {
+func New(cfg Config) (*Rangelet, error) {
 	switch {
 	case cfg.TaskID == "":
-		return nil, errors.New("slicelet: Config.TaskID is required")
+		return nil, errors.New("rangelet: Config.TaskID is required")
 	case cfg.Address == "":
-		return nil, errors.New("slicelet: Config.Address is required")
+		return nil, errors.New("rangelet: Config.Address is required")
 	case cfg.Capacity < 0:
-		return nil, errors.New("slicelet: Config.Capacity must not be negative")
+		return nil, errors.New("rangelet: Config.Capacity must not be negative")
 	}
 	w, err := rangerclient.NewWatcher(cfg.Config)
 	if err != nil {
@@ -155,7 +155,7 @@ func New(cfg Config) (*Slicelet, error) {
 	}
 	var inc [16]byte
 	if _, err := rand.Read(inc[:]); err != nil {
-		return nil, fmt.Errorf("slicelet: generating incarnation: %w", err)
+		return nil, fmt.Errorf("rangelet: generating incarnation: %w", err)
 	}
 	cfg.Labels = maps.Clone(cfg.Labels)
 	backoff := cfg.Backoff
@@ -171,7 +171,7 @@ func New(cfg Config) (*Slicelet, error) {
 		Backoff:      backoff.Delay,
 	})
 	now := time.Now()
-	s := &Slicelet{
+	s := &Rangelet{
 		conn:        conn,
 		watcher:     w,
 		id:          keyspace.TaskID(cfg.TaskID),
@@ -193,32 +193,32 @@ func New(cfg Config) (*Slicelet, error) {
 
 // Incarnation returns this process's random identity, sent with every
 // heartbeat so Ranger can tell a restarted task from a live one.
-func (s *Slicelet) Incarnation() string { return s.incarnation }
+func (s *Rangelet) Incarnation() string { return s.incarnation }
 
-// StartedAt returns when this Slicelet was created. It is sent with every
+// StartedAt returns when this Rangelet was created. It is sent with every
 // heartbeat: of two processes using one TaskID, Ranger keeps the later one.
-func (s *Slicelet) StartedAt() time.Time { return s.startedAt }
+func (s *Rangelet) StartedAt() time.Time { return s.startedAt }
 
-// Done is closed when the Slicelet stops for good: it was superseded (see
+// Done is closed when the Rangelet stops for good: it was superseded (see
 // Err), or Close was called. Servers select on it to exit.
-func (s *Slicelet) Done() <-chan struct{} { return s.done }
+func (s *Rangelet) Done() <-chan struct{} { return s.done }
 
 // Err returns ErrSuperseded once Ranger has told this process that a newer
 // one registered under the same TaskID, and nil before that (including after
-// an ordinary Close). From then on the Slicelet owns nothing (Owns and
+// an ordinary Close). From then on the Rangelet owns nothing (Owns and
 // Handle report false, OnChange has reported every range released), sends no
 // more heartbeats and does not deregister, so the newer process is not
 // disturbed. The application should stop serving and exit.
-func (s *Slicelet) Err() error {
+func (s *Rangelet) Err() error {
 	if s.superseded.Load() {
 		return ErrSuperseded
 	}
 	return nil
 }
 
-// supersede stops this Slicelet serving because a newer incarnation of its
+// supersede stops this Rangelet serving because a newer incarnation of its
 // TaskID exists. It happens at most once.
-func (s *Slicelet) supersede() {
+func (s *Rangelet) supersede() {
 	if !s.superseded.CompareAndSwap(false, true) {
 		return
 	}
@@ -232,21 +232,21 @@ func (s *Slicelet) supersede() {
 }
 
 // TaskID returns the configured task ID.
-func (s *Slicelet) TaskID() string { return s.cfg.TaskID }
+func (s *Rangelet) TaskID() string { return s.cfg.TaskID }
 
 // Start registers the task and begins heartbeating and watching the
 // assignment in the background. It returns at once and does not require the
 // server to be reachable. The loops stop when ctx is done or Close is
 // called; cancelling ctx does not deregister the task, so shut down with
 // Close. Start may be called once.
-func (s *Slicelet) Start(ctx context.Context) error {
+func (s *Rangelet) Start(ctx context.Context) error {
 	s.lifecycle.Lock()
 	defer s.lifecycle.Unlock()
 	switch {
 	case s.closed:
 		return rangerclient.ErrClosed
 	case s.started:
-		return errors.New("slicelet: already started")
+		return errors.New("rangelet: already started")
 	}
 	if err := s.watcher.Start(ctx); err != nil {
 		return err
@@ -266,7 +266,7 @@ func (s *Slicelet) Start(ctx context.Context) error {
 	return nil
 }
 
-func (s *Slicelet) stopSubscribers() {
+func (s *Rangelet) stopSubscribers() {
 	select {
 	case <-s.subsDone:
 	default:
@@ -275,33 +275,33 @@ func (s *Slicelet) stopSubscribers() {
 }
 
 // Ready blocks until the first assignment has been received, ctx is done, or
-// the Slicelet is closed first. Until then Owns reports false.
-func (s *Slicelet) Ready(ctx context.Context) error { return s.watcher.Ready(ctx) }
+// the Rangelet is closed first. Until then Owns reports false.
+func (s *Rangelet) Ready(ctx context.Context) error { return s.watcher.Ready(ctx) }
 
 // WaitGeneration blocks until the assignment Owns answers from is at least
 // generation gen, without polling. It returns nil at once if it already is,
-// ctx.Err() if ctx ends first, and rangerclient.ErrClosed if the Slicelet stops
+// ctx.Err() if ctx ends first, and rangerclient.ErrClosed if the Rangelet stops
 // following the assignment (Close, or a cancelled Start context) before
 // reaching gen. When it returns nil, Owns, Handle, RecordLoad and OwnedRanges
 // already reflect gen.
-func (s *Slicelet) WaitGeneration(ctx context.Context, gen uint64) error {
+func (s *Rangelet) WaitGeneration(ctx context.Context, gen uint64) error {
 	return s.watcher.WaitGeneration(ctx, gen)
 }
 
-// WaitReleased blocks until this task serves no slice in the newest
+// WaitReleased blocks until this task serves no range in the newest
 // assignment, i.e. Ranger has moved everything away after Drain; it is the
 // signal that it is safe to Close without dropping traffic. It returns nil at
 // once if the task already serves nothing — including before the first
 // assignment arrives, so call Ready first if that matters — ctx.Err() if ctx
-// ends first, and rangerclient.ErrClosed if the Slicelet stops following the
-// assignment while it still serves slices.
-func (s *Slicelet) WaitReleased(ctx context.Context) error {
+// ends first, and rangerclient.ErrClosed if the Rangelet stops following the
+// assignment while it still serves ranges.
+func (s *Rangelet) WaitReleased(ctx context.Context) error {
 	return s.watcher.Wait(ctx, func(a *keyspace.Assignment) bool {
 		if a == nil {
 			return true
 		}
-		for i := range a.Slices {
-			if a.Slices[i].HasTask(s.id) {
+		for i := range a.Ranges {
+			if a.Ranges[i].HasTask(s.id) {
 				return false
 			}
 		}
@@ -311,7 +311,7 @@ func (s *Slicelet) WaitReleased(ctx context.Context) error {
 
 // Registered blocks until the first heartbeat has succeeded, i.e. Ranger
 // knows about this task, or ctx is done.
-func (s *Slicelet) Registered(ctx context.Context) error {
+func (s *Rangelet) Registered(ctx context.Context) error {
 	select {
 	case <-s.registered:
 		return nil
@@ -322,7 +322,7 @@ func (s *Slicelet) Registered(ctx context.Context) error {
 
 // Generation returns the generation of the assignment Owns answers from, 0
 // before the first.
-func (s *Slicelet) Generation() uint64 {
+func (s *Rangelet) Generation() uint64 {
 	if v := s.view.Load(); v != nil {
 		return v.gen
 	}
@@ -331,7 +331,7 @@ func (s *Slicelet) Generation() uint64 {
 
 // Assignment returns the assignment Owns answers from, or nil before the
 // first. It is immutable.
-func (s *Slicelet) Assignment() *keyspace.Assignment {
+func (s *Rangelet) Assignment() *keyspace.Assignment {
 	if v := s.view.Load(); v != nil {
 		return v.assign
 	}
@@ -339,8 +339,8 @@ func (s *Slicelet) Assignment() *keyspace.Assignment {
 }
 
 // OwnedRanges returns the key ranges this task serves in the newest
-// assignment, in order, with adjacent slices merged.
-func (s *Slicelet) OwnedRanges() []keyspace.Range {
+// assignment, in order, with adjacent ranges merged.
+func (s *Rangelet) OwnedRanges() []keyspace.Range {
 	if v := s.view.Load(); v != nil {
 		return v.ownedRanges()
 	}
@@ -362,11 +362,11 @@ func (s *Slicelet) OwnedRanges() []keyspace.Range {
 // seeing the initial call; a later registration receives the initial call for
 // the assignment held at that time. The returned function unsubscribes.
 // Registering costs no goroutine until an assignment arrives, so an OnChange
-// on a Slicelet that is never started leaks nothing.
+// on a Rangelet that is never started leaks nothing.
 //
-// If the Slicelet is superseded (see Err) every range it served is reported
+// If the Rangelet is superseded (see Err) every range it served is reported
 // released, once.
-func (s *Slicelet) OnChange(fn func(acquired, released []keyspace.Range)) (cancel func()) {
+func (s *Rangelet) OnChange(fn func(acquired, released []keyspace.Range)) (cancel func()) {
 	return s.subscribe(func(old, cur *keyspace.Assignment) {
 		acquired, released := ownershipDelta(s.id, old, cur)
 		if old == nil || len(acquired) > 0 || len(released) > 0 {
@@ -382,7 +382,7 @@ func ownershipDelta(id keyspace.TaskID, old, cur *keyspace.Assignment) (acquired
 		var in *keyspace.Replica
 		var wasMine, isMine bool
 		if seg.A >= 0 {
-			for _, r := range old.Slices[seg.A].Replicas {
+			for _, r := range old.Ranges[seg.A].Replicas {
 				if r.Task == id {
 					wasMine = true
 					break
@@ -390,9 +390,9 @@ func ownershipDelta(id keyspace.TaskID, old, cur *keyspace.Assignment) (acquired
 			}
 		}
 		if seg.B >= 0 {
-			for i, r := range cur.Slices[seg.B].Replicas {
+			for i, r := range cur.Ranges[seg.B].Replicas {
 				if r.Task == id {
-					isMine, in = true, &cur.Slices[seg.B].Replicas[i]
+					isMine, in = true, &cur.Ranges[seg.B].Replicas[i]
 					break
 				}
 			}
@@ -417,30 +417,30 @@ func ownershipDelta(id keyspace.TaskID, old, cur *keyspace.Assignment) (acquired
 // paths and tests; the background loop keeps its own schedule. It is bounded
 // by ctx and by the per-call heartbeat deadline, and by ctx while waiting for
 // a heartbeat already in flight, so it cannot hang behind a stalled one. It
-// returns ErrSuperseded once the Slicelet has been superseded.
-func (s *Slicelet) Flush(ctx context.Context) error {
+// returns ErrSuperseded once the Rangelet has been superseded.
+func (s *Rangelet) Flush(ctx context.Context) error {
 	_, err := s.heartbeat(ctx)
 	return err
 }
 
 // Drain tells Ranger this task is about to shut down, so it moves the task's
-// slices elsewhere while the task keeps serving. It sends the DRAINING state
+// ranges elsewhere while the task keeps serving. It sends the DRAINING state
 // at once and on every later heartbeat, and returns the error if the first
 // attempt fails (the state is still sent by later heartbeats). Call it, wait
-// for OnChange to report the slices released, then Close.
-func (s *Slicelet) Drain(ctx context.Context) error {
+// for OnChange to report the ranges released, then Close.
+func (s *Rangelet) Drain(ctx context.Context) error {
 	s.draining.Store(true)
 	return s.Flush(ctx)
 }
 
 // Close stops the background loops, deregisters this incarnation from the job
-// so its slices are reassigned without waiting for the task TTL, and releases
+// so its ranges are reassigned without waiting for the task TTL, and releases
 // resources. Ownership queries keep answering from the last assignment.
-// Deregistration failure is returned, but the Slicelet is closed regardless;
+// Deregistration failure is returned, but the Rangelet is closed regardless;
 // Ranger will drop the task when its heartbeats stop. Deregistration is
 // bounded (5s) when ctx has no deadline, and skipped for a superseded
-// Slicelet, whose newer replacement it would remove. Close is idempotent.
-func (s *Slicelet) Close(ctx context.Context) error {
+// Rangelet, whose newer replacement it would remove. Close is idempotent.
+func (s *Rangelet) Close(ctx context.Context) error {
 	s.lifecycle.Lock()
 	if s.closed {
 		s.lifecycle.Unlock()
@@ -475,14 +475,14 @@ const deregisterTimeout = 5 * time.Second
 // deregister removes this incarnation from the job. It holds the heartbeat
 // slot, so a Flush or Drain still in flight finishes first and none can start
 // after: nothing re-registers the task behind the Deregister.
-func (s *Slicelet) deregister(ctx context.Context) error {
+func (s *Rangelet) deregister(ctx context.Context) error {
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, deregisterTimeout)
 		defer cancel()
 	}
 	if err := s.acquire(ctx); err != nil {
-		return fmt.Errorf("slicelet: deregister: %w", err)
+		return fmt.Errorf("rangelet: deregister: %w", err)
 	}
 	defer s.release()
 	_, err := s.conn.Tasks.Deregister(ctx, &tasksv1.DeregisterRequest{
@@ -491,14 +491,14 @@ func (s *Slicelet) deregister(ctx context.Context) error {
 		Incarnation: s.incarnation,
 	})
 	if err != nil {
-		return fmt.Errorf("slicelet: deregister: %w", err)
+		return fmt.Errorf("rangelet: deregister: %w", err)
 	}
 	return nil
 }
 
 // acquire takes the heartbeat slot, giving up when ctx ends so that a
 // Flush, Drain or Close never waits forever behind another call.
-func (s *Slicelet) acquire(ctx context.Context) error {
+func (s *Rangelet) acquire(ctx context.Context) error {
 	select {
 	case s.hbSem <- struct{}{}:
 		return nil
@@ -507,9 +507,9 @@ func (s *Slicelet) acquire(ctx context.Context) error {
 	}
 }
 
-func (s *Slicelet) release() { <-s.hbSem }
+func (s *Rangelet) release() { <-s.hbSem }
 
-func (s *Slicelet) heartbeatLoop(ctx context.Context) {
+func (s *Rangelet) heartbeatLoop(ctx context.Context) {
 	log := s.conn.Logger
 	interval := DefaultHeartbeatInterval
 	failures, lag := 0, 0
@@ -581,7 +581,7 @@ func heartbeatTimeout(interval, ttl time.Duration) time.Duration {
 // the call fails the window is kept and folded into the next report. The call
 // runs under a deadline (see heartbeatTimeout) and ctx; it returns
 // ErrSuperseded once Ranger reports a newer incarnation of this task.
-func (s *Slicelet) heartbeat(ctx context.Context) (*tasksv1.HeartbeatResponse, error) {
+func (s *Rangelet) heartbeat(ctx context.Context) (*tasksv1.HeartbeatResponse, error) {
 	if err := s.acquire(ctx); err != nil {
 		return nil, err
 	}

@@ -1,7 +1,7 @@
 # Ranger
 
 Ranger is an open-source auto-sharder: it splits an application's key space
-into **slices**, assigns the slices to the application's server tasks, and keeps
+into **ranges**, assigns the ranges to the application's server tasks, and keeps
 that assignment balanced against measured load while bounding how many keys
 move. Clients route each key to the task that owns it; servers know which keys
 they own. It is a from-scratch reimplementation of Google's
@@ -17,14 +17,14 @@ about it:
 
 - **It balanced poorly with few keys.** With tens to hundreds of keys per task a
   ring is lumpy and needed ~1000 virtual nodes per task, which produced large,
-  fragmented assignments. Ranger assigns contiguous slices and splits and merges
-  them by load, so a job has tens to a couple of hundred slices per task.
+  fragmented assignments. Ranger assigns contiguous ranges and splits and merges
+  them by load, so a job has tens to a couple of hundred ranges per task.
 - **It moved displaced load randomly instead of to a cold task.** Ranger's
   balancer moves load to the coldest eligible task.
 - **Its statelessness was a false benefit.** Good rebalancing needs the
   previous assignment. Ranger's balancer takes it as input and works under a
   **churn budget**: by default a rebalance spends at most 9% of the key space on
-  load moves and 1% on merging cold slices. (Repairs forced by a task leaving
+  load moves and 1% on merging cold ranges. (Repairs forced by a task leaving
   are free.)
 
 And the reason to shard at all: **affinity.** Sending a key to the same task
@@ -37,9 +37,9 @@ keeps one hot key range from overloading its owner.
 ```
                  ┌───────────────────────── ranger server (N replicas) ──────────────────────┐
   admin/CLI ───► │ JobsService        job CRUD: JobSpec                                       │
-                 │ TasksService       Heartbeat: membership + per-slice load reports          │
-  Slicelet ────► │ AssignmentsService GetAssignment, WatchAssignment (server stream)          │
-  Clerk ───────► │                                                                            │
+                 │ TasksService       Heartbeat: membership + per-range load reports          │
+  Rangelet ────► │ AssignmentsService GetAssignment, WatchAssignment (server stream)          │
+  Router ───────► │                                                                            │
                  │ Distributor  every replica: latest assignment per job in memory, fed by    │
                  │              Postgres LISTEN/NOTIFY + poll; fans out to watchers           │
                  │ Assigner     per-job leader (Postgres lease, fencing epoch): gathers       │
@@ -50,7 +50,7 @@ keeps one hot key range from overloading its owner.
 
    your service                                                         your clients
   ┌──────────────────────┐                                         ┌────────────────────────┐
-  │ Slicelet             │  heartbeat + load report  ────────────► │ Clerk                  │
+  │ Rangelet             │  heartbeat + load report  ────────────► │ Router                  │
   │  Owns(key)?          │  ◄──────────── assignment stream        │  Route(key) → task addr│
   │  RecordLoad(key, 1)  │                                         │  (local, no network)   │
   └──────────────────────┘                                         └────────────────────────┘
@@ -58,10 +58,10 @@ keeps one hot key range from overloading its owner.
 
 Key space is `[0, 2^63)`; a key's position is the low 63 bits of its XXH64
 hash. An **assignment** (one per job per **generation**) partitions it into
-slices and maps each to a task. Slicelets heartbeat and report per-slice load;
+ranges and maps each to a task. Rangelets heartbeat and report per-range load;
 the per-job **Assigner** leader runs a pluggable **Balancer**, by default the
 paper's weighted-move algorithm, and publishes a new generation; **Distributors**
-fan it out to watchers; **Clerks** and **Slicelets** keep the newest assignment
+fan it out to watchers; **Routers** and **Rangelets** keep the newest assignment
 locally and answer from it. Both fail static: if Ranger is down, the
 application keeps running on the last assignment it received. See
 [docs/concepts.md](docs/concepts.md) for the details and
@@ -75,12 +75,14 @@ plane with `reliant forge env up dev`, creates a job and API keys, starts three
 `kvcache` servers and a load generator, and shows the load rebalancing.
 `task demo` (`scripts/demo.sh`) runs the same walkthrough unattended.
 
+For a cluster, see [Deploy Ranger with Helm](docs/kubernetes.md).
+
 ## The SDK
 
-Servers embed a **Slicelet**:
+Servers embed a **Rangelet**:
 
 ```go
-sl, err := slicelet.New(slicelet.Config{
+sl, err := rangelet.New(rangelet.Config{
 	Config: rangerclient.Config{
 		Target: "https://ranger.example.com",
 		APIKey: os.Getenv("RANGER_API_KEY"),
@@ -102,10 +104,10 @@ if !h.Continuous() { /* ownership was lost meanwhile: do not externalize */ }
 sl.RecordLoadString(key, 1)
 ```
 
-Clients use a **Clerk**:
+Clients use a **Router**:
 
 ```go
-ck, err := clerk.New(clerk.Config{Config: cfg})
+ck, err := routing.New(routing.Config{Config: cfg})
 err = ck.Start(ctx) // a ctx that lives until Close
 defer ck.Close()
 err = ck.Ready(ctx)                 // first assignment received
@@ -118,18 +120,22 @@ route, ok := ck.RouteString("user:42")
 handles, load reporting and testing with `rangertest`, an in-process fake
 control plane. The working example is [`examples/kvcache`](examples/README.md).
 
+**Using a pre-release build?** The [range rename upgrade notes](docs/range-rename.md)
+list the Go, JSON, configuration, and metrics changes. RPC paths and stored
+protobuf payloads are unchanged.
+
 ## Features
 
 **v0.1 (this repository):**
 
 - Slicer's weighted-move balancer (merge, weighted moves under a churn budget,
-  hot-slice splits) and a `uniform` baseline; deterministic and unit-tested in a
+  hot-range splits) and a `uniform` baseline; deterministic and unit-tested in a
   simulator (`pkg/balancer/sim`, `ranger sim`) that measures rounds to
   equilibrium for any load skew ([docs/simulation.md](docs/simulation.md))
 - Eventual consistency, as Slicer's production default
-- Fail-static Clerk and Slicelet; heartbeat membership; graceful drain
-- Load reporting from servers (any unit you choose), per slice
-- Replica lists per slice on the wire (`min_replicas`/`max_replicas`)
+- Fail-static Router and Rangelet; heartbeat membership; graceful drain
+- Load reporting from servers (any unit you choose), per range
+- Replica lists per range on the wire (`min_replicas`/`max_replicas`)
 - `since`-generation continuity handles for safe externalization
 - Go SDK; Postgres store; API-key auth; per-job leader election with fencing
 - Connect/gRPC API: any language can call it, though only Go has an SDK
@@ -137,10 +143,10 @@ control plane. The working example is [`examples/kvcache`](examples/README.md).
 **Roadmap:**
 
 - Leased (strong) consistency: at-most-one owner, with two-phase moves
-- Asymmetric replication tuning: more replicas for hot slices
+- Asymmetric replication tuning: more replicas for hot ranges
 - Kubernetes membership source (evict a deleted pod at once) and an operator with a `RangerJob` CRD
-- Envoy integration: route-by-key filter fed by a clerk
-- Clerk and Slicelet SDKs in other languages (the hash is specified with test vectors, see [concepts](docs/concepts.md#slicekey-how-keys-become-positions))
+- Envoy integration: route-by-key filter fed by a router
+- Routing and Rangelet SDKs in other languages (the hash is specified with test vectors; see [concepts](docs/concepts.md#how-keys-become-positions))
 - Delta-encoded watch streams and hierarchical distributors for very large fan-out
 - Hosted, multi-tenant Ranger (namespaces are already in the schema)
 
@@ -149,7 +155,7 @@ control plane. The working example is [`examples/kvcache`](examples/README.md).
 | Seam                          | Built in                                                                                                                                 | Add your own                                                                                 |
 | ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
 | **Balancer** (`pkg/balancer`) | `weighted-move` (default), `uniform`                                                                                                     | implement `balancer.Balancer`, `balancer.Register` from `init`; select by `JobSpec.balancer` |
-| **Load source**               | `slicelet` (reported by servers; default). `prometheus` (per-task utilization, coarser) and `none` are named in `JobSpec` and the design | per job: `JobSpec.load_source`                                                               |
+| **Load source**               | `rangelet` (reported by servers; default). `prometheus` (per-task utilization, coarser) and `none` are named in `JobSpec` and the design | per job: `JobSpec.load_source`                                                               |
 | **Membership source**         | `heartbeat` (default); `kubernetes` planned                                                                                              | per job: `JobSpec.membership_source`                                                         |
 | **Store**                     | Postgres, behind `internal/store`                                                                                                        | the interface is the seam for etcd or Kubernetes objects                                     |
 
@@ -163,7 +169,7 @@ inputs). The dev loop:
 ```bash
 reliant forge generate              # regenerate after a proto or migration change
 task test                           # the tests (task test:short -- ./pkg/... while iterating)
-reliant forge lint                  # lint (add --scope <dir> to check one slice)
+reliant forge lint                  # lint (add --scope <dir> to check one area)
 reliant forge env up dev            # the whole stack locally, with logs under .forge/logs/dev/
 ```
 
@@ -172,8 +178,8 @@ See [CONTRIBUTING.md](CONTRIBUTING.md).
 ## Documentation
 
 - [Getting started](docs/getting-started.md): run it end to end
-- [Concepts](docs/concepts.md): jobs, slices, hashing spec, generations, balancing
-- [Go SDK](docs/sdk-go.md): clerk, slicelet, rangertest
+- [Concepts](docs/concepts.md): jobs, ranges, hashing spec, generations, balancing
+- [Go SDK](docs/sdk-go.md): routing, rangelet, rangertest
 - [Simulation](docs/simulation.md): rounds to equilibrium under any load skew, the scenario matrix, tuning
 - [Architecture](docs/design/architecture.md): the design and its rejected alternatives
 - [The Slicer paper, digested](docs/research/slicer-paper.md)

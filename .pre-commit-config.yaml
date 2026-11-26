@@ -37,6 +37,7 @@ repos:
       # every frontend commits.
       - id: check-yaml
         args: ["--allow-multiple-documents"]
+        exclude: ^charts/[^/]+/templates/ # Go templates; validated by Helm after rendering.
       - id: check-json
 
   - repo: https://github.com/gitleaks/gitleaks
@@ -91,7 +92,7 @@ repos:
         # deploy/observability/dashboards/ holds HyperDX dashboards in the
         # JSON shape forge renders and HyperDX exports, not prettier's.
         files: \.(ts|tsx|js|jsx|json|md|yml|yaml|css)$
-        exclude: (^|/)gen/|_gen(_test)?(\.test)?\.[A-Za-z0-9]+$|^\.forge/|^\.forge-kcl/|(^|/)public/config\.js$|(^|/)src/hooks/index\.ts$|\.pb\.go$|/skills/.*\.md$|^forge\.yaml$|(^|/)(pnpm-lock\.yaml|package-lock\.json)$|^(AGENTS|CLAUDE)\.md$|^deploy/observability/dashboards/
+        exclude: (^|/)gen/|_gen(_test)?(\.test)?\.[A-Za-z0-9]+$|^\.forge/|^\.forge-kcl/|(^|/)public/config\.js$|(^|/)src/hooks/index\.ts$|\.pb\.go$|/skills/.*\.md$|^forge\.yaml$|(^|/)(pnpm-lock\.yaml|package-lock\.json)$|^(AGENTS|CLAUDE)\.md$|^deploy/observability/dashboards/|^charts/[^/]+/templates/
 
   # go vet as a LOCAL hook rather than dnephin's go-vet. Two reasons:
   # v0.5.1 ships no go-vet-mod (the module-wide id), and its go-vet runs

@@ -19,8 +19,8 @@ import (
 )
 
 // GetJobStatus reports a job's leader, current generation and balance, and
-// each task's liveness, slice count and load. Callable by an admin or by a
-// data-plane or clerk key valid for the job. Task incarnations are filled in
+// each task's liveness, range count and load. Callable by an admin or by a
+// data-plane or routing key valid for the job. Task incarnations are filled in
 // only for an admin: an incarnation is what Deregister takes.
 func (s *Service) GetJobStatus(
 	ctx context.Context,
@@ -47,14 +47,14 @@ func (s *Service) GetJobStatus(
 		return nil, svcerr.Wrap(err)
 	}
 
-	var sliceCounts map[string]uint32
+	var rangeCounts map[string]uint32
 	pa, meta, err := s.deps.Store.LatestAssignment(ctx, job.ID)
 	switch {
 	case err == nil:
 		resp.Generation = pa.GetGeneration()
 		resp.GenerationCreatedAt = timestamppb.New(meta.CreatedAt)
 		resp.Stats = pa.GetStats()
-		if sliceCounts, err = countSlicesPerTask(pa); err != nil {
+		if rangeCounts, err = countRangesPerTask(pa); err != nil {
 			return nil, svcerr.Wrap(err)
 		}
 	case !errors.Is(err, store.ErrNotFound):
@@ -65,7 +65,7 @@ func (s *Service) GetJobStatus(
 	if err != nil {
 		return nil, svcerr.Wrap(err)
 	}
-	// Each task's load is its rate over the window the slicelet load source
+	// Each task's load is its rate over the window the rangelet load source
 	// balances on, so the status shows what the balancer sees.
 	maxAge := s.deps.Config.GetRanger().GetLoadReportMaxAge().AsDuration()
 	if maxAge <= 0 {
@@ -96,23 +96,23 @@ func (s *Service) GetJobStatus(
 		if p.SeesIncarnations() {
 			ts.Incarnation = t.Incarnation
 		}
-		ts.SliceCount = sliceCounts[t.TaskID]
+		ts.RangeCount = rangeCounts[t.TaskID]
 		resp.Tasks = append(resp.Tasks, ts)
 	}
 	return resp, nil
 }
 
-// countSlicesPerTask counts, in one pass over the assignment's slices, how
-// many slices each task holds a replica of. A slice counts once per task even
+// countRangesPerTask counts, in one pass over the assignment's ranges, how
+// many ranges each task holds a replica of. A range counts once per task even
 // if (in a malformed assignment) it lists the task twice.
-func countSlicesPerTask(pa *sharedv1.Assignment) (map[string]uint32, error) {
+func countRangesPerTask(pa *sharedv1.Assignment) (map[string]uint32, error) {
 	a, err := keyspace.FromProto(pa)
 	if err != nil {
 		return nil, err
 	}
 	counts := make(map[string]uint32, len(a.Tasks))
-	for i := range a.Slices {
-		reps := a.Slices[i].Replicas
+	for i := range a.Ranges {
+		reps := a.Ranges[i].Replicas
 		for j, r := range reps {
 			if dupInPrefix(reps, j) {
 				continue

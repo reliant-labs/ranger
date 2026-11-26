@@ -16,8 +16,8 @@ import (
 
 	tasksv1 "github.com/reliant-labs/ranger/gen/services/tasks/v1"
 	"github.com/reliant-labs/ranger/pkg/keyspace"
+	"github.com/reliant-labs/ranger/pkg/rangelet"
 	"github.com/reliant-labs/ranger/pkg/rangerclient/rangertest"
-	"github.com/reliant-labs/ranger/pkg/slicelet"
 )
 
 // keyOwnedBy returns a key that hashes into the first half of the key space
@@ -38,7 +38,7 @@ func keyOwnedBy(t *testing.T, second bool) string {
 // published, and returns the cache plus a handler wired to it.
 func newTestKV(t *testing.T, fake *rangertest.Server) (*kv, http.Handler) {
 	t.Helper()
-	sl, err := slicelet.New(slicelet.Config{Config: fake.Config(), TaskID: "a", Address: "a:80"})
+	sl, err := rangelet.New(rangelet.Config{Config: fake.Config(), TaskID: "a", Address: "a:80"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -50,7 +50,7 @@ func newTestKV(t *testing.T, fake *rangertest.Server) (*kv, http.Handler) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := sl.Ready(ctx); err != nil {
-		t.Fatalf("slicelet never got an assignment: %v", err)
+		t.Fatalf("rangelet never got an assignment: %v", err)
 	}
 	return cache, cache.Handler()
 }
@@ -181,7 +181,7 @@ func TestPutLosingOwnershipWhileReadingTheBodyIsRefused(t *testing.T) {
 func TestServeExitsWhenSuperseded(t *testing.T) {
 	fake := rangertest.New(t, rangertest.WithHeartbeatInterval(10*time.Millisecond))
 	fake.Publish(rangertest.Even(1, 1, "a", "b"))
-	sl, err := slicelet.New(slicelet.Config{Config: fake.Config(), TaskID: "a", Address: "a:80"})
+	sl, err := rangelet.New(rangelet.Config{Config: fake.Config(), TaskID: "a", Address: "a:80"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -201,7 +201,7 @@ func TestServeExitsWhenSuperseded(t *testing.T) {
 	fake.SupersedeHeartbeats(true)
 	select {
 	case err := <-done:
-		if !errors.Is(err, slicelet.ErrSuperseded) {
+		if !errors.Is(err, rangelet.ErrSuperseded) {
 			t.Fatalf("serve = %v, want ErrSuperseded", err)
 		}
 	case <-testCtx(t).Done():
@@ -222,14 +222,14 @@ func testCtx(t *testing.T) context.Context {
 // TestShutdownDrainsWhileServing is the graceful-stop path a SIGTERM takes:
 // the task must keep heartbeating DRAINING and keep serving until Ranger
 // publishes a generation without it, and only then stop and deregister.
-// Regression: the shutdown signal's context was also the Slicelet's Start
+// Regression: the shutdown signal's context was also the Rangelet's Start
 // context, so the signal stopped heartbeats and the assignment watch before
-// the drain began, and the task quit at once without waiting for its slices
+// the drain began, and the task quit at once without waiting for its ranges
 // to move.
 func TestShutdownDrainsWhileServing(t *testing.T) {
 	fake := rangertest.New(t, rangertest.WithHeartbeatInterval(10*time.Millisecond))
 	fake.Publish(rangertest.Even(1, 1, "a", "b"))
-	sl, err := slicelet.New(slicelet.Config{Config: fake.Config(), TaskID: "a", Address: "a:80"})
+	sl, err := rangelet.New(rangelet.Config{Config: fake.Config(), TaskID: "a", Address: "a:80"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -266,7 +266,7 @@ func TestShutdownDrainsWhileServing(t *testing.T) {
 	}
 	resp, err := http.Get("http://" + l.Addr().String() + "/stats") //nolint:noctx // a plain probe of the test server
 	if err != nil {
-		t.Fatalf("stopped serving before its slices moved: %v", err)
+		t.Fatalf("stopped serving before its ranges moved: %v", err)
 	}
 	_ = resp.Body.Close()
 
@@ -277,12 +277,12 @@ func TestShutdownDrainsWhileServing(t *testing.T) {
 			t.Fatal(err)
 		}
 	case <-testCtx(t).Done():
-		t.Fatal("serve did not return after the slices moved away")
+		t.Fatal("serve did not return after the ranges moved away")
 	}
 	if n := len(fake.Deregistrations()); n != 1 {
 		t.Errorf("deregistrations = %d, want 1", n)
 	}
-	if out := logs.String(); !strings.Contains(out, "all slices moved away") {
+	if out := logs.String(); !strings.Contains(out, "all ranges moved away") {
 		t.Errorf("shutdown did not wait for the release:\n%s", out)
 	}
 }

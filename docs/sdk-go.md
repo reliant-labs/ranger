@@ -1,19 +1,19 @@
 # Go SDK
 
-Ranger's Go SDK is three public packages in the main module
+Ranger's Go SDK lives in the main module
 (`github.com/reliant-labs/ranger`):
 
 | Package                       | For                                                                      |
 | ----------------------------- | ------------------------------------------------------------------------ |
-| `pkg/clerk`                   | **Clients**: route an application key to the task that owns it.          |
-| `pkg/slicelet`                | **Servers**: join the job, learn which keys you own, report load.        |
-| `pkg/keyspace`                | The data model both use (`Key`, `Assignment`, `Range`, hashing, churn).  |
+| `pkg/routing`                 | **Clients**: route an application key to the task that owns it.          |
+| `pkg/rangelet`                | **Servers**: join the job, learn which keys you own, report load.        |
+| `pkg/keyspace`                | The shared model (`Key`, `Range`, `RangeAssignment`, `Assignment`).      |
 | `pkg/rangerclient`            | Shared connection config (`Config`, `Job`) and the assignment `Watcher`. |
 | `pkg/rangerclient/rangertest` | An in-process fake Ranger for your tests.                                |
 
 Both libraries have the same lifecycle: `New(cfg)` validates and builds (no
 network), `Start(ctx)` begins the background work, `Close` stops it. Both
-`clerk.Config` and `slicelet.Config` embed `rangerclient.Config`:
+`routing.Config` and `rangelet.Config` embed `rangerclient.Config`:
 
 ```go
 cfg := rangerclient.Config{
@@ -29,16 +29,16 @@ is not loopback is logged as a warning. `ReadMaxBytes` bounds one message
 received from the server (default 64 MiB, so a large job's assignment fits;
 negative removes the limit). The watch stream accepts gzip.
 
-The public API contains only Ranger's own types: the generated Connect clients
-and protobuf messages are private, so a proto rename or a Connect upgrade never
-breaks your build.
+The SDK methods use Ranger's own types, not generated Connect clients or
+protobuf messages. Use the generated types directly only when calling the
+control-plane API yourself.
 
 A runnable end-to-end example is [`examples/kvcache`](../examples/README.md).
 
-## Clerk: routing requests
+## Router: routing requests
 
 ```go
-ck, err := clerk.New(clerk.Config{Config: cfg})
+ck, err := routing.New(routing.Config{Config: cfg})
 if err != nil { /* bad config */ }
 if err := ck.Start(ctx); err != nil { /* ... */ }
 defer ck.Close()
@@ -54,46 +54,46 @@ if !ok { /* no assignment yet */ }
 in the background; neither fails if Ranger is unreachable. `Ready` blocks until the first
 assignment arrives. After that, `Route` never touches the network: it hashes
 the key and does a binary search on a local, immutable copy of the assignment.
-A Clerk is safe for concurrent use; create one and share it.
+A Router is safe for concurrent use; create one and share it.
 
 - `Route([]byte)`, `RouteString(string)`: hash with the job's hash function.
-  `RouteKey(keyspace.Key)` takes a ready-made slice key (required on a
+  `RouteKey(keyspace.Key)` takes a ready-made range key (required on a
   `Prehashed` job, where `Route` panics).
 - A `Route` carries the chosen replica (`TaskID`, `Address`), every replica of
-  the slice (`Replicas`, for failover) and the `Generation` it was computed from.
-- With more than one replica per slice, a `Picker` chooses; the default is
-  `clerk.UniformRandom`. Set `clerk.Config.Picker` for something smarter, for
+  the range (`Replicas`, for failover) and the `Generation` it was computed from.
+- With more than one replica per range, a `Picker` chooses; the default is
+  `routing.UniformRandom`. Set `routing.Config.Picker` for something smarter, for
   example power-of-two-choices on your own in-flight counters.
 - **Routing is advisory.** A stale route reaches a task that no longer owns the
   key; that task should bounce it (see the kvcache server's 421). To wait for a
-  newer view, call `Clerk.WaitGeneration(ctx, route.Generation+1)`: it blocks
-  without polling until the Clerk holds that generation (routing already
+  newer view, call `Router.WaitGeneration(ctx, route.Generation+1)`: it blocks
+  without polling until the Router holds that generation (routing already
   reflects it on return), and fails with `ctx.Err()` or
   `rangerclient.ErrClosed`. For every change, use
-  `Clerk.OnChange(func(old, new *keyspace.Assignment))`.
-- **`ctx` passed to `Clerk.Start` must outlive the Clerk.** It is the lifetime of
+  `Router.OnChange(func(old, new *keyspace.Assignment))`.
+- **`ctx` passed to `Router.Start` must outlive the Router.** It is the lifetime of
   the background watch, not a timeout. If it is cancelled before `Close`,
   routing keeps working on the last assignment but never updates again, and a
   warning is logged once.
 - **Fail static**: if Ranger is unreachable, routing continues from the last
   assignment for as long as the process lives.
 - **Stalled streams are noticed.** The server sends a keepalive when a watch
-  has been quiet for its keepalive interval; a Clerk (and a Slicelet) redial
+  has been quiet for its keepalive interval; a Router (and a Rangelet) redial
   after three intervals of silence (45s before the first keepalive names one),
   and at once when a keepalive reports a newer generation than the one held.
 - **A recreated job is adopted.** If the job is deleted and recreated under
-  the same name (a new `job_id`, generations restarting at 1), the Clerk
+  the same name (a new `job_id`, generations restarting at 1), the Router
   accepts the new assignment even though its generation is lower, and logs a
-  warning. Anything derived from the old job (a slicelet's handles) stops
+  warning. Anything derived from the old job (a rangelet's handles) stops
   being continuous.
 
-## Slicelet: owning keys
+## Rangelet: owning keys
 
 ```go
-sl, err := slicelet.New(slicelet.Config{
+sl, err := rangelet.New(rangelet.Config{
 	Config:   cfg,
 	TaskID:   os.Getenv("POD_NAME"),       // stable across restarts of this task
-	Address:  os.Getenv("POD_IP") + ":9000", // where clerks send requests
+	Address:  os.Getenv("POD_IP") + ":9000", // where routers send requests
 	Capacity: 1,                           // relative to peers; 0 means 1
 	// Zone, Labels optional
 })
@@ -107,7 +107,7 @@ defer sl.Close(shutdownCtx)
 
 `New` validates and does not touch the network. `Start` returns at once and registers and
 heartbeats in the background; it does not require Ranger to be reachable.
-**`Start`'s `ctx` must outlive the Slicelet**: it is the lifetime of the
+**`Start`'s `ctx` must outlive the Rangelet**: it is the lifetime of the
 background loops, not a timeout. Cancelling it stops them _without_
 deregistering (Ranger drops the task after its TTL) and `Owns` freezes on the
 last assignment; a warning is logged once when that happens. Shut down with
@@ -129,13 +129,13 @@ allocate, so they are fine on the hot path.
 
 **Ignoring ownership is valid.** If you only want Ranger to improve cache hit
 rate, serve whatever reaches you and never call `Owns`; heartbeats and load
-reports are then all the Slicelet does.
+reports are then all the Rangelet does.
 
 ### Being superseded
 
 Two processes must not run under one `TaskID`. Each heartbeat carries the
-Slicelet's creation time (`StartedAt`); Ranger keeps the **later** one and
-answers the older with `superseded`. A superseded Slicelet:
+Rangelet's creation time (`StartedAt`); Ranger keeps the **later** one and
+answers the older with `superseded`. A superseded Rangelet:
 
 - stops serving at once: `Owns`/`Handle` report false, `OnChange` reports every
   range released (once), `OwnedRanges` is empty;
@@ -144,7 +144,7 @@ answers the older with `superseded`. A superseded Slicelet:
 - logs at Error, closes `Done()`, and returns `ErrSuperseded` from `Err()`
   (and from `Flush`).
 
-Treat it as fatal: `select { case <-sl.Done(): if errors.Is(sl.Err(), slicelet.ErrSuperseded) { os.Exit(1) } }`.
+Treat it as fatal: `select { case <-sl.Done(): if errors.Is(sl.Err(), rangelet.ErrSuperseded) { os.Exit(1) } }`.
 `examples/kvcache/server` does exactly this. `Done()` also closes on `Close`,
 where `Err()` stays nil.
 
@@ -159,7 +159,8 @@ another heartbeat and are bounded by the same per-call deadline; `Close` bounds
 
 ### OnChange: acquired and released ranges
 
-`OnChange(fn)` is the paper's `onChangedSlices`. `fn` gets the ranges this task
+`OnChange(fn)` is the equivalent of the Slicer paper's `onChangedSlices`. `fn`
+gets the ranges this task
 gained and lost, each sorted and non-overlapping. Calls are ordered, never
 concurrent with each other, and run on their own goroutine, so a slow callback
 never delays `Owns` or the assignment stream. If it falls behind, changes are
@@ -176,8 +177,8 @@ combined, and each call describes the net difference since the previous one.
 
 ### RecordLoad
 
-`RecordLoad(key, cost)` adds `cost` to the slice containing `key`; the Slicelet
-sums per slice and sends the totals with the next heartbeat. Use `1` per
+`RecordLoad(key, cost)` adds `cost` to the range containing `key`; the Rangelet
+sums per range and sends the totals with the next heartbeat. Use `1` per
 request for request rate, or any unit you want balanced (bytes, CPU-seconds).
 Non-positive, NaN and infinite costs are ignored. A key this task does not own
 is _not_ counted as load, but in `Misrouted()`: a steady misroute rate after
@@ -210,7 +211,7 @@ taken and still holds it in the newest assignment _without a gap_ (see
 handles are small comparable values, safe to copy and to cache across requests,
 for example in a session. The zero `Handle` is never continuous, and neither
 is a handle taken under a previous incarnation of a job that was deleted and
-recreated, nor any handle once the Slicelet is superseded.
+recreated, nor any handle once the Rangelet is superseded.
 
 Take the handle **before** reading the request body, and check `Continuous`
 under the same lock your `OnChange` release callback takes. That makes "write
@@ -227,22 +228,22 @@ during a move. It rules out the stale-state hazard of your own task. See
 
 ```go
 // on SIGTERM:
-sl.Drain(ctx)                   // tell Ranger to move our slices; keep serving
-sl.WaitReleased(waitCtx)        // blocks until we own no slices, or waitCtx ends
+sl.Drain(ctx)                   // tell Ranger to move our ranges; keep serving
+sl.WaitReleased(waitCtx)        // blocks until we own no ranges, or waitCtx ends
 sl.Close(ctx)                   // deregister, stop loops
 ```
 
 Do not pass the context your SIGTERM cancels (`signal.NotifyContext`) to
 `Start`: the signal would stop the heartbeats and the assignment watch before
 the drain begins, `WaitReleased` would return `ErrClosed` at once, and the task
-would quit without waiting for its slices to move. Start with a context that
+would quit without waiting for its ranges to move. Start with a context that
 lives until `Close`, as `examples/kvcache/server` does.
 
 `Drain` sends the DRAINING state at once and on every later heartbeat, so
-Ranger reassigns this task's slices elsewhere _while the task keeps serving_.
+Ranger reassigns this task's ranges elsewhere _while the task keeps serving_.
 `WaitReleased(ctx)` blocks (no polling) until the newest assignment gives this
-task no slice at all; bound it with a deadline, since a Ranger outage means it
-never returns on its own. Then stop serving and `Close`. `Close` deregisters this incarnation so its slices are
+task no range at all; bound it with a deadline, since a Ranger outage means it
+never returns on its own. Then stop serving and `Close`. `Close` deregisters this incarnation so its ranges are
 reassigned without waiting out the task TTL, and releases resources;
 `Owns` keeps answering from the last assignment afterward. Both are safe to
 call more than once. If the process is killed without `Close`, Ranger drops the
@@ -250,12 +251,12 @@ task after `task_ttl`.
 
 ### Waiting for an assignment, and redirecting misrouted requests
 
-`WaitGeneration(ctx, gen)` blocks until the Slicelet holds generation `gen` or
+`WaitGeneration(ctx, gen)` blocks until the Rangelet holds generation `gen` or
 later; `Owns`, `Handle` and `RecordLoad` already reflect it on return. It is
 mainly for tests and start-up gates.
 
 `OwnerOf(key)` (with `OwnerOfString` and `OwnerOfKey`) returns the tasks
-serving a key as `[]slicelet.Owner{TaskID, Address, Zone, Since}`, for a 421 or
+serving a key as `[]rangelet.Owner{TaskID, Address, Zone, Since}`, for a 421 or
 redirect hint:
 
 ```go
@@ -274,7 +275,7 @@ it on the misrouted path, not the per-request one.
 
 ### Observing state
 
-`Generation()`, `Assignment()`, `OwnedRanges()` (adjacent slices merged),
+`Generation()`, `Assignment()`, `OwnedRanges()` (adjacent ranges merged),
 `Misrouted()`, `Incarnation()` and `TaskID()` are for logs, metrics and health
 endpoints.
 
@@ -289,7 +290,7 @@ func TestHandler(t *testing.T) {
 	fake := rangertest.New(t)                       // closed when t finishes
 	fake.Publish(rangertest.Even(1, 1, "a", "b"))   // gen 1, split between tasks a and b
 
-	sl, _ := slicelet.New(slicelet.Config{Config: fake.Config(), TaskID: "a", Address: "a:80"})
+	sl, _ := rangelet.New(rangelet.Config{Config: fake.Config(), TaskID: "a", Address: "a:80"})
 	_ = sl.Start(context.Background())              // not a ctx you cancel before the test ends
 	t.Cleanup(func() { _ = sl.Close(context.Background()) })
 	_ = sl.Ready(ctx)
@@ -300,8 +301,8 @@ func TestHandler(t *testing.T) {
 }
 ```
 
-Builders: `Even(gen, since, tasks...)` (equal slices), `Assignment(gen, slices...)`
-with `Slice(start, Rep(task, since)...)`, and `Task(id)` (address `<id>:80`).
+Builders: `Even(gen, since, tasks...)` (equal ranges), `Assignment(gen, ranges...)`
+with `RangeAssignment(start, Rep(task, since)...)`, and `Task(id)` (address `<id>:80`).
 `fake.Config()` is a `rangerclient.Config` for job `test/job` with a short
 backoff; adjust it, for example to set an address your servers listen on.
 For fail-static tests: `Stop`/`Restart` (server down and up), `KillStreams`,

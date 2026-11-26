@@ -28,8 +28,8 @@ func TestDeregister_Auth(t *testing.T) {
 		{"admin", adminCtx, 0},
 		{"dataplane for this job", func(t *testing.T) context.Context { return dataplaneCtx(t, testJobID) }, 0},
 		{"dataplane for another job", func(t *testing.T) context.Context { return dataplaneCtx(t, "job-2") }, connect.CodePermissionDenied},
-		{"clerk for this job", func(t *testing.T) context.Context { return clerkCtx(t, testJobID) }, connect.CodePermissionDenied},
-		{"clerk for every job", func(t *testing.T) context.Context { return clerkCtx(t, "") }, connect.CodePermissionDenied},
+		{"routing for this job", func(t *testing.T) context.Context { return routingCtx(t, testJobID) }, connect.CodePermissionDenied},
+		{"routing for every job", func(t *testing.T) context.Context { return routingCtx(t, "") }, connect.CodePermissionDenied},
 		{"token without admin role", viewerCtx, connect.CodePermissionDenied},
 		{"anonymous", func(*testing.T) context.Context { return context.Background() }, connect.CodeUnauthenticated},
 	}

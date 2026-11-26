@@ -9,7 +9,7 @@ import (
 
 func init() { Register("none", newNone) }
 
-// none reports no measurements, so balancers weigh every slice by its width.
+// none reports no measurements, so balancers weigh every range by its width.
 type none struct{}
 
 func newNone(p Params, _ Env) (Source, error) {

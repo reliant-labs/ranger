@@ -1,4 +1,4 @@
-package slicelet
+package rangelet
 
 import (
 	"math"
@@ -16,9 +16,9 @@ import (
 	"github.com/reliant-labs/ranger/pkg/keyspace"
 )
 
-// cell is one shard of a slice's load counter: a float64 accumulated with
+// cell is one shard of a range's load counter: a float64 accumulated with
 // compare-and-swap, plus the number of additions, padded to its own cache
-// line so that cores recording load for the same hot slice do not fight over
+// line so that cores recording load for the same hot range do not fight over
 // one line.
 type cell struct {
 	bits  atomic.Uint64
@@ -44,7 +44,7 @@ func (c *cell) take() (load float64, samples uint64) {
 	return math.Float64frombits(c.bits.Swap(0)), c.count.Swap(0)
 }
 
-// RecordLoad adds cost to the load of the slice containing the application
+// RecordLoad adds cost to the load of the range containing the application
 // key key, for this task's next load report. Pass 1 per request for request
 // rate, or any application-defined unit (bytes, CPU-seconds). Non-positive,
 // NaN and infinite costs are ignored.
@@ -58,24 +58,24 @@ func (c *cell) take() (load float64, samples uint64) {
 //
 // Only keys this task serves are counted. A key it does not serve is a
 // misrouted request — its load belongs to the task that does serve it, and
-// charging it here would make a slice look hot on the wrong task — so it is
+// charging it here would make a range look hot on the wrong task — so it is
 // counted in Misrouted instead. Before the first assignment arrives nothing
 // is counted.
 //
 // RecordLoad is the per-request hot path: lock-free, allocation-free, and
-// sharded per slice so concurrent callers do not contend. On a Prehashed job
+// sharded per range so concurrent callers do not contend. On a Prehashed job
 // use RecordLoadKey.
-func (s *Slicelet) RecordLoad(key []byte, cost float64) {
+func (s *Rangelet) RecordLoad(key []byte, cost float64) {
 	s.RecordLoadKey(rangerconn.Hash(s.conn.Prehashed, key), cost)
 }
 
 // RecordLoadString is RecordLoad for a string key, without copying it.
-func (s *Slicelet) RecordLoadString(key string, cost float64) {
+func (s *Rangelet) RecordLoadString(key string, cost float64) {
 	s.RecordLoadKey(rangerconn.HashString(s.conn.Prehashed, key), cost)
 }
 
-// RecordLoadKey is RecordLoad for a ready-made slice key.
-func (s *Slicelet) RecordLoadKey(key keyspace.Key, cost float64) {
+// RecordLoadKey is RecordLoad for a ready-made range key.
+func (s *Rangelet) RecordLoadKey(key keyspace.Key, cost float64) {
 	if !(cost > 0) || math.IsInf(cost, 1) {
 		return
 	}
@@ -93,9 +93,9 @@ func (s *Slicelet) RecordLoadKey(key keyspace.Key, cost float64) {
 
 // Misrouted returns how many RecordLoad calls so far named a key this task
 // does not serve: requests that reached the wrong task, e.g. through a stale
-// clerk. A steady rate after assignment changes settle points at a routing
+// routing. A steady rate after assignment changes settle points at a routing
 // problem.
-func (s *Slicelet) Misrouted() uint64 { return s.misrouted.Load() }
+func (s *Rangelet) Misrouted() uint64 { return s.misrouted.Load() }
 
 // maxGrace bounds how many replaced views are kept to catch straggling
 // RecordLoad calls that read the view just before it was replaced.
@@ -118,8 +118,8 @@ type graceView struct {
 // install makes a the current view. It runs on the watcher goroutine, before
 // the assignment becomes visible anywhere else. Load already recorded
 // against the replaced view is folded into the pending report by range, so
-// slice boundary changes lose nothing.
-func (s *Slicelet) install(_, a *keyspace.Assignment) {
+// range boundary changes lose nothing.
+func (s *Rangelet) install(_, a *keyspace.Assignment) {
 	nv := newView(a, s.id)
 	s.loadMu.Lock()
 	defer s.loadMu.Unlock()
@@ -142,20 +142,20 @@ func (s *Slicelet) install(_, a *keyspace.Assignment) {
 }
 
 // emptyView is the view of a superseded task: it owns nothing.
-func (s *Slicelet) emptyView() (*view, *keyspace.Assignment) {
+func (s *Rangelet) emptyView() (*view, *keyspace.Assignment) {
 	cur := s.view.Load()
 	if cur == nil {
 		return nil, nil
 	}
 	a := cur.assign.Clone()
-	for i := range a.Slices {
-		reps := a.Slices[i].Replicas[:0]
-		for _, r := range a.Slices[i].Replicas {
+	for i := range a.Ranges {
+		reps := a.Ranges[i].Replicas[:0]
+		for _, r := range a.Ranges[i].Replicas {
 			if r.Task != s.id {
 				reps = append(reps, r)
 			}
 		}
-		a.Slices[i].Replicas = reps
+		a.Ranges[i].Replicas = reps
 	}
 	return newView(a, s.id), a
 }
@@ -164,7 +164,7 @@ func (s *Slicelet) emptyView() (*view, *keyspace.Assignment) {
 // load recorded so far into the pending report, and tells OnChange
 // subscribers everything was released. It is a no-op before the first
 // assignment.
-func (s *Slicelet) dropOwnership() {
+func (s *Rangelet) dropOwnership() {
 	nv, a := s.emptyView()
 	if nv == nil {
 		return
@@ -183,7 +183,7 @@ func (s *Slicelet) dropOwnership() {
 // take drains every counter of v, returning the nonzero per-range loads.
 func (v *view) take() []keyspace.RangeLoad {
 	var es []keyspace.RangeLoad
-	for slot, si := range v.ownedSlices {
+	for slot, si := range v.ownedRangeIndexes {
 		var sum float64
 		var n uint64
 		for k := range v.shards {
@@ -191,7 +191,7 @@ func (v *view) take() []keyspace.RangeLoad {
 			sum, n = sum+l, n+c
 		}
 		if sum > 0 {
-			es = append(es, keyspace.RangeLoad{Range: v.assign.SliceRange(int(si)), Load: sum, Samples: float64(n)})
+			es = append(es, keyspace.RangeLoad{Range: v.assign.Range(int(si)), Load: sum, Samples: float64(n)})
 		}
 	}
 	return es
@@ -199,10 +199,10 @@ func (v *view) take() []keyspace.RangeLoad {
 
 // harvest ends the current load window: it drains every counter and returns
 // the load per key range, the generation of the current assignment, and the
-// window's start. Ranges, not slice indexes, so load gathered under a
+// window's start. Ranges, not range indexes, so load gathered under a
 // replaced assignment remains meaningful. ok is false if there is no
 // assignment yet.
-func (s *Slicelet) harvest(now time.Time) (gen uint64, loads []keyspace.RangeLoad, start time.Time, ok bool) {
+func (s *Rangelet) harvest(now time.Time) (gen uint64, loads []keyspace.RangeLoad, start time.Time, ok bool) {
 	s.loadMu.Lock()
 	defer s.loadMu.Unlock()
 	start, s.windowStart = s.windowStart, now
@@ -210,17 +210,17 @@ func (s *Slicelet) harvest(now time.Time) (gen uint64, loads []keyspace.RangeLoa
 	if cur == nil {
 		return 0, nil, start, false
 	}
-	// The current view reports every slice it serves, idle ones as zero, so
+	// The current view reports every range it serves, idle ones as zero, so
 	// the server can tell "idle" from "no data".
-	es := make([]keyspace.RangeLoad, 0, len(cur.ownedSlices)+len(s.pending))
-	for slot, si := range cur.ownedSlices {
+	es := make([]keyspace.RangeLoad, 0, len(cur.ownedRangeIndexes)+len(s.pending))
+	for slot, si := range cur.ownedRangeIndexes {
 		var sum float64
 		var n uint64
 		for k := range cur.shards {
 			l, c := cur.cells[slot*cur.shards+k].take()
 			sum, n = sum+l, n+c
 		}
-		es = append(es, keyspace.RangeLoad{Range: cur.assign.SliceRange(int(si)), Load: sum, Samples: float64(n)})
+		es = append(es, keyspace.RangeLoad{Range: cur.assign.Range(int(si)), Load: sum, Samples: float64(n)})
 	}
 	es = append(es, s.pending...)
 	s.pending = nil
@@ -279,10 +279,10 @@ func loadReport(gen uint64, loads []keyspace.RangeLoad, start, end time.Time) *s
 		Generation:  gen,
 		WindowStart: timestamppb.New(start),
 		WindowEnd:   timestamppb.New(end),
-		Slices:      make([]*sharedv1.SliceLoad, len(loads)),
+		Ranges:      make([]*sharedv1.Range, len(loads)),
 	}
 	for i, l := range loads {
-		r.Slices[i] = &sharedv1.SliceLoad{Start: l.Range.Start, End: l.Range.End, Load: l.Load, Samples: uint64(math.Round(l.Samples))}
+		r.Ranges[i] = &sharedv1.Range{Start: l.Range.Start, End: l.Range.End, Load: l.Load, Samples: uint64(math.Round(l.Samples))}
 	}
 	return r
 }

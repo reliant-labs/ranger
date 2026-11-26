@@ -73,10 +73,10 @@ func dataplaneCtx(t *testing.T, jobID string) context.Context {
 	}))
 }
 
-func clerkCtx(t *testing.T, jobID string) context.Context {
+func routingCtx(t *testing.T, jobID string) context.Context {
 	return tasks.AuthedContext(t, testkit.WithClaims(auth.Claims{
-		Role: "clerk", Roles: []string{"clerk"}, OrgID: jobID,
-		Credential: auth.APIKeyCredential("clerk1234"),
+		Role: "routing", Roles: []string{"routing"}, OrgID: jobID,
+		Credential: auth.APIKeyCredential("routing1234"),
 	}))
 }
 
@@ -114,14 +114,14 @@ func validHeartbeat() *pb.HeartbeatRequest {
 }
 
 // validLoad is a well-formed load report: a one-second window over the whole
-// key space, in two slices.
+// key space, in two ranges.
 func validLoad() *sharedv1.LoadReport {
 	now := time.Now()
 	return &sharedv1.LoadReport{
 		Generation:  3,
 		WindowStart: timestamppb.New(now.Add(-time.Second)),
 		WindowEnd:   timestamppb.New(now),
-		Slices: []*sharedv1.SliceLoad{
+		Ranges: []*sharedv1.Range{
 			{Start: 0, End: 1 << 62, Load: 10},
 			{Start: 1 << 62, End: keyspace.Size, Load: 5},
 		},
@@ -151,9 +151,9 @@ func TestHeartbeat_Auth(t *testing.T) {
 		{"dataplane for this job", func(t *testing.T) context.Context { return dataplaneCtx(t, testJobID) }, "web", 0},
 		{"dataplane for every job", func(t *testing.T) context.Context { return dataplaneCtx(t, "") }, "web", 0},
 		{"dataplane for another job", func(t *testing.T) context.Context { return dataplaneCtx(t, "job-2") }, "web", connect.CodePermissionDenied},
-		{"clerk for this job", func(t *testing.T) context.Context { return clerkCtx(t, testJobID) }, "web", connect.CodePermissionDenied},
-		{"clerk for every job", func(t *testing.T) context.Context { return clerkCtx(t, "") }, "web", connect.CodePermissionDenied},
-		{"clerk for another job, unknown name", func(t *testing.T) context.Context { return clerkCtx(t, "job-2") }, "nope", connect.CodePermissionDenied},
+		{"routing for this job", func(t *testing.T) context.Context { return routingCtx(t, testJobID) }, "web", connect.CodePermissionDenied},
+		{"routing for every job", func(t *testing.T) context.Context { return routingCtx(t, "") }, "web", connect.CodePermissionDenied},
+		{"routing for another job, unknown name", func(t *testing.T) context.Context { return routingCtx(t, "job-2") }, "nope", connect.CodePermissionDenied},
 		{"dataplane for another job, unknown name", func(t *testing.T) context.Context { return dataplaneCtx(t, "job-2") }, "nope", connect.CodePermissionDenied},
 		{"admin, unknown job", adminCtx, "nope", connect.CodeNotFound},
 		{"token without admin role", viewerCtx, "web", connect.CodePermissionDenied},
@@ -416,32 +416,32 @@ func TestHeartbeat_Response(t *testing.T) {
 
 func TestHeartbeat_LoadValidation(t *testing.T) {
 	t.Parallel()
-	slices := func(n int) []*sharedv1.SliceLoad {
-		out := make([]*sharedv1.SliceLoad, n)
+	ranges := func(n int) []*sharedv1.Range {
+		out := make([]*sharedv1.Range, n)
 		for i := range out {
-			out[i] = &sharedv1.SliceLoad{Start: uint64(i), End: uint64(i) + 1, Load: 1}
+			out[i] = &sharedv1.Range{Start: uint64(i), End: uint64(i) + 1, Load: 1}
 		}
 		return out
 	}
 	tests := []struct {
 		name        string
-		sliceCount  int // the job's current slice count
+		rangeCount  int // the job's current range count
 		metaMissing bool
 		mutate      func(*sharedv1.LoadReport)
 		want        connect.Code
 	}{
 		{"valid", 10, false, func(*sharedv1.LoadReport) {}, 0},
-		{"no slices", 10, false, func(l *sharedv1.LoadReport) { l.Slices = nil }, 0},
-		{"zero load", 10, false, func(l *sharedv1.LoadReport) { l.Slices[0].Load = 0 }, 0},
-		{"huge but finite load", 10, false, func(l *sharedv1.LoadReport) { l.Slices[0].Load = math.MaxFloat64 }, 0},
-		{"end at the key space end", 10, false, func(l *sharedv1.LoadReport) { l.Slices[1].End = keyspace.Size }, 0},
-		{"+Inf load", 10, false, func(l *sharedv1.LoadReport) { l.Slices[0].Load = math.Inf(1) }, connect.CodeInvalidArgument},
-		{"-Inf load", 10, false, func(l *sharedv1.LoadReport) { l.Slices[0].Load = math.Inf(-1) }, connect.CodeInvalidArgument},
-		{"NaN load", 10, false, func(l *sharedv1.LoadReport) { l.Slices[0].Load = math.NaN() }, connect.CodeInvalidArgument},
-		{"negative load", 10, false, func(l *sharedv1.LoadReport) { l.Slices[0].Load = -1 }, connect.CodeInvalidArgument},
-		{"start equals end", 10, false, func(l *sharedv1.LoadReport) { l.Slices[0].End = l.Slices[0].Start }, connect.CodeInvalidArgument},
-		{"start above end", 10, false, func(l *sharedv1.LoadReport) { l.Slices[1].Start = l.Slices[1].End + 1 }, connect.CodeInvalidArgument},
-		{"end beyond 2^63", 10, false, func(l *sharedv1.LoadReport) { l.Slices[1].End = keyspace.Size + 1 }, connect.CodeInvalidArgument},
+		{"no ranges", 10, false, func(l *sharedv1.LoadReport) { l.Ranges = nil }, 0},
+		{"zero load", 10, false, func(l *sharedv1.LoadReport) { l.Ranges[0].Load = 0 }, 0},
+		{"huge but finite load", 10, false, func(l *sharedv1.LoadReport) { l.Ranges[0].Load = math.MaxFloat64 }, 0},
+		{"end at the key space end", 10, false, func(l *sharedv1.LoadReport) { l.Ranges[1].End = keyspace.Size }, 0},
+		{"+Inf load", 10, false, func(l *sharedv1.LoadReport) { l.Ranges[0].Load = math.Inf(1) }, connect.CodeInvalidArgument},
+		{"-Inf load", 10, false, func(l *sharedv1.LoadReport) { l.Ranges[0].Load = math.Inf(-1) }, connect.CodeInvalidArgument},
+		{"NaN load", 10, false, func(l *sharedv1.LoadReport) { l.Ranges[0].Load = math.NaN() }, connect.CodeInvalidArgument},
+		{"negative load", 10, false, func(l *sharedv1.LoadReport) { l.Ranges[0].Load = -1 }, connect.CodeInvalidArgument},
+		{"start equals end", 10, false, func(l *sharedv1.LoadReport) { l.Ranges[0].End = l.Ranges[0].Start }, connect.CodeInvalidArgument},
+		{"start above end", 10, false, func(l *sharedv1.LoadReport) { l.Ranges[1].Start = l.Ranges[1].End + 1 }, connect.CodeInvalidArgument},
+		{"end beyond 2^63", 10, false, func(l *sharedv1.LoadReport) { l.Ranges[1].End = keyspace.Size + 1 }, connect.CodeInvalidArgument},
 		{"missing window_start", 10, false, func(l *sharedv1.LoadReport) { l.WindowStart = nil }, connect.CodeInvalidArgument},
 		{"missing window_end", 10, false, func(l *sharedv1.LoadReport) { l.WindowEnd = nil }, connect.CodeInvalidArgument},
 		{"empty window", 10, false, func(l *sharedv1.LoadReport) { l.WindowEnd = l.WindowStart }, connect.CodeInvalidArgument},
@@ -451,13 +451,13 @@ func TestHeartbeat_LoadValidation(t *testing.T) {
 		{"window out of range", 10, false, func(l *sharedv1.LoadReport) {
 			l.WindowEnd = &timestamppb.Timestamp{Seconds: 1 << 60}
 		}, connect.CodeInvalidArgument},
-		{"slices at the floor cap", 10, false, func(l *sharedv1.LoadReport) { l.Slices = slices(1024) }, 0},
-		{"slices above the floor cap", 10, false, func(l *sharedv1.LoadReport) { l.Slices = slices(1025) }, connect.CodeInvalidArgument},
-		{"slices at 4x the slice count", 2000, false, func(l *sharedv1.LoadReport) { l.Slices = slices(8000) }, 0},
-		{"slices above 4x the slice count", 2000, false, func(l *sharedv1.LoadReport) { l.Slices = slices(8001) }, connect.CodeInvalidArgument},
-		{"slices at the absolute cap", 1_000_000, false, func(l *sharedv1.LoadReport) { l.Slices = slices(100_000) }, 0},
-		{"slices above the absolute cap", 1_000_000, false, func(l *sharedv1.LoadReport) { l.Slices = slices(100_001) }, connect.CodeInvalidArgument},
-		{"no assignment yet uses the floor", 0, true, func(l *sharedv1.LoadReport) { l.Slices = slices(1025) }, connect.CodeInvalidArgument},
+		{"ranges at the floor cap", 10, false, func(l *sharedv1.LoadReport) { l.Ranges = ranges(1024) }, 0},
+		{"ranges above the floor cap", 10, false, func(l *sharedv1.LoadReport) { l.Ranges = ranges(1025) }, connect.CodeInvalidArgument},
+		{"ranges at 4x the range count", 2000, false, func(l *sharedv1.LoadReport) { l.Ranges = ranges(8000) }, 0},
+		{"ranges above 4x the range count", 2000, false, func(l *sharedv1.LoadReport) { l.Ranges = ranges(8001) }, connect.CodeInvalidArgument},
+		{"ranges at the absolute cap", 1_000_000, false, func(l *sharedv1.LoadReport) { l.Ranges = ranges(100_000) }, 0},
+		{"ranges above the absolute cap", 1_000_000, false, func(l *sharedv1.LoadReport) { l.Ranges = ranges(100_001) }, connect.CodeInvalidArgument},
+		{"no assignment yet uses the floor", 0, true, func(l *sharedv1.LoadReport) { l.Ranges = ranges(1025) }, connect.CodeInvalidArgument},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -465,7 +465,7 @@ func TestHeartbeat_LoadValidation(t *testing.T) {
 			st := jobStore()
 			if !tc.metaMissing {
 				st.LatestAssignmentMetaFunc = func(context.Context, string) (store.AssignmentMeta, error) {
-					return store.AssignmentMeta{Generation: 3, SliceCount: tc.sliceCount}, nil
+					return store.AssignmentMeta{Generation: 3, RangeCount: tc.rangeCount}, nil
 				}
 			}
 			req := validHeartbeat()

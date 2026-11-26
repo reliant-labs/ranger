@@ -27,7 +27,7 @@ type Config struct {
 	Workload Workload
 	// Tasks is the initial task set; it must be non-empty.
 	Tasks []keyspace.Task
-	// MinReplicas and MaxReplicas bound tasks per slice; zero means 1.
+	// MinReplicas and MaxReplicas bound tasks per range; zero means 1.
 	MinReplicas, MaxReplicas int
 	// Rounds is the number of rebalancing rounds after the bootstrap.
 	Rounds int
@@ -50,7 +50,7 @@ type Config struct {
 	// workload either way.
 	WorkloadLag bool
 	// WindowRounds is how many rounds of measurements the balancer sees,
-	// as the slicelet load source sums every report in its window (a
+	// as the rangelet load source sums every report in its window (a
 	// `window` longer than rebalance_interval): the last WindowRounds
 	// rounds' measurements, each taken against the assignment then in force,
 	// summed and divided by the rounds included. Zero means 1. A longer
@@ -60,10 +60,10 @@ type Config struct {
 }
 
 // Noise models load measurement as counting requests in a window: each
-// replica of each slice reports a Poisson-distributed number of requests
+// replica of each range reports a Poisson-distributed number of requests
 // whose mean is its true share of RequestsPerRound, rather than its exact
 // load, and reports that count as the range's sample count
-// (keyspace.RangeLoad.Samples), as a Slicelet does. Without Noise samples are
+// (keyspace.RangeLoad.Samples), as a Rangelet does. Without Noise samples are
 // unknown (0). A round is one rebalance_interval, which is also the control plane's
 // default load window, so RequestsPerRound is the job's request rate times
 // rebalance_interval. Low request rates make measurements noisy; a balancer with
@@ -80,18 +80,18 @@ type Noise struct {
 type Round struct {
 	Round          int
 	Tasks          int
-	Slices         int
+	Ranges         int
 	Generation     uint64
 	Changed        bool
 	MembershipOnly bool
 	// Imbalance is the true imbalance of the assignment in force after the
-	// round: each slice's actual workload load, split equally among its
+	// round: each range's actual workload load, split equally among its
 	// replicas, over task capacity. ModelImbalance is what the balancer
 	// itself reported (it sees only projected measurements).
 	Imbalance      float64
 	ModelImbalance float64
 	// Churn is the fraction of the key space whose replica set changed this
-	// round. RepairChurn is the part of it on slices that had lost a
+	// round. RepairChurn is the part of it on ranges that had lost a
 	// replica to a departed task or violated the replica bounds before the
 	// round, i.e. forced rather than chosen.
 	Churn       float64
@@ -205,7 +205,7 @@ func Run(cfg Config) (*Trace, error) {
 		}
 		keyspace.StampSince(prev, next)
 		next.Stats.KeyChurn = keyspace.KeyChurn(prev, next)
-		next.Stats.SliceCount, next.Stats.TaskCount = len(next.Slices), len(next.Tasks)
+		next.Stats.RangeCount, next.Stats.TaskCount = len(next.Ranges), len(next.Tasks)
 		return next, res, nil
 	}
 
@@ -235,7 +235,7 @@ func Run(cfg Config) (*Trace, error) {
 			measured = round - 1
 		}
 		load := window.add(measure(cur, live, cfg.Workload, measured, sampler))
-		forced := forcedSlices(cur, live, minR, maxR)
+		forced := forcedRanges(cur, live, minR, maxR)
 
 		membershipOnly := hasEvent && cfg.MembershipOnlyOnEvents
 		next, res, err := call(cur, load, membershipOnly)
@@ -243,7 +243,7 @@ func Run(cfg Config) (*Trace, error) {
 			return nil, fmt.Errorf("sim: round %d: %w", round, err)
 		}
 		rec := Round{
-			Round: round, Tasks: len(live), Slices: len(next.Slices), Generation: next.Generation,
+			Round: round, Tasks: len(live), Ranges: len(next.Ranges), Generation: next.Generation,
 			Changed: res.Changed, MembershipOnly: membershipOnly,
 			Imbalance:      TrueImbalance(next, liveTasks(live), cfg.Workload, round),
 			ModelImbalance: res.Assignment.Stats.Imbalance,
@@ -270,7 +270,7 @@ func liveTasks(live map[keyspace.TaskID]keyspace.Task) []keyspace.Task {
 }
 
 // measure is what the live tasks would report for round: each replica of a
-// slice reports its equal share of the slice's workload against the slice's
+// range reports its equal share of the range's workload against the range's
 // own boundaries (a sampled request count of it, with noise). Replicas on
 // departed tasks report nothing.
 func measure(a *keyspace.Assignment, live map[keyspace.TaskID]keyspace.Task, w Workload, round int, smp *sampler) []keyspace.RangeLoad {
@@ -279,8 +279,8 @@ func measure(a *keyspace.Assignment, live map[keyspace.TaskID]keyspace.Task, w W
 	if smp != nil {
 		total = w.Load(round, keyspace.Range{Start: 0, End: keyspace.Size})
 	}
-	for i, s := range a.Slices {
-		r := a.SliceRange(i)
+	for i, s := range a.Ranges {
+		r := a.Range(i)
 		share := w.Load(round, r) / float64(len(s.Replicas))
 		for _, rep := range s.Replicas {
 			if _, ok := live[rep.Task]; ok {
@@ -304,7 +304,7 @@ type measureWindow struct {
 // add records one round's measurement and returns what the balancer sees:
 // every measurement in the window, its load divided by the number of rounds
 // in it (a per-round rate) and its sample count not (counts over the whole
-// window, as the slicelet load source reports them).
+// window, as the rangelet load source reports them).
 func (m *measureWindow) add(load []keyspace.RangeLoad) []keyspace.RangeLoad {
 	if m.rounds == 1 {
 		return load
@@ -345,22 +345,22 @@ func disturbances(cfg Config) []int {
 }
 
 // TrueImbalance is the imbalance of a over tasks under the workload's actual
-// per-slice load in round.
+// per-range load in round.
 func TrueImbalance(a *keyspace.Assignment, tasks []keyspace.Task, w Workload, round int) float64 {
-	per := make([]float64, len(a.Slices))
-	for i := range a.Slices {
-		per[i] = w.Load(round, a.SliceRange(i))
+	per := make([]float64, len(a.Ranges))
+	for i := range a.Ranges {
+		per[i] = w.Load(round, a.Range(i))
 	}
-	return balancer.Imbalance(tasks, balancer.TaskLoads(a.Slices, per))
+	return balancer.Imbalance(tasks, balancer.TaskLoads(a.Ranges, per))
 }
 
-// forcedSlices marks the previous assignment's slices whose replica set was
+// forcedRanges marks the previous assignment's ranges whose replica set was
 // invalid for the new membership: one holds a departed task, or its replica
 // count is outside the bounds achievable now.
-func forcedSlices(prev *keyspace.Assignment, live map[keyspace.TaskID]keyspace.Task, minR, maxR int) []bool {
+func forcedRanges(prev *keyspace.Assignment, live map[keyspace.TaskID]keyspace.Task, minR, maxR int) []bool {
 	lo, hi := min(minR, len(live)), min(maxR, len(live))
-	out := make([]bool, len(prev.Slices))
-	for i, s := range prev.Slices {
+	out := make([]bool, len(prev.Ranges))
+	for i, s := range prev.Ranges {
 		out[i] = len(s.Replicas) < lo || len(s.Replicas) > hi
 		for _, r := range s.Replicas {
 			if _, ok := live[r.Task]; !ok {
@@ -372,11 +372,11 @@ func forcedSlices(prev *keyspace.Assignment, live map[keyspace.TaskID]keyspace.T
 }
 
 // churnSplit returns the total key churn between prev and next and the part
-// of it inside forced slices of prev.
+// of it inside forced ranges of prev.
 func churnSplit(prev, next *keyspace.Assignment, forced []bool) (total, repair float64) {
 	var moved, forcedMoved uint64
 	keyspace.Overlay(prev, next, func(s keyspace.Segment) {
-		if !sameReplicaSet(prev.Slices[s.A].Replicas, next.Slices[s.B].Replicas) {
+		if !sameReplicaSet(prev.Ranges[s.A].Replicas, next.Ranges[s.B].Replicas) {
 			moved += s.Range.Width()
 			if forced[s.A] {
 				forcedMoved += s.Range.Width()

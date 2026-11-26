@@ -1,4 +1,4 @@
-package slicelet
+package rangelet
 
 import (
 	"runtime"
@@ -7,16 +7,16 @@ import (
 	"github.com/reliant-labs/ranger/pkg/keyspace"
 )
 
-// mine is this task's standing on one slice of a view.
+// mine is this task's standing on one range of a view.
 type mine struct {
 	// since is the generation from which the task has continuously served
-	// the slice; meaningful only if slot >= 0.
+	// the range; meaningful only if slot >= 0.
 	since uint64
-	// slot indexes the slice's load cells, -1 if the task does not serve it.
+	// slot indexes the range's load cells, -1 if the task does not serve it.
 	slot int32
 }
 
-// view is the slicelet's immutable picture of one assignment from this
+// view is the rangelet's immutable picture of one assignment from this
 // task's point of view, built once when the assignment arrives so that the
 // hot-path queries (Owns, Handle, RecordLoad) are a binary search and an
 // array read. Only the load cells mutate.
@@ -26,11 +26,11 @@ type view struct {
 	job    string // the assignment's job ID
 	starts []uint64
 	mine   []mine
-	// ownedSlices maps a slot to its slice index.
-	ownedSlices []int32
+	// ownedRangeIndexes maps a slot to its range index.
+	ownedRangeIndexes []int32
 
 	shards int    // cells per slot; a power of two
-	cells  []cell // len(ownedSlices) * shards
+	cells  []cell // len(ownedRangeIndexes) * shards
 }
 
 // maxLoadCells bounds the cells a view allocates; past it the view stops
@@ -42,16 +42,16 @@ func newView(a *keyspace.Assignment, id keyspace.TaskID) *view {
 		assign: a,
 		gen:    a.Generation,
 		job:    a.JobID,
-		starts: make([]uint64, len(a.Slices)),
-		mine:   make([]mine, len(a.Slices)),
+		starts: make([]uint64, len(a.Ranges)),
+		mine:   make([]mine, len(a.Ranges)),
 	}
-	for i, s := range a.Slices {
+	for i, s := range a.Ranges {
 		v.starts[i] = s.Start
 		v.mine[i].slot = -1
 		for _, r := range s.Replicas {
 			if r.Task == id {
-				v.mine[i] = mine{since: r.Since, slot: int32(len(v.ownedSlices))}
-				v.ownedSlices = append(v.ownedSlices, int32(i))
+				v.mine[i] = mine{since: r.Since, slot: int32(len(v.ownedRangeIndexes))}
+				v.ownedRangeIndexes = append(v.ownedRangeIndexes, int32(i))
 				break
 			}
 		}
@@ -60,14 +60,14 @@ func newView(a *keyspace.Assignment, id keyspace.TaskID) *view {
 	for v.shards < min(runtime.GOMAXPROCS(0), 8) {
 		v.shards <<= 1
 	}
-	if len(v.ownedSlices)*v.shards > maxLoadCells {
+	if len(v.ownedRangeIndexes)*v.shards > maxLoadCells {
 		v.shards = 1
 	}
-	v.cells = make([]cell, len(v.ownedSlices)*v.shards)
+	v.cells = make([]cell, len(v.ownedRangeIndexes)*v.shards)
 	return v
 }
 
-// find returns the index of the slice containing k.
+// find returns the index of the range containing k.
 func (v *view) find(k uint64) int {
 	lo, hi := 0, len(v.starts) // first start > k
 	for lo < hi {
@@ -81,11 +81,11 @@ func (v *view) find(k uint64) int {
 	return lo - 1
 }
 
-// ownedRanges returns the key ranges this task serves, adjacent slices merged.
+// ownedRanges returns the key ranges this task serves, adjacent ranges merged.
 func (v *view) ownedRanges() []keyspace.Range {
 	var out []keyspace.Range
-	for _, i := range v.ownedSlices {
-		out = appendRange(out, v.assign.SliceRange(int(i)))
+	for _, i := range v.ownedRangeIndexes {
+		out = appendRange(out, v.assign.Range(int(i)))
 	}
 	return out
 }
@@ -100,20 +100,20 @@ func appendRange(rs []keyspace.Range, r keyspace.Range) []keyspace.Range {
 }
 
 // Owns reports whether this task currently serves the application key key
-// (the paper's isAffinitizedKey): whether it is a replica of the slice the
+// (the paper's isAffinitizedKey): whether it is a replica of the range the
 // key hashes into, in the newest assignment received. It is false until the
 // first assignment arrives. Owns is lock-free and does not allocate.
 //
 // On a Prehashed job use OwnsKey; Owns panics there.
-func (s *Slicelet) Owns(key []byte) bool { return s.OwnsKey(rangerconn.Hash(s.conn.Prehashed, key)) }
+func (s *Rangelet) Owns(key []byte) bool { return s.OwnsKey(rangerconn.Hash(s.conn.Prehashed, key)) }
 
 // OwnsString is Owns for a string key, without copying it.
-func (s *Slicelet) OwnsString(key string) bool {
+func (s *Rangelet) OwnsString(key string) bool {
 	return s.OwnsKey(rangerconn.HashString(s.conn.Prehashed, key))
 }
 
-// OwnsKey is Owns for a ready-made slice key.
-func (s *Slicelet) OwnsKey(key keyspace.Key) bool {
+// OwnsKey is Owns for a ready-made range key.
+func (s *Rangelet) OwnsKey(key keyspace.Key) bool {
 	v := s.view.Load()
 	return v != nil && v.mine[v.find(uint64(key))].slot >= 0
 }
@@ -125,7 +125,7 @@ func (s *Slicelet) OwnsKey(key keyspace.Key) bool {
 // to copy, cache across requests (a user's session) and share between
 // goroutines. The zero Handle is never continuous.
 type Handle struct {
-	s   *Slicelet
+	s   *Rangelet
 	key keyspace.Key
 	gen uint64
 	job string
@@ -136,17 +136,17 @@ type Handle struct {
 // It never fails: if the task does not serve the key, or has no assignment,
 // the returned Handle's Continuous is false forever. Handle is lock-free and
 // does not allocate; on a Prehashed job use HandleKey.
-func (s *Slicelet) Handle(key []byte) Handle {
+func (s *Rangelet) Handle(key []byte) Handle {
 	return s.HandleKey(rangerconn.Hash(s.conn.Prehashed, key))
 }
 
 // HandleString is Handle for a string key, without copying it.
-func (s *Slicelet) HandleString(key string) Handle {
+func (s *Rangelet) HandleString(key string) Handle {
 	return s.HandleKey(rangerconn.HashString(s.conn.Prehashed, key))
 }
 
-// HandleKey is Handle for a ready-made slice key.
-func (s *Slicelet) HandleKey(key keyspace.Key) Handle {
+// HandleKey is Handle for a ready-made range key.
+func (s *Rangelet) HandleKey(key keyspace.Key) Handle {
 	v := s.view.Load()
 	if v == nil {
 		return Handle{s: s, key: key}
@@ -159,7 +159,7 @@ func (s *Slicelet) HandleKey(key keyspace.Key) Handle {
 // Call it before externalizing a result computed from the key's state.
 //
 // It is true iff the task was serving the key when the Handle was taken and,
-// in the newest assignment, is still a replica of the key's slice with a
+// in the newest assignment, is still a replica of the key's range with a
 // Since generation no later than the Handle's: the server resets Since
 // whenever the task lost the key range and regained it, so an away-and-back
 // round trip — even one this task never observed generation by generation —
@@ -169,7 +169,7 @@ func (s *Slicelet) HandleKey(key keyspace.Key) Handle {
 //
 // A Handle taken under one job incarnation is never continuous under another
 // (the job was deleted and recreated under the same name), and none survives
-// the Slicelet being superseded (see Err).
+// the Rangelet being superseded (see Err).
 //
 // Ownership is judged against the assignments this task has received, so in
 // the default eventual-consistency mode it cannot rule out that another
@@ -188,7 +188,7 @@ func (h Handle) Continuous() bool {
 	return m.slot >= 0 && m.since <= h.gen
 }
 
-// Key returns the slice key the Handle is for.
+// Key returns the range key the Handle is for.
 func (h Handle) Key() keyspace.Key { return h.key }
 
 // Generation returns the assignment generation the Handle was taken at, 0 if
@@ -198,13 +198,13 @@ func (h Handle) Generation() uint64 { return h.gen }
 // Owned reports whether the task served the key when the Handle was taken.
 func (h Handle) Owned() bool { return h.ok }
 
-// Owner is a task serving a slice, as reported by OwnerOf.
+// Owner is a task serving a range, as reported by OwnerOf.
 type Owner struct {
 	TaskID  keyspace.TaskID
 	Address string
 	Zone    string
 	// Since is the generation from which the task has continuously served
-	// the slice.
+	// the range.
 	Since uint64
 }
 
@@ -217,22 +217,22 @@ type Owner struct {
 // misrouted path, not the per-request hot path.
 //
 // On a Prehashed job use OwnerOfKey; OwnerOf panics there.
-func (s *Slicelet) OwnerOf(key []byte) []Owner {
+func (s *Rangelet) OwnerOf(key []byte) []Owner {
 	return s.OwnerOfKey(rangerconn.Hash(s.conn.Prehashed, key))
 }
 
 // OwnerOfString is OwnerOf for a string key, without copying it.
-func (s *Slicelet) OwnerOfString(key string) []Owner {
+func (s *Rangelet) OwnerOfString(key string) []Owner {
 	return s.OwnerOfKey(rangerconn.HashString(s.conn.Prehashed, key))
 }
 
-// OwnerOfKey is OwnerOf for a ready-made slice key.
-func (s *Slicelet) OwnerOfKey(key keyspace.Key) []Owner {
+// OwnerOfKey is OwnerOf for a ready-made range key.
+func (s *Rangelet) OwnerOfKey(key keyspace.Key) []Owner {
 	v := s.view.Load()
 	if v == nil {
 		return nil
 	}
-	reps := v.assign.Slices[v.find(uint64(key))].Replicas
+	reps := v.assign.Ranges[v.find(uint64(key))].Replicas
 	out := make([]Owner, len(reps))
 	for i, r := range reps {
 		t := v.assign.Tasks[r.Task]

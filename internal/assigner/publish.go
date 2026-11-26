@@ -20,15 +20,15 @@ const (
 )
 
 // movesNoKeys reports whether next differs from prev only in the task table
-// (incarnations, addresses, since stamps): the same slice starts, each served
+// (incarnations, addresses, since stamps): the same range starts, each served
 // by the same tasks. Such a generation re-routes nobody's keys, so the
 // publish rate limit applies to it.
 func movesNoKeys(prev, next *keyspace.Assignment) bool {
-	if prev == nil || len(prev.Slices) != len(next.Slices) {
+	if prev == nil || len(prev.Ranges) != len(next.Ranges) {
 		return false
 	}
-	for i := range prev.Slices {
-		a, b := prev.Slices[i], next.Slices[i]
+	for i := range prev.Ranges {
+		a, b := prev.Ranges[i], next.Ranges[i]
 		if a.Start != b.Start || len(a.Replicas) != len(b.Replicas) {
 			return false
 		}
@@ -76,8 +76,8 @@ func (r *runner) publish(ctx context.Context, next *keyspace.Assignment, history
 	budget := positive64(int64(r.s.deps.Config.GetMaxAssignmentBytes()), defaultMaxAssignmentBytes)
 	if int64(size) > budget {
 		metrics.RecordOversize(ctx)
-		log.ErrorContext(ctx, "assigner: assignment exceeds the size budget; NOT published, the previous generation stands (raise max_assignment_bytes and assignments_send_max_bytes, or reduce slices per task)",
-			"generation", next.Generation, "bytes", size, "budget", budget, "tasks", len(next.Tasks), "slices", len(next.Slices))
+		log.ErrorContext(ctx, "assigner: assignment exceeds the size budget; NOT published, the previous generation stands (raise max_assignment_bytes and assignments_send_max_bytes, or reduce ranges per task)",
+			"generation", next.Generation, "bytes", size, "budget", budget, "tasks", len(next.Tasks), "ranges", len(next.Ranges))
 		r.lastFP = ""
 		return nil
 	}
@@ -107,10 +107,10 @@ func (r *runner) publish(ctx context.Context, next *keyspace.Assignment, history
 	r.lastPublish = r.s.now()
 	metrics.RecordPublished(ctx, r.label, metrics.AssignmentStats{
 		Generation: next.Generation, Imbalance: next.Stats.Imbalance, KeyChurn: next.Stats.KeyChurn,
-		Slices: len(next.Slices), Reason: next.Stats.Reason, Bytes: size,
+		Ranges: len(next.Ranges), Reason: next.Stats.Reason, Bytes: size,
 	})
 	log.InfoContext(ctx, "assigner: published assignment",
-		"generation", next.Generation, "reason", next.Stats.Reason, "tasks", len(next.Tasks), "slices", len(next.Slices),
+		"generation", next.Generation, "reason", next.Stats.Reason, "tasks", len(next.Tasks), "ranges", len(next.Ranges),
 		"bytes", size, "imbalance", next.Stats.Imbalance, "key_churn", next.Stats.KeyChurn, "balancer", next.Stats.Balancer, "detail", detail)
 	return nil
 }

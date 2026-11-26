@@ -29,27 +29,27 @@ func (a *Assignment) ToProto() (*sharedv1.Assignment, error) {
 		tasks[i] = &sharedv1.AssignedTask{TaskId: string(id), Incarnation: t.Incarnation, Address: t.Address, Zone: t.Zone}
 	}
 	nrep := 0
-	for _, s := range a.Slices {
+	for _, s := range a.Ranges {
 		nrep += len(s.Replicas)
 	}
-	tbl := &sharedv1.SliceTable{
-		StartDeltas:   make([]uint64, len(a.Slices)),
-		ReplicaCounts: make([]uint32, len(a.Slices)),
+	tbl := &sharedv1.RangeTable{
+		StartDeltas:   make([]uint64, len(a.Ranges)),
+		ReplicaCounts: make([]uint32, len(a.Ranges)),
 		ReplicaTasks:  make([]uint32, 0, nrep),
 		ReplicaSince:  make([]uint64, 0, nrep),
 	}
 	var prev uint64
-	for i, s := range a.Slices {
+	for i, s := range a.Ranges {
 		tbl.StartDeltas[i] = s.Start - prev
 		prev = s.Start
 		tbl.ReplicaCounts[i] = uint32(len(s.Replicas))
 		for _, r := range s.Replicas {
 			ti, ok := index[r.Task]
 			if !ok {
-				return nil, fmt.Errorf("%w: slice %d names unknown task %q", ErrInvalid, i, r.Task)
+				return nil, fmt.Errorf("%w: range %d names unknown task %q", ErrInvalid, i, r.Task)
 			}
 			if r.Since > a.Generation {
-				return nil, fmt.Errorf("%w: slice %d task %q since generation %d is after the assignment's %d", ErrInvalid, i, r.Task, r.Since, a.Generation)
+				return nil, fmt.Errorf("%w: range %d task %q since generation %d is after the assignment's %d", ErrInvalid, i, r.Task, r.Since, a.Generation)
 			}
 			tbl.ReplicaTasks = append(tbl.ReplicaTasks, ti)
 			tbl.ReplicaSince = append(tbl.ReplicaSince, a.Generation-r.Since)
@@ -60,12 +60,12 @@ func (a *Assignment) ToProto() (*sharedv1.Assignment, error) {
 		Job:        &sharedv1.JobRef{Namespace: a.Namespace, Name: a.JobName},
 		Generation: a.Generation,
 		Tasks:      tasks,
-		Slices:     tbl,
+		Ranges:     tbl,
 		Stats: &sharedv1.AssignmentStats{
 			Imbalance:  a.Stats.Imbalance,
 			KeyChurn:   a.Stats.KeyChurn,
 			TotalLoad:  a.Stats.TotalLoad,
-			SliceCount: uint32(a.Stats.SliceCount),
+			RangeCount: uint32(a.Stats.RangeCount),
 			TaskCount:  uint32(a.Stats.TaskCount),
 			Balancer:   a.Stats.Balancer,
 			Reason:     a.Stats.Reason,
@@ -73,11 +73,11 @@ func (a *Assignment) ToProto() (*sharedv1.Assignment, error) {
 	}, nil
 }
 
-// MaxWireSlices bounds how many slices FromProto accepts, so a corrupt or
+// MaxWireRanges bounds how many ranges FromProto accepts, so a corrupt or
 // hostile message cannot make a decoder allocate without limit. Balancers cap
-// an assignment well below it (weighted-move's max_total_slices defaults to
-// 1,000,000), and a million-slice assignment already encodes to several MiB.
-const MaxWireSlices = 4 << 20
+// an assignment well below it (weighted-move's max_total_ranges defaults to
+// 1,000,000), and a million-range assignment already encodes to several MiB.
+const MaxWireRanges = 4 << 20
 
 // FromProto decodes and validates a wire Assignment. Capacity is not on the
 // wire (it is a control-plane input), so decoded tasks carry Capacity 0.
@@ -85,10 +85,10 @@ func FromProto(p *sharedv1.Assignment) (*Assignment, error) {
 	if p == nil {
 		return nil, fmt.Errorf("%w: nil", ErrInvalid)
 	}
-	tbl := p.GetSlices()
+	tbl := p.GetRanges()
 	n := len(tbl.GetStartDeltas())
-	if n > MaxWireSlices {
-		return nil, fmt.Errorf("%w: %d slices exceeds the limit of %d", ErrInvalid, n, MaxWireSlices)
+	if n > MaxWireRanges {
+		return nil, fmt.Errorf("%w: %d ranges exceeds the limit of %d", ErrInvalid, n, MaxWireRanges)
 	}
 	if len(tbl.GetReplicaCounts()) != n {
 		return nil, fmt.Errorf("%w: %d start deltas but %d replica counts", ErrInvalid, n, len(tbl.GetReplicaCounts()))
@@ -116,7 +116,7 @@ func FromProto(p *sharedv1.Assignment) (*Assignment, error) {
 		JobName:    p.GetJob().GetName(),
 		Generation: p.GetGeneration(),
 		Tasks:      make(map[TaskID]Task, len(p.GetTasks())),
-		Slices:     make([]Slice, n),
+		Ranges:     make([]RangeAssignment, n),
 	}
 	ids := make([]TaskID, len(p.GetTasks()))
 	for i, t := range p.GetTasks() {
@@ -135,37 +135,37 @@ func FromProto(p *sharedv1.Assignment) (*Assignment, error) {
 	for i := 0; i < n; i++ {
 		d := tbl.GetStartDeltas()[i]
 		if (i == 0 && d != 0) || (i > 0 && (d == 0 || d >= Size-start)) {
-			return nil, fmt.Errorf("%w: slice %d start delta %d out of range", ErrInvalid, i, d)
+			return nil, fmt.Errorf("%w: range %d start delta %d out of range", ErrInvalid, i, d)
 		}
 		start += d
 		cnt := tbl.GetReplicaCounts()[i]
 		if uint64(cnt) > uint64(nrep-k) {
-			return nil, fmt.Errorf("%w: slice %d claims %d replicas, only %d remain", ErrInvalid, i, cnt, nrep-k)
+			return nil, fmt.Errorf("%w: range %d claims %d replicas, only %d remain", ErrInvalid, i, cnt, nrep-k)
 		}
 		reps := make([]Replica, cnt)
 		for j := range reps {
 			ti := tbl.GetReplicaTasks()[k]
 			if int(ti) >= len(ids) {
-				return nil, fmt.Errorf("%w: slice %d replica %d task index %d out of range", ErrInvalid, i, j, ti)
+				return nil, fmt.Errorf("%w: range %d replica %d task index %d out of range", ErrInvalid, i, j, ti)
 			}
 			age := tbl.GetReplicaSince()[k]
 			if age > a.Generation {
-				return nil, fmt.Errorf("%w: slice %d replica %d since age %d exceeds generation %d", ErrInvalid, i, j, age, a.Generation)
+				return nil, fmt.Errorf("%w: range %d replica %d since age %d exceeds generation %d", ErrInvalid, i, j, age, a.Generation)
 			}
 			reps[j] = Replica{Task: ids[ti], Since: a.Generation - age}
 			k++
 		}
-		a.Slices[i] = Slice{Start: start, Replicas: reps}
+		a.Ranges[i] = RangeAssignment{Start: start, Replicas: reps}
 	}
 	if k != nrep {
-		return nil, fmt.Errorf("%w: %d replica entries but slices claim %d", ErrInvalid, nrep, k)
+		return nil, fmt.Errorf("%w: %d replica entries but ranges claim %d", ErrInvalid, nrep, k)
 	}
 	if st := p.GetStats(); st != nil {
 		a.Stats = Stats{
 			Imbalance:  st.GetImbalance(),
 			KeyChurn:   st.GetKeyChurn(),
 			TotalLoad:  st.GetTotalLoad(),
-			SliceCount: int(st.GetSliceCount()),
+			RangeCount: int(st.GetRangeCount()),
 			TaskCount:  int(st.GetTaskCount()),
 			Balancer:   st.GetBalancer(),
 			Reason:     st.GetReason(),
@@ -193,8 +193,8 @@ type RangeLoad struct {
 // malformed ranges and non-finite or negative loads. Samples is carried as
 // reported; 0 means the reporter did not count.
 func LoadFromProto(p *sharedv1.LoadReport) []RangeLoad {
-	out := make([]RangeLoad, 0, len(p.GetSlices()))
-	for _, s := range p.GetSlices() {
+	out := make([]RangeLoad, 0, len(p.GetRanges()))
+	for _, s := range p.GetRanges() {
 		r := Range{Start: s.GetStart(), End: s.GetEnd()}
 		if l := s.GetLoad(); r.Valid() && l >= 0 && !math.IsInf(l, 0) {
 			out = append(out, RangeLoad{Range: r, Load: l, Samples: float64(s.GetSamples())})

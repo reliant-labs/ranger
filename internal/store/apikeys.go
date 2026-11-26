@@ -16,7 +16,7 @@ const maxPrefixAttempts = 5
 
 // CreateAPIKey mints a key. The plaintext is returned once and never stored:
 // only its SHA-256 hash and an indexed lookup prefix are. A dataplane or
-// clerk key may be scoped to one job by JobID (an unknown job is
+// routing key may be scoped to one job by JobID (an unknown job is
 // ErrNotFound); admin keys are never scoped. A scoped key outlives its job:
 // deleting the job leaves the key authorizing nothing until it is revoked.
 func (s *service) CreateAPIKey(ctx context.Context, in CreateAPIKeyInput) (CreatedAPIKey, error) {
@@ -54,7 +54,7 @@ func (s *service) CreateAPIKey(ctx context.Context, in CreateAPIKeyInput) (Creat
 				WHERE $5::text IS NULL OR EXISTS (SELECT 1 FROM jobs WHERE id = $5::text)
 				RETURNING *)
 			SELECT `+apiKeyColumns+` FROM k LEFT JOIN jobs j ON j.id = k.job_id`,
-			prefix, apikey.Hash(key), in.Name, string(in.Role), jobID, expires)
+			prefix, apikey.Hash(key), in.Name, persistedRole(in.Role), jobID, expires)
 		created, err := scanAPIKey(row)
 		switch {
 		case err == nil:
@@ -148,7 +148,7 @@ func scanAPIKey(r rowScanner) (APIKey, error) {
 	if err := r.Scan(&k.Prefix, &k.Name, &role, &k.JobID, &k.JobNamespace, &k.JobName, &k.CreatedAt, &expires, &revokedAt, &lastUsed); err != nil {
 		return APIKey{}, err
 	}
-	k.Role = Role(role)
+	k.Role = publicRole(role)
 	if k.JobName != "" {
 		k.JobNamespace = NormalizeNamespace(k.JobNamespace)
 	}
@@ -178,5 +178,23 @@ func validateAPIKey(ctx context.Context, queryRow func(ctx context.Context, quer
 	if !apikey.Verify(key, hash) {
 		return Principal{}, ErrInvalidAPIKey
 	}
-	return Principal{Name: name, Role: Role(role), JobID: jobID, KeyPrefix: prefix}, nil
+	return Principal{Name: name, Role: publicRole(role), JobID: jobID, KeyPrefix: prefix}, nil
+}
+
+// Keep the existing database CHECK constraint and keys unchanged. Only the
+// public name of the read-only role changed.
+const routingRoleInDB = "clerk"
+
+func persistedRole(role Role) string {
+	if role == RoleRouter {
+		return routingRoleInDB
+	}
+	return string(role)
+}
+
+func publicRole(role string) Role {
+	if role == routingRoleInDB {
+		return RoleRouter
+	}
+	return Role(role)
 }

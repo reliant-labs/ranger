@@ -8,7 +8,7 @@ import config_gen
 
 app_config: config_gen.AppConfig = {
     # Payload caps. Requests stay at forge's 4 MiB (a heartbeat's load
-    # report is capped at 100k slices, well under it). Responses stay at
+    # report is capped at 100k ranges, well under it). Responses stay at
     # 4 MiB for every service except assignments, whose own cap is
     # ranger.assignments_send_max_bytes; the assigner never publishes an
     # assignment above ranger.max_assignment_bytes, which is below it.

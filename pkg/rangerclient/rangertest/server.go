@@ -1,5 +1,5 @@
 // Package rangertest is an in-process fake Ranger server for testing code
-// that uses pkg/clerk, pkg/slicelet or pkg/rangerclient.
+// that uses pkg/routing, pkg/rangelet or pkg/rangerclient.
 //
 // A test pushes assignments with Publish, and can then watch what the SDK did:
 // which heartbeats and load reports arrived, who deregistered. It can also

@@ -524,7 +524,7 @@ tasks:
 
   sim:e2e:
     # Closed loop through the real system: embedded Postgres, the real
-    # control plane, real slicelets and a clerk routing a Zipf request
+    # control plane, real rangelets and a router directing a Zipf request
     # stream; asserts the measured per-task request share converges.
     desc: Run the closed-loop equilibrium test through the real control plane
     cmds:

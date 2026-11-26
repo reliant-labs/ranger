@@ -15,11 +15,11 @@ import (
 // profile can answer "how much load is in [a, b)?" for any range, whether or
 // not it lines up with the boundaries the load was measured against.
 //
-// Reported ranges may overlap (each replica of a slice reports its own
+// Reported ranges may overlap (each replica of a range reports its own
 // share); overlapping loads add, as Input.Load specifies.
 //
 // Policy for keys nobody reported on (a task died with its report, a new
-// slice has no history):
+// range has no history):
 //
 //   - If nothing was reported, or everything reported is zero, there is no
 //     information to balance on, so load is proportional to key-space width
@@ -93,7 +93,7 @@ func NewLoadProfile(load []keyspace.RangeLoad) *LoadProfile {
 		covered = append(covered, cov)
 	}
 	// The running density is a compensated (Neumaier) sum. Densities span
-	// many orders of magnitude — a one-key slice holding a hot key is ~1e17
+	// many orders of magnitude — a one-key range holding a hot key is ~1e17
 	// times denser than a wide cold one — and a plain running sum would keep
 	// the rounding residue of adding and removing the hot density, which is
 	// larger than every cold density after it.
@@ -237,7 +237,7 @@ func (p *LoadProfile) Load(r keyspace.Range) float64 {
 }
 
 // Project returns the load on each range in ranges. Ranges that are sorted
-// and non-overlapping, like a slice list's, are projected in one linear
+// and non-overlapping, like a range list's, are projected in one linear
 // sweep; any other order still works, one binary search per range.
 func (p *LoadProfile) Project(ranges []keyspace.Range) []float64 {
 	out := make([]float64, len(ranges))
@@ -268,36 +268,36 @@ func (p *LoadProfile) Project(ranges []keyspace.Range) []float64 {
 	return out
 }
 
-// SliceRanges returns the key range of every slice, in order.
-func SliceRanges(slices []keyspace.Slice) []keyspace.Range {
-	out := make([]keyspace.Range, len(slices))
-	for i, s := range slices {
+// RangeBounds returns the key range of every range, in order.
+func RangeBounds(ranges []keyspace.RangeAssignment) []keyspace.Range {
+	out := make([]keyspace.Range, len(ranges))
+	for i, s := range ranges {
 		end := keyspace.Size
-		if i+1 < len(slices) {
-			end = slices[i+1].Start
+		if i+1 < len(ranges) {
+			end = ranges[i+1].Start
 		}
 		out[i] = keyspace.Range{Start: s.Start, End: end}
 	}
 	return out
 }
 
-// ProjectLoad is NewLoadProfile(load).Project(SliceRanges(slices)): the load
-// on each slice, whether or not the reported ranges line up with it.
-func ProjectLoad(slices []keyspace.Slice, load []keyspace.RangeLoad) []float64 {
-	return NewLoadProfile(load).Project(SliceRanges(slices))
+// ProjectLoad is NewLoadProfile(load).Project(RangeBounds(ranges)): the load
+// on each range, whether or not the reported ranges line up with it.
+func ProjectLoad(ranges []keyspace.RangeAssignment, load []keyspace.RangeLoad) []float64 {
+	return NewLoadProfile(load).Project(RangeBounds(ranges))
 }
 
-// TaskLoads is each task's load given the load on every slice: a slice's
-// load is split equally among its replicas, which is what Clerks'
+// TaskLoads is each task's load given the load on every range: a range's
+// load is split equally among its replicas, which is what Routers'
 // uniform-random replica choice produces on average. Tasks that serve
 // nothing are absent from the map.
-func TaskLoads(slices []keyspace.Slice, sliceLoad []float64) map[keyspace.TaskID]float64 {
+func TaskLoads(ranges []keyspace.RangeAssignment, rangeLoad []float64) map[keyspace.TaskID]float64 {
 	out := make(map[keyspace.TaskID]float64)
-	for i, s := range slices {
+	for i, s := range ranges {
 		if len(s.Replicas) == 0 {
 			continue
 		}
-		share := sliceLoad[i] / float64(len(s.Replicas))
+		share := rangeLoad[i] / float64(len(s.Replicas))
 		for _, r := range s.Replicas {
 			out[r.Task] += share
 		}
@@ -316,7 +316,7 @@ func Utilization(tasks []keyspace.Task, load map[keyspace.TaskID]float64) []floa
 }
 
 // Imbalance is max/mean of load/capacity over tasks: 1 is perfect. Idle
-// tasks count toward the mean, so a task that serves no slice (a fresh joiner
+// tasks count toward the mean, so a task that serves no range (a fresh joiner
 // before a load-driven round has placed anything on it) raises it. It is 1
 // when there is no load at all or the loads are not finite.
 func Imbalance(tasks []keyspace.Task, load map[keyspace.TaskID]float64) float64 {
@@ -339,5 +339,5 @@ func ImbalanceOf(util []float64) float64 {
 // AssignmentImbalance is the imbalance of assignment a over tasks under the
 // load model p.
 func AssignmentImbalance(tasks []keyspace.Task, a *keyspace.Assignment, p *LoadProfile) float64 {
-	return Imbalance(tasks, TaskLoads(a.Slices, p.Project(SliceRanges(a.Slices))))
+	return Imbalance(tasks, TaskLoads(a.Ranges, p.Project(RangeBounds(a.Ranges))))
 }

@@ -603,7 +603,7 @@ message RangerConfig {
     env_var: "RANGER_TASK_TTL"
     flag: "ranger-task-ttl"
     default_value: "15s"
-    description: "Default time a task may go without heartbeating before it leaves its job and its slices move (JobSpec.task_ttl overrides it). Must exceed twice heartbeat_interval."
+    description: "Default time a task may go without heartbeating before it leaves its job and its ranges move (JobSpec.task_ttl overrides it). Must exceed twice heartbeat_interval."
   }];
 
   google.protobuf.Duration heartbeat_interval = 3 [(forge.v1.config) = {
@@ -644,7 +644,7 @@ message RangerConfig {
     env_var: "RANGER_LOAD_REPORT_MAX_AGE"
     flag: "ranger-load-report-max-age"
     default_value: "5m"
-    description: "How long tasks' load reports are kept: the slicelet load source ignores older ones, the heartbeat prunes them, and no job's load window may be longer."
+    description: "How long tasks' load reports are kept: the rangelet load source ignores older ones, the heartbeat prunes them, and no job's load window may be longer."
   }];
 
   string prometheus_url = 9 [(forge.v1.config) = {

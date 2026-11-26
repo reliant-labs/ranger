@@ -1,5 +1,5 @@
 // Package rangerconn is the private plumbing under Ranger's public client
-// libraries (pkg/rangerclient, pkg/clerk, pkg/slicelet): it builds the
+// libraries (pkg/rangerclient, pkg/routing, pkg/rangelet): it builds the
 // generated Connect clients and keeps them, and every generated type, out of
 // the public API.
 package rangerconn
@@ -134,7 +134,7 @@ func WarnIfInsecureKey(log *slog.Logger, target, apiKey string) {
 	log.Warn("sending the API key over plain http to a non-loopback host; use an https:// Target", "target", target)
 }
 
-// Hash maps raw key bytes to a slice key. It panics for a prehashed job,
+// Hash maps raw key bytes to a range key. It panics for a prehashed job,
 // where raw keys are a programming error.
 func Hash(prehashed bool, key []byte) keyspace.Key {
 	if prehashed {

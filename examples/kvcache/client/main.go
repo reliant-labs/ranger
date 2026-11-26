@@ -1,4 +1,4 @@
-// Command client is the kvcache example's load generator. It uses a Clerk to
+// Command client is the kvcache example's load generator. It uses a Router to
 // route every key to the task that owns it, retries once on 421 Misdirected
 // Request after waiting for a newer assignment, and prints throughput,
 // misroutes and how requests spread across tasks.
@@ -22,8 +22,8 @@ import (
 
 	"github.com/reliant-labs/forge/pkg/observe"
 
-	"github.com/reliant-labs/ranger/pkg/clerk"
 	"github.com/reliant-labs/ranger/pkg/rangerclient"
+	"github.com/reliant-labs/ranger/pkg/routing"
 )
 
 func main() {
@@ -41,7 +41,7 @@ func envOr(key, def string) string {
 }
 
 // stats is one worker's counters, merged at the end so the hot loop shares
-// nothing but the Clerk.
+// nothing but the Router.
 type stats struct {
 	ok, misroutes, retried, errs uint64
 	perTask                      map[string]uint64
@@ -127,19 +127,19 @@ func run() error {
 		defer cancel()
 	}
 
-	// ctx is the run's deadline, not the Clerk's lifetime: the Clerk follows
+	// ctx is the run's deadline, not the Router's lifetime: the Router follows
 	// the assignment until the deferred Close, so the end of the run is not
 	// reported as a watch that stopped early.
-	ck, err := clerk.New(clerk.Config{Config: rangerclient.Config{
+	ck, err := routing.New(routing.Config{Config: rangerclient.Config{
 		Target: *target,
 		APIKey: *apiKey,
 		Job:    rangerclient.Job{Namespace: *namespace, Name: *job},
 	}})
 	if err != nil {
-		return fmt.Errorf("create clerk: %w", err)
+		return fmt.Errorf("create routing: %w", err)
 	}
 	if err := ck.Start(context.WithoutCancel(ctx)); err != nil {
-		return fmt.Errorf("start clerk: %w", err)
+		return fmt.Errorf("start routing: %w", err)
 	}
 	defer ck.Close()
 	readyCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
@@ -210,7 +210,7 @@ func keyPicker(rng *rand.Rand, n int, skew float64) func() int {
 }
 
 type client struct {
-	ck         *clerk.Clerk
+	ck         *routing.Router
 	http       *http.Client
 	wait       time.Duration
 	writeRatio float64
@@ -268,8 +268,8 @@ func (c *client) send(ctx context.Context, method, addr, key, body string) (int,
 	return resp.StatusCode, nil
 }
 
-// waitNewer blocks until the Clerk holds an assignment newer than gen, up to
-// the retry wait. If none arrives the retry goes ahead on what the Clerk has:
+// waitNewer blocks until the Router holds an assignment newer than gen, up to
+// the retry wait. If none arrives the retry goes ahead on what the Router has:
 // the 421 may have come from a server that is itself behind.
 func (c *client) waitNewer(ctx context.Context, gen uint64) {
 	ctx, cancel := context.WithTimeout(ctx, c.wait)

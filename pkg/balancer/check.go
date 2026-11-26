@@ -10,11 +10,11 @@ import (
 // CheckResult verifies the contract every balancer owes its caller, for the
 // Result res produced from in:
 //
-//   - the assignment is valid (covers the key space, no empty slices, no
+//   - the assignment is valid (covers the key space, no empty ranges, no
 //     duplicate replicas);
-//   - no slice references a task that is not in in.Tasks, and the
+//   - no range references a task that is not in in.Tasks, and the
 //     assignment's Tasks map is exactly the referenced tasks, as given;
-//   - every slice has between min(MinReplicas, n) and min(MaxReplicas, n)
+//   - every range has between min(MinReplicas, n) and min(MaxReplicas, n)
 //     replicas, n being the number of tasks;
 //   - a Result that is not Changed is the previous assignment.
 //
@@ -33,23 +33,23 @@ func CheckResult(in Input, res Result) error {
 	}
 	lo, hi := ReplicaBounds(in)
 	used := make(map[keyspace.TaskID]struct{})
-	for i, s := range a.Slices {
+	for i, s := range a.Ranges {
 		if len(s.Replicas) < lo || len(s.Replicas) > hi {
-			return fmt.Errorf("balancer: slice %d has %d replicas, want [%d, %d]", i, len(s.Replicas), lo, hi)
+			return fmt.Errorf("balancer: range %d has %d replicas, want [%d, %d]", i, len(s.Replicas), lo, hi)
 		}
 		for _, r := range s.Replicas {
 			if _, ok := eligible[r.Task]; !ok {
-				return fmt.Errorf("balancer: slice %d names task %q, which is not eligible", i, r.Task)
+				return fmt.Errorf("balancer: range %d names task %q, which is not eligible", i, r.Task)
 			}
 			used[r.Task] = struct{}{}
 		}
 	}
 	if len(a.Tasks) != len(used) {
-		return fmt.Errorf("balancer: Tasks has %d entries but slices reference %d tasks", len(a.Tasks), len(used))
+		return fmt.Errorf("balancer: Tasks has %d entries but ranges reference %d tasks", len(a.Tasks), len(used))
 	}
 	for id, t := range a.Tasks {
 		if _, ok := used[id]; !ok {
-			return fmt.Errorf("balancer: Tasks lists %q, which no slice references", id)
+			return fmt.Errorf("balancer: Tasks lists %q, which no range references", id)
 		}
 		if !sameTask(t, eligible[id]) {
 			return fmt.Errorf("balancer: Tasks[%q] = %+v, differs from the input task %+v", id, t, eligible[id])

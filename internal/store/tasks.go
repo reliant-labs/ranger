@@ -25,7 +25,7 @@ const taskColumns = `job_id, task_id, incarnation, address, capacity, zone, labe
 // Load reports are kept as a short history, one row per reported window, so
 // the load source can measure over a window longer than one heartbeat. A new
 // report replaces any earlier report of the task whose window overlaps it (a
-// window the slicelet re-sent folded into a later one after a heartbeat whose
+// window the rangelet re-sent folded into a later one after a heartbeat whose
 // reply was lost), and the task's reports older than load_report_max_age are
 // pruned. Reports of a previous incarnation are kept until they age out: they
 // measured real load on the keys the task served.

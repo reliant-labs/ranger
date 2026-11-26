@@ -25,7 +25,7 @@ func (s *state) noiseExcess() float64 {
 	}
 	var total, capSum float64
 	capMin := math.Inf(1)
-	for _, sl := range s.slices {
+	for _, sl := range s.ranges {
 		total += sl.samp
 	}
 	for _, c := range s.capv {
@@ -39,13 +39,13 @@ func (s *state) noiseExcess() float64 {
 	return math.Sqrt(2*math.Log(float64(len(s.tasks)))) * sigma
 }
 
-// signal reports whether a phase 4 move of slice sl, whose load changes on
+// signal reports whether a phase 4 move of range sl, whose load changes on
 // the tasks as ds says, is a decision on measured signal rather than noise:
 // its benefit (the drop in the largest touched utilization) must exceed
 // margin times the largest uncertainty of the utilization changes. Each
-// delta is a share of the same slice's estimated load, whose relative
+// delta is a share of the same range's estimated load, whose relative
 // standard error is 1/sqrt(sl.samp). With counts unknown every move qualifies.
-func (s *state) signal(sl *wslice, ds []delta, benefit, margin float64) bool {
+func (s *state) signal(sl *workRange, ds []delta, benefit, margin float64) bool {
 	if s.samples == nil || margin <= 0 {
 		return true
 	}

@@ -1,4 +1,4 @@
-// Package keyspace is Ranger's data model: the 63-bit SliceKey space, slices,
+// Package keyspace is Ranger's data model: the 63-bit key space, ranges,
 // tasks and assignments, and the operations every other package needs on
 // them (lookup, validation, churn, proto conversion).
 //
@@ -17,16 +17,16 @@ import (
 
 // Bits is the width of the key space. Keys are in [0, 2^63), as in Slicer:
 // every key is a non-negative int64, and Size itself fits in a uint64, so
-// the last slice's exclusive end is representable.
+// the last range's exclusive end is representable.
 const Bits = 63
 
 // Size is the number of keys in the space and the exclusive end of the last
-// slice.
+// range.
 const Size uint64 = 1 << Bits
 
 const keyMask = Size - 1
 
-// Key is a SliceKey: a position in [0, Size).
+// Key is a position in [0, Size).
 type Key uint64
 
 // Hash maps application key bytes to a Key with the default hash function
@@ -103,22 +103,23 @@ func (t Task) EffectiveCapacity() float64 {
 	return min(max(c, MinCapacity), MaxCapacity)
 }
 
-// Replica is one task serving one slice.
+// Replica is one task serving one range.
 type Replica struct {
 	Task TaskID
 	// Since is the generation from which Task has continuously held this
-	// slice's keys.
+	// range's keys.
 	Since uint64
 }
 
-// Slice is the key range from Start to the next slice's Start (or Size).
-type Slice struct {
+// RangeAssignment binds the interval from Start to the next range's Start
+// (or Size) to its replicas. Use Assignment.Range to get its bounds.
+type RangeAssignment struct {
 	Start    uint64
 	Replicas []Replica
 }
 
 // HasTask reports whether id is one of s's replicas.
-func (s Slice) HasTask(id TaskID) bool {
+func (s RangeAssignment) HasTask(id TaskID) bool {
 	for _, r := range s.Replicas {
 		if r.Task == id {
 			return true
@@ -133,15 +134,15 @@ type Stats struct {
 	Imbalance  float64
 	KeyChurn   float64
 	TotalLoad  float64
-	SliceCount int
+	RangeCount int
 	TaskCount  int
 	Balancer   string
 	Reason     string
 }
 
 // Assignment maps the whole key space of one job, at one generation, onto
-// tasks. Slices are sorted by Start, Slices[0].Start == 0, and starts are
-// strictly increasing; slice i covers [Slices[i].Start, Slices[i+1].Start).
+// tasks. Ranges are sorted by Start, Ranges[0].Start == 0, and starts are
+// strictly increasing; range i covers [Ranges[i].Start, Ranges[i+1].Start).
 //
 // An Assignment is treated as immutable once published: readers share it
 // across goroutines without locking. Use Clone before modifying.
@@ -150,45 +151,45 @@ type Assignment struct {
 	Namespace  string
 	JobName    string
 	Generation uint64
-	// Tasks referenced by the slices, by ID.
+	// Tasks referenced by the ranges, by ID.
 	Tasks  map[TaskID]Task
-	Slices []Slice
+	Ranges []RangeAssignment
 	Stats  Stats
 }
 
-// SliceRange returns the key range of slice i.
-func (a *Assignment) SliceRange(i int) Range {
+// Range returns the key range of range i.
+func (a *Assignment) Range(i int) Range {
 	end := Size
-	if i+1 < len(a.Slices) {
-		end = a.Slices[i+1].Start
+	if i+1 < len(a.Ranges) {
+		end = a.Ranges[i+1].Start
 	}
-	return Range{Start: a.Slices[i].Start, End: end}
+	return Range{Start: a.Ranges[i].Start, End: end}
 }
 
-// Find returns the index of the slice containing k. The assignment must be
-// valid (non-empty, Slices[0].Start == 0); on an empty one it returns -1.
+// Find returns the index of the range containing k. The assignment must be
+// valid (non-empty, Ranges[0].Start == 0); on an empty one it returns -1.
 // A Key at or above Size is not in the key space; Find masks it into the
-// space exactly as FromUint64 would (it never indexes past the last slice),
+// space exactly as FromUint64 would (it never indexes past the last range),
 // so a Key should still come from Hash, HashString or FromUint64.
 func (a *Assignment) Find(k Key) int {
 	k &= Key(keyMask)
-	// The first slice whose start is > k, minus one.
-	return sort.Search(len(a.Slices), func(i int) bool { return a.Slices[i].Start > uint64(k) }) - 1
+	// The first range whose start is > k, minus one.
+	return sort.Search(len(a.Ranges), func(i int) bool { return a.Ranges[i].Start > uint64(k) }) - 1
 }
 
 // Lookup returns the replicas serving k (masked into the key space, see
 // Find), nil for an empty assignment.
 func (a *Assignment) Lookup(k Key) []Replica {
-	if a == nil || len(a.Slices) == 0 {
+	if a == nil || len(a.Ranges) == 0 {
 		return nil
 	}
-	return a.Slices[a.Find(k)].Replicas
+	return a.Ranges[a.Find(k)].Replicas
 }
 
-// TaskSlices returns the indexes of the slices task id serves.
-func (a *Assignment) TaskSlices(id TaskID) []int {
+// TaskRanges returns the indexes of the ranges task id serves.
+func (a *Assignment) TaskRanges(id TaskID) []int {
 	var out []int
-	for i, s := range a.Slices {
+	for i, s := range a.Ranges {
 		if s.HasTask(id) {
 			out = append(out, i)
 		}
@@ -206,19 +207,19 @@ func (a *Assignment) Clone() *Assignment {
 	for k, v := range a.Tasks {
 		c.Tasks[k] = v
 	}
-	c.Slices = make([]Slice, len(a.Slices))
-	// One backing array for every slice's replicas (capacity-limited, so an
-	// append to one slice's Replicas reallocates instead of overwriting the
-	// next): a clone costs three allocations, not one per slice.
+	c.Ranges = make([]RangeAssignment, len(a.Ranges))
+	// One backing array for every range's replicas (capacity-limited, so an
+	// append to one range's Replicas reallocates instead of overwriting the
+	// next): a clone costs three allocations, not one per range.
 	var n int
-	for _, s := range a.Slices {
+	for _, s := range a.Ranges {
 		n += len(s.Replicas)
 	}
 	backing := make([]Replica, 0, n)
-	for i, s := range a.Slices {
+	for i, s := range a.Ranges {
 		start := len(backing)
 		backing = append(backing, s.Replicas...)
-		c.Slices[i] = Slice{Start: s.Start, Replicas: backing[start:len(backing):len(backing)]}
+		c.Ranges[i] = RangeAssignment{Start: s.Start, Replicas: backing[start:len(backing):len(backing)]}
 	}
 	return &c
 }
@@ -228,12 +229,12 @@ var ErrInvalid = errors.New("keyspace: invalid assignment")
 
 // Validate checks the invariants a published assignment must hold: it covers
 // the key space from 0, starts are strictly increasing and inside the space,
-// every slice has at least one replica, no slice names a task twice, every
+// every range has at least one replica, no range names a task twice, every
 // replica refers to a task in Tasks, and every Tasks entry is keyed by its own
 // non-empty ID (Tasks[k].ID == k).
 func (a *Assignment) Validate() error {
-	if a == nil || len(a.Slices) == 0 {
-		return fmt.Errorf("%w: no slices", ErrInvalid)
+	if a == nil || len(a.Ranges) == 0 {
+		return fmt.Errorf("%w: no ranges", ErrInvalid)
 	}
 	for id, t := range a.Tasks {
 		if id == "" {
@@ -243,18 +244,18 @@ func (a *Assignment) Validate() error {
 			return fmt.Errorf("%w: Tasks[%q] has ID %q", ErrInvalid, id, t.ID)
 		}
 	}
-	if a.Slices[0].Start != 0 {
-		return fmt.Errorf("%w: first slice starts at %#x, not 0", ErrInvalid, a.Slices[0].Start)
+	if a.Ranges[0].Start != 0 {
+		return fmt.Errorf("%w: first range starts at %#x, not 0", ErrInvalid, a.Ranges[0].Start)
 	}
-	for i, s := range a.Slices {
+	for i, s := range a.Ranges {
 		if s.Start >= Size {
-			return fmt.Errorf("%w: slice %d starts at %#x, outside the key space", ErrInvalid, i, s.Start)
+			return fmt.Errorf("%w: range %d starts at %#x, outside the key space", ErrInvalid, i, s.Start)
 		}
-		if i > 0 && s.Start <= a.Slices[i-1].Start {
-			return fmt.Errorf("%w: slice %d start %#x not above slice %d start %#x", ErrInvalid, i, s.Start, i-1, a.Slices[i-1].Start)
+		if i > 0 && s.Start <= a.Ranges[i-1].Start {
+			return fmt.Errorf("%w: range %d start %#x not above range %d start %#x", ErrInvalid, i, s.Start, i-1, a.Ranges[i-1].Start)
 		}
 		if len(s.Replicas) == 0 {
-			return fmt.Errorf("%w: slice %d %s has no replicas", ErrInvalid, i, a.SliceRange(i))
+			return fmt.Errorf("%w: range %d %s has no replicas", ErrInvalid, i, a.Range(i))
 		}
 		if err := checkReplicas(i, s.Replicas, a.Tasks); err != nil {
 			return err
@@ -264,23 +265,23 @@ func (a *Assignment) Validate() error {
 }
 
 // Segment is a maximal key range over which two assignments (or one) are
-// constant: the same slice index in each.
+// constant: the same range index in each.
 type Segment struct {
 	Range Range
-	// Indexes of the slice containing Range in the first and second
+	// Indexes of the range containing Range in the first and second
 	// assignment; -1 when that assignment is nil or empty.
 	A, B int
 }
 
-// Overlay walks the union of both assignments' slice boundaries, calling fn
+// Overlay walks the union of both assignments' range boundaries, calling fn
 // for each segment in key order. Either assignment may be nil or empty.
 func Overlay(a, b *Assignment, fn func(Segment)) {
 	na, nb := 0, 0
 	if a != nil {
-		na = len(a.Slices)
+		na = len(a.Ranges)
 	}
 	if b != nil {
-		nb = len(b.Slices)
+		nb = len(b.Ranges)
 	}
 	i, j := 0, 0
 	var pos uint64
@@ -289,18 +290,18 @@ func Overlay(a, b *Assignment, fn func(Segment)) {
 		ai, bi := -1, -1
 		if na > 0 {
 			ai = i
-			end = min(end, a.SliceRange(i).End)
+			end = min(end, a.Range(i).End)
 		}
 		if nb > 0 {
 			bi = j
-			end = min(end, b.SliceRange(j).End)
+			end = min(end, b.Range(j).End)
 		}
 		fn(Segment{Range: Range{Start: pos, End: end}, A: ai, B: bi})
 		pos = end
-		if na > 0 && a.SliceRange(i).End == end {
+		if na > 0 && a.Range(i).End == end {
 			i++
 		}
-		if nb > 0 && b.SliceRange(j).End == end {
+		if nb > 0 && b.Range(j).End == end {
 			j++
 		}
 	}
@@ -311,15 +312,15 @@ func Overlay(a, b *Assignment, fn func(Segment)) {
 // counts once. A nil or empty prev means everything moved (1), unless next
 // is also empty (0).
 func KeyChurn(prev, next *Assignment) float64 {
-	if prev == nil || len(prev.Slices) == 0 {
-		if next == nil || len(next.Slices) == 0 {
+	if prev == nil || len(prev.Ranges) == 0 {
+		if next == nil || len(next.Ranges) == 0 {
 			return 0
 		}
 		return 1
 	}
 	var moved uint64
 	Overlay(prev, next, func(s Segment) {
-		if s.B < 0 || !sameTasks(prev.Slices[s.A].Replicas, next.Slices[s.B].Replicas) {
+		if s.B < 0 || !sameTasks(prev.Ranges[s.A].Replicas, next.Ranges[s.B].Replicas) {
 			moved += s.Range.Width()
 		}
 	})
@@ -346,36 +347,36 @@ func sameTasks(a, b []Replica) bool {
 }
 
 // StampSince sets every replica's Since in next: a replica whose task held
-// the same keys across the whole slice in prev, under the same incarnation,
-// keeps the latest (maximum) Since it had over the prev slices that cover the
-// new slice, so Since is the generation from which the task has held every key
-// of the slice; any other replica gets next.Generation. Call it after a
+// the same keys across the whole range in prev, under the same incarnation,
+// keeps the latest (maximum) Since it had over the prev ranges that cover the
+// new range, so Since is the generation from which the task has held every key
+// of the range; any other replica gets next.Generation. Call it after a
 // balancer produced next and before publishing.
 func StampSince(prev, next *Assignment) {
-	for i := range next.Slices {
-		for k := range next.Slices[i].Replicas {
-			next.Slices[i].Replicas[k].Since = next.Generation
+	for i := range next.Ranges {
+		for k := range next.Ranges[i].Replicas {
+			next.Ranges[i].Replicas[k].Since = next.Generation
 		}
 	}
-	if prev == nil || len(prev.Slices) == 0 {
+	if prev == nil || len(prev.Ranges) == 0 {
 		return
 	}
-	// For each next slice, a replica is continuous only if every prev
-	// segment overlapping the slice had the task; its Since is then the max
+	// For each next range, a replica is continuous only if every prev
+	// segment overlapping the range had the task; its Since is then the max
 	// (latest) of those segments' Since values.
 	type acc struct {
 		since uint64
 		ok    bool
 	}
-	state := make([]map[TaskID]*acc, len(next.Slices))
+	state := make([]map[TaskID]*acc, len(next.Ranges))
 	Overlay(prev, next, func(s Segment) {
 		if s.A < 0 || s.B < 0 {
 			return
 		}
 		m := state[s.B]
 		if m == nil {
-			m = make(map[TaskID]*acc, len(next.Slices[s.B].Replicas))
-			for _, r := range next.Slices[s.B].Replicas {
+			m = make(map[TaskID]*acc, len(next.Ranges[s.B].Replicas))
+			for _, r := range next.Ranges[s.B].Replicas {
 				m[r.Task] = &acc{ok: true}
 			}
 			state[s.B] = m
@@ -385,7 +386,7 @@ func StampSince(prev, next *Assignment) {
 				continue
 			}
 			found := false
-			for _, pr := range prev.Slices[s.A].Replicas {
+			for _, pr := range prev.Ranges[s.A].Replicas {
 				if pr.Task == id {
 					found = true
 					st.since = max(st.since, pr.Since)
@@ -396,17 +397,17 @@ func StampSince(prev, next *Assignment) {
 		}
 	})
 	for i, m := range state {
-		for k, r := range next.Slices[i].Replicas {
+		for k, r := range next.Ranges[i].Replicas {
 			if st := m[r.Task]; st != nil && st.ok && prev.Tasks[r.Task].Incarnation == next.Tasks[r.Task].Incarnation {
-				next.Slices[i].Replicas[k].Since = st.since
+				next.Ranges[i].Replicas[k].Since = st.since
 			}
 		}
 	}
 }
 
-// checkReplicas verifies slice i's replicas are known tasks, each named once.
+// checkReplicas verifies range i's replicas are known tasks, each named once.
 // Small sets (the norm) use a quadratic scan; a hostile wire message with
-// many replicas on one slice gets a map instead.
+// many replicas on one range gets a map instead.
 func checkReplicas(i int, reps []Replica, tasks map[TaskID]Task) error {
 	var seen map[TaskID]struct{}
 	if len(reps) > 8 {
@@ -414,18 +415,18 @@ func checkReplicas(i int, reps []Replica, tasks map[TaskID]Task) error {
 	}
 	for j, r := range reps {
 		if _, ok := tasks[r.Task]; !ok {
-			return fmt.Errorf("%w: slice %d names unknown task %q", ErrInvalid, i, r.Task)
+			return fmt.Errorf("%w: range %d names unknown task %q", ErrInvalid, i, r.Task)
 		}
 		if seen != nil {
 			if _, dup := seen[r.Task]; dup {
-				return fmt.Errorf("%w: slice %d names task %q twice", ErrInvalid, i, r.Task)
+				return fmt.Errorf("%w: range %d names task %q twice", ErrInvalid, i, r.Task)
 			}
 			seen[r.Task] = struct{}{}
 			continue
 		}
 		for _, o := range reps[:j] {
 			if o.Task == r.Task {
-				return fmt.Errorf("%w: slice %d names task %q twice", ErrInvalid, i, r.Task)
+				return fmt.Errorf("%w: range %d names task %q twice", ErrInvalid, i, r.Task)
 			}
 		}
 	}

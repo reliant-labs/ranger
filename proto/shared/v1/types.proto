@@ -13,14 +13,14 @@ message JobRef {
   string name = 2;
 }
 
-// HashFunction is how an application key becomes a SliceKey in [0, 2^63).
+// HashFunction is how an application key becomes a keyspace position in [0, 2^63).
 // The function is part of the wire contract: every SDK, in every language,
 // must compute byte-identical values for it.
 enum HashFunction {
   HASH_FUNCTION_UNSPECIFIED = 0;
   // Low 63 bits of XXH64(seed = 0) over the key bytes. The default.
   HASH_FUNCTION_XXH64_63 = 1;
-  // The application supplies SliceKeys itself; Ranger never hashes.
+  // The application supplies keyspace positions itself; Ranger never hashes.
   HASH_FUNCTION_PREHASHED = 2;
 }
 
@@ -34,10 +34,10 @@ enum ConsistencyMode {
   CONSISTENCY_MODE_LEASED = 2;
 }
 
-// ReplicaState is one task's standing on one slice.
+// ReplicaState is one task's standing on one range.
 enum ReplicaState {
   REPLICA_STATE_UNSPECIFIED = 0;
-  // Serving the slice.
+  // Serving the range.
   REPLICA_STATE_ACTIVE = 1;
   // Reserved for LEASED mode: granted, not yet acknowledged.
   REPLICA_STATE_PENDING = 2;
@@ -45,13 +45,13 @@ enum ReplicaState {
   REPLICA_STATE_REVOKING = 3;
 }
 
-// Assignment maps the whole SliceKey space [0, 2^63) of one job, at one
+// Assignment maps the whole keyspace [0, 2^63) of one job, at one
 // generation, onto the job's tasks.
 //
-// The slices are carried column-wise in `slices` (a SliceTable) rather than
-// as one message per slice: an assignment of ~1,000 tasks x 150 slices is
-// 150k slices, and per-slice messages cost several times the bytes. Slice i
-// covers [start_i, start_{i+1}); the last slice runs to 2^63. Gaps and
+// The ranges are carried column-wise in `ranges` (a RangeTable) rather than
+// as one message per range: an assignment of ~1,000 tasks x 150 ranges is
+// 150k ranges, and per-range messages cost several times the bytes. Range i
+// covers [start_i, start_{i+1}); the last range runs to 2^63. Gaps and
 // overlaps are therefore unrepresentable.
 message Assignment {
   string job_id = 1;
@@ -64,12 +64,12 @@ message Assignment {
   // same name): its generations are unrelated and restart.
   uint64 generation = 3;
   google.protobuf.Timestamp created_at = 4;
-  // The tasks the slices refer to, by index.
+  // The tasks the ranges refer to, by index.
   repeated AssignedTask tasks = 5;
   reserved 6;
-  reserved "slices_v0";
+  reserved "slices_v0", "slices";
   AssignmentStats stats = 7;
-  SliceTable slices = 8;
+  RangeTable ranges = 8;
   // Reserved for delta-encoded assignments (changes against a base
   // generation) on the watch stream.
   reserved 9, 10;
@@ -85,23 +85,23 @@ message AssignedTask {
   string zone = 4;
 }
 
-// SliceTable is an assignment's slices, column-wise. With n slices and r
+// RangeTable is an assignment's ranges, column-wise. With n ranges and r
 // replicas in total (r = sum of replica_counts):
 //
 //   start_deltas    n values: start_0 = start_deltas[0] (always 0);
 //                   start_i = start_{i-1} + start_deltas[i]. Starts are
 //                   strictly increasing and below 2^63, so every delta after
 //                   the first is >= 1.
-//   replica_counts  n values: how many replicas slice i has (>= 1).
-//   replica_tasks   r values, slice by slice: an index into
-//                   Assignment.tasks. No slice names a task twice.
+//   replica_counts  n values: how many replicas range i has (>= 1).
+//   replica_tasks   r values, range by range: an index into
+//                   Assignment.tasks. No range names a task twice.
 //   replica_since   r values, parallel to replica_tasks: the assignment's
 //                   generation minus the generation from which that task has
-//                   continuously held that slice's keys (0 = since this
+//                   continuously held that range's keys (0 = since this
 //                   generation). Encoded as an age so it stays small.
 //   replica_states  r values parallel to replica_tasks, or empty, meaning
 //                   every replica is REPLICA_STATE_ACTIVE.
-message SliceTable {
+message RangeTable {
   repeated uint64 start_deltas = 1;
   repeated uint32 replica_counts = 2;
   repeated uint32 replica_tasks = 3;
@@ -111,6 +111,8 @@ message SliceTable {
 
 // AssignmentStats describes how an assignment was produced.
 message AssignmentStats {
+  reserved "slice_count";
+
   // max(task load / capacity) / mean(task load / capacity) over live tasks,
   // under the load estimate the balancer used. 1.0 is perfect.
   double imbalance = 1;
@@ -119,7 +121,7 @@ message AssignmentStats {
   double key_churn = 2;
   // Total load the balancer saw.
   double total_load = 3;
-  uint32 slice_count = 4;
+  uint32 range_count = 4;
   uint32 task_count = 5;
   // The balancer that produced this assignment, e.g. "weighted-move".
   string balancer = 6;
@@ -127,19 +129,21 @@ message AssignmentStats {
   string reason = 7;
 }
 
-// LoadReport is one task's measured load per owned slice over a window.
+// LoadReport is one task's measured load per owned range over a window.
 message LoadReport {
-  // The assignment generation whose slices the ranges below follow.
+  reserved "slices";
+
+  // The assignment generation whose range boundaries the report follows.
   uint64 generation = 1;
   google.protobuf.Timestamp window_start = 2;
   google.protobuf.Timestamp window_end = 3;
-  repeated SliceLoad slices = 4;
+  repeated Range ranges = 4;
 }
 
-// SliceLoad is the load one task served for the key range [start, end).
-message SliceLoad {
+// Range is the load one task served for the key range [start, end).
+message Range {
   uint64 start = 1;
-  // Exclusive; 2^63 for the last slice.
+  // Exclusive; 2^63 for the last range.
   uint64 end = 2;
   // Application-defined load units over the window (default: requests).
   double load = 3;

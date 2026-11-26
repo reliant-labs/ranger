@@ -1,4 +1,4 @@
-package slicelet_test
+package rangelet_test
 
 import (
 	"context"
@@ -12,9 +12,9 @@ import (
 	"github.com/reliant-labs/forge/pkg/testkit"
 
 	"github.com/reliant-labs/ranger/pkg/keyspace"
+	"github.com/reliant-labs/ranger/pkg/rangelet"
 	"github.com/reliant-labs/ranger/pkg/rangerclient"
 	"github.com/reliant-labs/ranger/pkg/rangerclient/rangertest"
-	"github.com/reliant-labs/ranger/pkg/slicelet"
 )
 
 func TestHeartbeatCarriesStartedAt(t *testing.T) {
@@ -40,7 +40,7 @@ func TestSupersededStopsServingHeartbeatingAndDeregistering(t *testing.T) {
 	srv.Publish(rangertest.Even(1, 1, "a", "b"))
 	var logs strings.Builder
 	var logMu sync.Mutex
-	sl := start(t, srv, func(c *slicelet.Config) {
+	sl := start(t, srv, func(c *rangelet.Config) {
 		c.Logger = errorSink(&logMu, &logs)
 	})
 	var (
@@ -69,11 +69,11 @@ func TestSupersededStopsServingHeartbeatingAndDeregistering(t *testing.T) {
 	case <-testCtx(t).Done():
 		t.Fatal("Done never closed after a superseded heartbeat")
 	}
-	if !errors.Is(sl.Err(), slicelet.ErrSuperseded) {
+	if !errors.Is(sl.Err(), rangelet.ErrSuperseded) {
 		t.Fatalf("Err = %v, want ErrSuperseded", sl.Err())
 	}
 	if sl.OwnsKey(keyIn(0, half)) || sl.OwnsString("anything") {
-		t.Fatal("a superseded slicelet still claims ownership")
+		t.Fatal("a superseded rangelet still claims ownership")
 	}
 	if h.Continuous() || sl.HandleKey(keyIn(0, half)).Owned() {
 		t.Fatal("handles survive supersede")
@@ -95,14 +95,14 @@ func TestSupersededStopsServingHeartbeatingAndDeregistering(t *testing.T) {
 	if got := len(srv.Heartbeats()); got != n {
 		t.Fatalf("%d heartbeats after supersede", got-n)
 	}
-	if err := sl.Flush(testCtx(t)); !errors.Is(err, slicelet.ErrSuperseded) {
+	if err := sl.Flush(testCtx(t)); !errors.Is(err, rangelet.ErrSuperseded) {
 		t.Fatalf("Flush = %v, want ErrSuperseded", err)
 	}
 	if err := sl.Close(testCtx(t)); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
 	if len(srv.Deregistrations()) != 0 {
-		t.Fatal("a superseded slicelet deregistered, which would remove the newer incarnation")
+		t.Fatal("a superseded rangelet deregistered, which would remove the newer incarnation")
 	}
 	logMu.Lock()
 	defer logMu.Unlock()
@@ -235,7 +235,7 @@ func waitFor(cond func() bool) error {
 
 func TestCloseWithoutStart(t *testing.T) {
 	srv := rangertest.New(t)
-	sl, err := slicelet.New(slicelet.Config{Config: srv.Config(), TaskID: "a", Address: "a:80"})
+	sl, err := rangelet.New(rangelet.Config{Config: srv.Config(), TaskID: "a", Address: "a:80"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -271,7 +271,7 @@ func TestLateLoadSurvivesTwoHarvests(t *testing.T) {
 	}
 	var total float64
 	for _, hb := range srv.Heartbeats() {
-		for _, s := range hb.Request.GetLoad().GetSlices() {
+		for _, s := range hb.Request.GetLoad().GetRanges() {
 			total += s.GetLoad()
 		}
 	}

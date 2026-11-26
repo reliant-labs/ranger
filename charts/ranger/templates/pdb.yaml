@@ -1,0 +1,10 @@
+{{- if and .Values.podDisruptionBudget.enabled (ge (int .Values.replicaCount) 2) }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "ranger.fullname" . }}
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels: {{- include "ranger.selectorLabels" . | nindent 6 }}
+{{- end }}

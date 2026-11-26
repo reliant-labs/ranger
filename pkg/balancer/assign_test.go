@@ -20,7 +20,7 @@ func TestEvenStarts(t *testing.T) {
 				end = s[i+1]
 			}
 			if end <= s[i] {
-				t.Fatalf("n=%d: slice %d empty or reversed", n, i)
+				t.Fatalf("n=%d: range %d empty or reversed", n, i)
 			}
 			minW, maxW = min(minW, end-s[i]), max(maxW, end-s[i])
 		}
@@ -45,7 +45,7 @@ func TestCheckInput(t *testing.T) {
 		"min zero":      func(in *Input) { in.MinReplicas = 0 },
 		"max below min": func(in *Input) { in.MinReplicas, in.MaxReplicas = 3, 2 },
 		"bad previous": func(in *Input) {
-			in.Previous = &keyspace.Assignment{Slices: []keyspace.Slice{{Start: 5}}}
+			in.Previous = &keyspace.Assignment{Ranges: []keyspace.RangeAssignment{{Start: 5}}}
 		},
 	}
 	for name, mut := range tests {
@@ -71,14 +71,14 @@ func TestReplicaBounds(t *testing.T) {
 
 func asgn(tasks []keyspace.Task, owners ...[]keyspace.TaskID) *keyspace.Assignment {
 	starts := EvenStarts(len(owners))
-	slices := make([]keyspace.Slice, len(owners))
+	ranges := make([]keyspace.RangeAssignment, len(owners))
 	for i, o := range owners {
-		slices[i].Start = starts[i]
+		ranges[i].Start = starts[i]
 		for _, id := range o {
-			slices[i].Replicas = append(slices[i].Replicas, keyspace.Replica{Task: id})
+			ranges[i].Replicas = append(ranges[i].Replicas, keyspace.Replica{Task: id})
 		}
 	}
-	a, err := NewAssignment(nil, tasks, slices)
+	a, err := NewAssignment(nil, tasks, ranges)
 	if err != nil {
 		panic(err)
 	}
@@ -90,7 +90,7 @@ func ids(xs ...keyspace.TaskID) []keyspace.TaskID { return xs }
 func TestNewAssignmentAndTasksOf(t *testing.T) {
 	tasks := tasksN(3)
 	prev := &keyspace.Assignment{JobID: "j", Namespace: "ns", JobName: "n", Generation: 7}
-	a, err := NewAssignment(prev, tasks, []keyspace.Slice{
+	a, err := NewAssignment(prev, tasks, []keyspace.RangeAssignment{
 		{Start: 0, Replicas: []keyspace.Replica{{Task: "t000"}}},
 		{Start: 10, Replicas: []keyspace.Replica{{Task: "t002"}}},
 	})
@@ -103,7 +103,7 @@ func TestNewAssignmentAndTasksOf(t *testing.T) {
 	if len(a.Tasks) != 2 || a.Tasks["t000"] != tasks[0] || a.Tasks["t002"] != tasks[2] {
 		t.Errorf("Tasks = %v", a.Tasks)
 	}
-	_, err = NewAssignment(nil, tasks, []keyspace.Slice{{Start: 0, Replicas: []keyspace.Replica{{Task: "ghost"}}}})
+	_, err = NewAssignment(nil, tasks, []keyspace.RangeAssignment{{Start: 0, Replicas: []keyspace.Replica{{Task: "ghost"}}}})
 	if err == nil || !strings.Contains(err.Error(), "ghost") {
 		t.Errorf("unknown task: err = %v", err)
 	}
@@ -125,8 +125,8 @@ func TestSameAssignment(t *testing.T) {
 	for name, other := range map[string]*keyspace.Assignment{
 		"different owner": asgn(tasks, ids("t000", "t001"), ids("t000")),
 		"fewer replicas":  asgn(tasks, ids("t000"), ids("t002")),
-		"more slices":     asgn(tasks, ids("t000", "t001"), ids("t002"), ids("t002")),
-		"moved boundary":  func() *keyspace.Assignment { b := a.Clone(); b.Slices[1].Start++; return b }(),
+		"more ranges":     asgn(tasks, ids("t000", "t001"), ids("t002"), ids("t002")),
+		"moved boundary":  func() *keyspace.Assignment { b := a.Clone(); b.Ranges[1].Start++; return b }(),
 		"new incarnation": func() *keyspace.Assignment {
 			b := a.Clone()
 			t0 := b.Tasks["t000"]
@@ -185,7 +185,7 @@ func TestCheckResult(t *testing.T) {
 	}
 	bad := map[string]*keyspace.Assignment{
 		"too many replicas": asgn(tasks, ids("t000", "t001", "t002")),
-		"too few replicas":  func() *keyspace.Assignment { a := asgn(tasks, ids("t000")); a.Slices[0].Replicas = nil; return a }(),
+		"too few replicas":  func() *keyspace.Assignment { a := asgn(tasks, ids("t000")); a.Ranges[0].Replicas = nil; return a }(),
 		"ineligible task": asgn(append(append([]keyspace.Task(nil), tasks...), keyspace.Task{ID: "zz"}),
 			ids("zz")),
 		"extra task in map": func() *keyspace.Assignment {

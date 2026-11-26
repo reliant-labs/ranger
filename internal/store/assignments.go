@@ -182,7 +182,7 @@ func (s *service) PublishAssignment(ctx context.Context, lease Lease, a *sharedv
 		return AssignmentMeta{}, invalidf("encode assignment: %v", err)
 	}
 	st := a.GetStats()
-	sliceCount, taskCount := len(a.GetSlices().GetStartDeltas()), len(a.GetTasks())
+	rangeCount, taskCount := len(a.GetRanges().GetStartDeltas()), len(a.GetTasks())
 
 	var meta AssignmentMeta
 	// READ COMMITTED: the FOR UPDATE on the lease row serializes publishers of
@@ -211,7 +211,7 @@ func (s *service) PublishAssignment(ctx context.Context, lease Lease, a *sharedv
 				total_load, slice_count, task_count, balancer, reason, leader, epoch)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING `+metaColumns,
 			lease.JobID, int64(a.GetGeneration()), payload, st.GetImbalance(), st.GetKeyChurn(),
-			finiteOrZero(st.GetTotalLoad()), sliceCount, taskCount, st.GetBalancer(), st.GetReason(),
+			finiteOrZero(st.GetTotalLoad()), rangeCount, taskCount, st.GetBalancer(), st.GetReason(),
 			lease.Holder, int64(lease.Epoch))
 		if meta, err = scanMeta(row); err != nil {
 			return err
@@ -242,7 +242,7 @@ func scanAssignment(r rowScanner, what string) (*sharedv1.Assignment, Assignment
 		gen, ep int64
 	)
 	err := r.Scan(&payload, &meta.JobID, &gen, &meta.Leader, &ep, &meta.CreatedAt, &meta.Imbalance,
-		&meta.KeyChurn, &meta.TotalLoad, &meta.SliceCount, &meta.TaskCount, &meta.Balancer, &meta.Reason)
+		&meta.KeyChurn, &meta.TotalLoad, &meta.RangeCount, &meta.TaskCount, &meta.Balancer, &meta.Reason)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, AssignmentMeta{}, fmt.Errorf("%w: assignment for %s", ErrNotFound, what)
 	}
@@ -268,7 +268,7 @@ func scanMeta(r rowScanner) (AssignmentMeta, error) {
 		gen, ep int64
 	)
 	if err := r.Scan(&m.JobID, &gen, &m.Leader, &ep, &m.CreatedAt, &m.Imbalance, &m.KeyChurn, &m.TotalLoad,
-		&m.SliceCount, &m.TaskCount, &m.Balancer, &m.Reason); err != nil {
+		&m.RangeCount, &m.TaskCount, &m.Balancer, &m.Reason); err != nil {
 		return AssignmentMeta{}, fmt.Errorf("store: read assignment meta: %w", err)
 	}
 	m.Generation, m.Epoch = uint64(gen), uint64(ep)

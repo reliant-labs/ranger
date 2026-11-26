@@ -108,8 +108,8 @@ func TestWatcherDeliversAndResumes(t *testing.T) {
 
 	srv.Publish(rangertest.Even(2, 1, "a", "b", "c"))
 	waitGen(t, w, 2)
-	if n := len(w.Current().Slices); n != 3 {
-		t.Fatalf("got %d slices, want 3", n)
+	if n := len(w.Current().Ranges); n != 3 {
+		t.Fatalf("got %d ranges, want 3", n)
 	}
 
 	reqs := srv.WatchRequests()
@@ -160,7 +160,7 @@ func TestWatcherIgnoresStaleGenerations(t *testing.T) {
 	srv.Push(rangertest.Even(5, 5, "x", "y", "z")) // equal
 	srv.Push(rangertest.Even(6, 6, "a", "b", "c")) // newer: also proves ordering
 	waitGen(t, w, 6)
-	if w.Current() == held || len(w.Current().Slices) != 3 || w.Current().Lookup(0)[0].Task != "a" {
+	if w.Current() == held || len(w.Current().Ranges) != 3 || w.Current().Lookup(0)[0].Task != "a" {
 		t.Fatalf("stale assignment replaced the held one: %+v", w.Current())
 	}
 	if _, ok := w.Current().Tasks["x"]; ok {

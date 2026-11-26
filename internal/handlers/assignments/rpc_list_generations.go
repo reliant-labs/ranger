@@ -20,7 +20,7 @@ const (
 )
 
 // ListGenerations summarizes a job's retained generations, newest first, a
-// page at a time. Callable by an admin or a data-plane or clerk key valid for
+// page at a time. Callable by an admin or a data-plane or routing key valid for
 // the job.
 //
 // A page token is opaque to clients: it names the last generation of the
@@ -60,7 +60,7 @@ func (s *Service) ListGenerations(
 				Imbalance:  m.Imbalance,
 				KeyChurn:   m.KeyChurn,
 				TotalLoad:  m.TotalLoad,
-				SliceCount: uint32(m.SliceCount),
+				RangeCount: uint32(m.RangeCount),
 				TaskCount:  uint32(m.TaskCount),
 				Balancer:   m.Balancer,
 				Reason:     m.Reason,

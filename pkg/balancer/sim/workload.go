@@ -167,7 +167,7 @@ type hotspot struct {
 	total        float64
 
 	// cache memoizes Hot for the last epoch asked: seeding a math/rand
-	// source costs microseconds, and Load is called for every slice.
+	// source costs microseconds, and Load is called for every range.
 	mu     sync.Mutex
 	cached bool
 	epoch  int

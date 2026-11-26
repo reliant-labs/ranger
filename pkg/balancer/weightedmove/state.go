@@ -7,10 +7,10 @@ import (
 	"github.com/reliant-labs/ranger/pkg/keyspace"
 )
 
-// wslice is a slice in the working assignment. Its load is always
+// workRange is a range in the working assignment. Its load is always
 // prof.Load([lo, hi)): the load model is additive, so a merge sums loads and
 // a split re-reads them from the profile.
-type wslice struct {
+type workRange struct {
 	lo, hi uint64
 	load   float64
 	reps   []int // indexes into state.tasks
@@ -19,9 +19,9 @@ type wslice struct {
 	samp float64
 }
 
-func (w *wslice) width() uint64 { return w.hi - w.lo }
+func (w *workRange) width() uint64 { return w.hi - w.lo }
 
-func rangeOf(w wslice) keyspace.Range { return keyspace.Range{Start: w.lo, End: w.hi} }
+func rangeOf(w workRange) keyspace.Range { return keyspace.Range{Start: w.lo, End: w.hi} }
 
 // frac is a key count as a fraction of the key space: the unit churn is
 // budgeted in.
@@ -29,7 +29,7 @@ func frac(width uint64) float64 { return float64(width) / float64(keyspace.Size)
 
 // state is the working assignment the five phases mutate. Tasks are indexed
 // by their position in the ID-sorted list, so every tie is broken by task ID
-// and a slice's position, never by map order.
+// and a range's position, never by map order.
 type state struct {
 	tasks []keyspace.Task
 	capv  []float64
@@ -37,8 +37,8 @@ type state struct {
 	// samples is the profile of measurement counts, nil when the reports
 	// carry none (or noise awareness is off): see noise.go.
 	samples *balancer.LoadProfile
-	slices  []wslice
-	load    []float64 // raw load per task, equal split among a slice's replicas
+	ranges  []workRange
+	load    []float64 // raw load per task, equal split among a range's replicas
 
 	minReps, maxReps int
 }
@@ -53,11 +53,11 @@ func newState(tasks []keyspace.Task, prof *balancer.LoadProfile, minReps, maxRep
 	return s
 }
 
-// bootstrap starts from total equal slices dealt round-robin over the tasks,
-// minReps consecutive tasks per slice.
+// bootstrap starts from total equal ranges dealt round-robin over the tasks,
+// minReps consecutive tasks per range.
 func (s *state) bootstrap(total int) {
 	starts := balancer.EvenStarts(total)
-	s.slices = make([]wslice, len(starts))
+	s.ranges = make([]workRange, len(starts))
 	for i, lo := range starts {
 		hi := keyspace.Size
 		if i+1 < len(starts) {
@@ -67,29 +67,29 @@ func (s *state) bootstrap(total int) {
 		for k := range reps {
 			reps[k] = (i + k) % len(s.tasks)
 		}
-		s.slices[i] = wslice{lo: lo, hi: hi, load: s.prof.Load(keyspace.Range{Start: lo, End: hi}), reps: reps}
+		s.ranges[i] = workRange{lo: lo, hi: hi, load: s.prof.Load(keyspace.Range{Start: lo, End: hi}), reps: reps}
 	}
 	s.recompute()
 }
 
-// fromPrevious adopts prev's slices, dropping replicas on tasks that are no
-// longer eligible (phase 1's first half). It returns how many slices lost
+// fromPrevious adopts prev's ranges, dropping replicas on tasks that are no
+// longer eligible (phase 1's first half). It returns how many ranges lost
 // a replica.
 func (s *state) fromPrevious(prev *keyspace.Assignment) (orphaned int) {
 	idx := make(map[keyspace.TaskID]int, len(s.tasks))
 	for i, t := range s.tasks {
 		idx[t.ID] = i
 	}
-	ranges := balancer.SliceRanges(prev.Slices)
-	s.slices = make([]wslice, len(prev.Slices))
+	ranges := balancer.RangeBounds(prev.Ranges)
+	s.ranges = make([]workRange, len(prev.Ranges))
 	var nreps int
-	for _, ps := range prev.Slices {
+	for _, ps := range prev.Ranges {
 		nreps += len(ps.Replicas)
 	}
 	backing := make([]int, 0, nreps)
 	// A previous task's index is looked up once, not once per replica.
 	known := make(map[keyspace.TaskID]int, len(prev.Tasks))
-	for i, ps := range prev.Slices {
+	for i, ps := range prev.Ranges {
 		start := len(backing)
 		for _, r := range ps.Replicas {
 			t, seen := known[r.Task]
@@ -108,15 +108,15 @@ func (s *state) fromPrevious(prev *keyspace.Assignment) (orphaned int) {
 		if len(reps) < len(ps.Replicas) {
 			orphaned++
 		}
-		s.slices[i] = wslice{lo: ranges[i].Start, hi: ranges[i].End, load: 0, reps: reps}
+		s.ranges[i] = workRange{lo: ranges[i].Start, hi: ranges[i].End, load: 0, reps: reps}
 	}
 	loads := s.prof.Project(ranges)
-	for i := range s.slices {
-		s.slices[i].load = loads[i]
+	for i := range s.ranges {
+		s.ranges[i].load = loads[i]
 	}
 	if s.samples != nil {
 		for i, n := range s.samples.Project(ranges) {
-			s.slices[i].samp = n
+			s.ranges[i].samp = n
 		}
 	}
 	s.recompute()
@@ -124,19 +124,19 @@ func (s *state) fromPrevious(prev *keyspace.Assignment) (orphaned int) {
 }
 
 // snapshot is a copy of the working assignment that restore brings back.
-// Replica lists are shared, not copied: every phase replaces a slice's list
+// Replica lists are shared, not copied: every phase replaces a range's list
 // rather than editing it in place.
 type snapshot struct {
-	slices []wslice
+	ranges []workRange
 	load   []float64
 }
 
 func (s *state) snapshot() snapshot {
-	return snapshot{slices: append([]wslice(nil), s.slices...), load: append([]float64(nil), s.load...)}
+	return snapshot{ranges: append([]workRange(nil), s.ranges...), load: append([]float64(nil), s.load...)}
 }
 
 func (s *state) restore(snap snapshot) {
-	s.slices = snap.slices
+	s.ranges = snap.ranges
 	s.load = snap.load
 }
 
@@ -180,14 +180,14 @@ func (s *state) recompute() {
 	for i := range s.load {
 		s.load[i] = 0
 	}
-	for i := range s.slices {
-		s.addShares(&s.slices[i], s.slices[i].load, 1)
+	for i := range s.ranges {
+		s.addShares(&s.ranges[i], s.ranges[i].load, 1)
 	}
 }
 
 // addShares adds sign * (load split equally over sl's replicas) to the
-// per-task loads; a slice with no replicas carries no load.
-func (s *state) addShares(sl *wslice, load float64, sign float64) {
+// per-task loads; a range with no replicas carries no load.
+func (s *state) addShares(sl *workRange, load float64, sign float64) {
 	if len(sl.reps) == 0 {
 		return
 	}
@@ -197,9 +197,9 @@ func (s *state) addShares(sl *wslice, load float64, sign float64) {
 	}
 }
 
-// setReps replaces slice i's replicas, keeping the per-task loads exact.
+// setReps replaces range i's replicas, keeping the per-task loads exact.
 func (s *state) setReps(i int, reps []int) {
-	sl := &s.slices[i]
+	sl := &s.ranges[i]
 	s.addShares(sl, sl.load, -1)
 	sl.reps = reps
 	s.addShares(sl, sl.load, 1)
@@ -211,7 +211,7 @@ type delta struct {
 	d float64
 }
 
-// deltasFor appends to buf the per-task load changes of replacing a slice
+// deltasFor appends to buf the per-task load changes of replacing a range
 // carrying oldLoad on oldReps by one carrying newLoad on newReps, one entry
 // per affected task.
 func deltasFor(buf []delta, oldLoad float64, oldReps []int, newLoad float64, newReps []int) []delta {
@@ -313,32 +313,32 @@ func contains(xs []int, x int) bool {
 	return false
 }
 
-// repair is phases 1 and 2: give slices that lost replicas enough new ones,
+// repair is phases 1 and 2: give ranges that lost replicas enough new ones,
 // then enforce the configured replica bounds. New replicas go to the coldest
-// eligible task; slices are handled hottest first so the big ones get the
-// emptiest tasks. Returns the number of slices whose replica set changed
+// eligible task; ranges are handled hottest first so the big ones get the
+// emptiest tasks. Returns the number of ranges whose replica set changed
 // (excluding the replicas dropped at adoption time).
 func (s *state) repair() (changed int) {
 	var need []int
-	for i := range s.slices {
-		if len(s.slices[i].reps) < s.minReps {
+	for i := range s.ranges {
+		if len(s.ranges[i].reps) < s.minReps {
 			need = append(need, i)
 		}
 	}
-	sort.SliceStable(need, func(a, b int) bool { return s.slices[need[a]].load > s.slices[need[b]].load })
+	sort.SliceStable(need, func(a, b int) bool { return s.ranges[need[a]].load > s.ranges[need[b]].load })
 	for _, i := range need {
-		reps := append([]int(nil), s.slices[i].reps...)
+		reps := append([]int(nil), s.ranges[i].reps...)
 		for len(reps) < s.minReps {
 			reps = append(reps, s.coldest(reps))
 		}
 		s.setReps(i, reps)
 		changed++
 	}
-	for i := range s.slices {
-		if len(s.slices[i].reps) <= s.maxReps {
+	for i := range s.ranges {
+		if len(s.ranges[i].reps) <= s.maxReps {
 			continue
 		}
-		reps := append([]int(nil), s.slices[i].reps...)
+		reps := append([]int(nil), s.ranges[i].reps...)
 		for len(reps) > s.maxReps {
 			worst := 0
 			for k := 1; k < len(reps); k++ {
@@ -354,30 +354,30 @@ func (s *state) repair() (changed int) {
 	return changed
 }
 
-// toSlices converts the working state to the public representation.
-func (s *state) toSlices() []keyspace.Slice {
+// toRanges converts the working state to the public representation.
+func (s *state) toRanges() []keyspace.RangeAssignment {
 	var n int
-	for _, sl := range s.slices {
+	for _, sl := range s.ranges {
 		n += len(sl.reps)
 	}
 	backing := make([]keyspace.Replica, 0, n)
-	out := make([]keyspace.Slice, len(s.slices))
-	for i, sl := range s.slices {
+	out := make([]keyspace.RangeAssignment, len(s.ranges))
+	for i, sl := range s.ranges {
 		start := len(backing)
 		for _, t := range sl.reps {
 			backing = append(backing, keyspace.Replica{Task: s.tasks[t].ID})
 		}
-		out[i] = keyspace.Slice{Start: sl.lo, Replicas: backing[start:len(backing):len(backing)]}
+		out[i] = keyspace.RangeAssignment{Start: sl.lo, Replicas: backing[start:len(backing):len(backing)]}
 	}
 	return out
 }
 
-// usedTasks is the Tasks map of the working assignment: the tasks some slice
+// usedTasks is the Tasks map of the working assignment: the tasks some range
 // references.
 func (s *state) usedTasks() map[keyspace.TaskID]keyspace.Task {
 	used := make([]bool, len(s.tasks))
-	for i := range s.slices {
-		for _, t := range s.slices[i].reps {
+	for i := range s.ranges {
+		for _, t := range s.ranges[i].reps {
 			used[t] = true
 		}
 	}

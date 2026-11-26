@@ -48,7 +48,7 @@ func RecordCreated(ctx context.Context, entity string, err error) {
 
 // ── Ranger control plane ────────────────────────────────────────────────
 //
-// The paper's own evaluation metrics (imbalance, churn, slices per task,
+// The paper's own evaluation metrics (imbalance, churn, ranges per task,
 // propagation), so Ranger can be checked against Slicer's numbers. "job" is
 // "<namespace>/<name>", bounded by the number of jobs; "reason" and "outcome"
 // are closed sets.
@@ -91,11 +91,11 @@ var (
 		Attributes:  []metrics.Attribute{jobAttr},
 		Since:       "v0.1.0",
 	}
-	assignmentSlicesSpec = metrics.Spec{
-		Name:        "ranger_assignment_slices",
+	assignmentRangesSpec = metrics.Spec{
+		Name:        "ranger_assignment_ranges",
 		Type:        metrics.Gauge,
-		Unit:        "{slice}",
-		Description: "Slices in a job's latest published assignment.",
+		Unit:        "{range}",
+		Description: "Ranges in a job's latest published assignment.",
 		Attributes:  []metrics.Attribute{jobAttr},
 		Since:       "v0.1.0",
 	}
@@ -111,7 +111,7 @@ var (
 		Name:        "ranger_live_tasks",
 		Type:        metrics.Gauge,
 		Unit:        "{task}",
-		Description: "Tasks of a led job eligible for slices (heartbeating within task_ttl and not draining), as of the leader's last check.",
+		Description: "Tasks of a led job eligible for ranges (heartbeating within task_ttl and not draining), as of the leader's last check.",
 		Attributes:  []metrics.Attribute{jobAttr},
 		Since:       "v0.1.0",
 	}
@@ -200,7 +200,7 @@ type AssignmentStats struct {
 	Generation uint64
 	Imbalance  float64
 	KeyChurn   float64
-	Slices     int
+	Ranges     int
 	// Bytes is the encoded size of the assignment.
 	Bytes  int
 	Reason string
@@ -221,7 +221,7 @@ var (
 
 func init() {
 	for _, s := range []metrics.Spec{assignmentGenerationSpec, assignmentImbalanceSpec, assignmentKeyChurnSpec,
-		assignmentSlicesSpec, assignmentBytesSpec, liveTasksSpec} {
+		assignmentRangesSpec, assignmentBytesSpec, liveTasksSpec} {
 		if err := metrics.Default().Describe(s); err != nil {
 			panic(err)
 		}
@@ -233,8 +233,8 @@ func init() {
 		metric.WithUnit(assignmentImbalanceSpec.Unit), metric.WithDescription(assignmentImbalanceSpec.Description))
 	churn, err3 := meter.Float64ObservableGauge(assignmentKeyChurnSpec.Name,
 		metric.WithUnit(assignmentKeyChurnSpec.Unit), metric.WithDescription(assignmentKeyChurnSpec.Description))
-	slices, err4 := meter.Int64ObservableGauge(assignmentSlicesSpec.Name,
-		metric.WithUnit(assignmentSlicesSpec.Unit), metric.WithDescription(assignmentSlicesSpec.Description))
+	ranges, err4 := meter.Int64ObservableGauge(assignmentRangesSpec.Name,
+		metric.WithUnit(assignmentRangesSpec.Unit), metric.WithDescription(assignmentRangesSpec.Description))
 	size, err5 := meter.Int64ObservableGauge(assignmentBytesSpec.Name,
 		metric.WithUnit(assignmentBytesSpec.Unit), metric.WithDescription(assignmentBytesSpec.Description))
 	live, err6 := meter.Int64ObservableGauge(liveTasksSpec.Name,
@@ -251,7 +251,7 @@ func init() {
 				o.ObserveInt64(gen, int64(g.st.Generation), j) //nolint:gosec // generations stay far below 2^63
 				o.ObserveFloat64(imb, g.st.Imbalance, j)
 				o.ObserveFloat64(churn, g.st.KeyChurn, j)
-				o.ObserveInt64(slices, int64(g.st.Slices), j)
+				o.ObserveInt64(ranges, int64(g.st.Ranges), j)
 				o.ObserveInt64(size, int64(g.st.Bytes), j)
 			}
 			if g.hasLive {
@@ -259,7 +259,7 @@ func init() {
 			}
 		}
 		return nil
-	}, gen, imb, churn, slices, size, live); err != nil {
+	}, gen, imb, churn, ranges, size, live); err != nil {
 		panic(err)
 	}
 }
@@ -282,7 +282,7 @@ func RecordPublished(ctx context.Context, job string, st AssignmentStats) {
 	assignmentsPublished.Add(ctx, 1, metric.WithAttributes(attribute.String("reason", st.Reason)))
 }
 
-// RecordLiveTasks records how many tasks of job are eligible for slices.
+// RecordLiveTasks records how many tasks of job are eligible for ranges.
 func RecordLiveTasks(_ context.Context, job string, n int) {
 	jobGaugesMu.Lock()
 	g := gaugeOf(job)

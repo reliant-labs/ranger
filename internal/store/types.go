@@ -55,7 +55,7 @@ type TaskState string
 
 // Task states.
 const (
-	// TaskStateActive means the task wants slices.
+	// TaskStateActive means the task wants ranges.
 	TaskStateActive TaskState = "ACTIVE"
 	// TaskStateDraining means the task is shutting down and wants none.
 	TaskStateDraining TaskState = "DRAINING"
@@ -158,7 +158,7 @@ type AssignmentMeta struct {
 	Imbalance  float64
 	KeyChurn   float64
 	TotalLoad  float64
-	SliceCount int
+	RangeCount int
 	TaskCount  int
 	Balancer   string
 	Reason     string
@@ -185,26 +185,26 @@ type Role string
 const (
 	// RoleAdmin may administer everything.
 	RoleAdmin Role = "admin"
-	// RoleDataplane is for tasks (slicelets): it may heartbeat and
-	// deregister tasks of its job (or every job) and read what a clerk reads.
+	// RoleDataplane is for tasks (rangelets): it may heartbeat and
+	// deregister tasks of its job (or every job) and do everything a routing key can.
 	RoleDataplane Role = "dataplane"
-	// RoleClerk is read-only: it may read and watch the assignments of its
-	// job (or every job) and read job status without incarnations. A clerk
+	// RoleRouter is read-only: it may read and watch the assignments of its
+	// job (or every job) and read job status without incarnations. A routing
 	// key cannot register, impersonate or evict a task.
-	RoleClerk Role = "clerk"
+	RoleRouter Role = "routing"
 )
 
 // Roles lists every API key role, for messages and flag help.
-var Roles = []Role{RoleAdmin, RoleDataplane, RoleClerk}
+var Roles = []Role{RoleAdmin, RoleDataplane, RoleRouter}
 
-func (r Role) valid() bool { return r == RoleAdmin || r == RoleDataplane || r == RoleClerk }
+func (r Role) valid() bool { return r == RoleAdmin || r == RoleDataplane || r == RoleRouter }
 
 // Principal is who a validated API key (or admin token) is.
 type Principal struct {
 	// Name is the key's label (the user id for a token principal).
 	Name string
 	Role Role
-	// JobID scopes a dataplane or clerk key to one job (jobs.id); empty
+	// JobID scopes a dataplane or routing key to one job (jobs.id); empty
 	// means every job.
 	JobID string
 	// KeyPrefix is the key's lookup prefix; empty for a token principal.
@@ -212,13 +212,13 @@ type Principal struct {
 }
 
 // CanAccessJob reports whether p may READ the job with the given id: its
-// assignments and status. Admins may read every job; dataplane and clerk
+// assignments and status. Admins may read every job; dataplane and routing
 // keys the job they are scoped to, or every job when unscoped.
 func (p Principal) CanAccessJob(jobID string) bool {
 	switch p.Role {
 	case RoleAdmin:
 		return true
-	case RoleDataplane, RoleClerk:
+	case RoleDataplane, RoleRouter:
 		return p.JobID == "" || p.JobID == jobID
 	}
 	return false
@@ -226,7 +226,7 @@ func (p Principal) CanAccessJob(jobID string) bool {
 
 // CanActAsTask reports whether p may register, heartbeat and deregister
 // tasks of the job with the given id: an admin, or a dataplane key valid for
-// the job. Clerk keys may not.
+// the job. Router keys may not.
 func (p Principal) CanActAsTask(jobID string) bool {
 	return p.Role == RoleAdmin || (p.Role == RoleDataplane && p.CanAccessJob(jobID))
 }
@@ -270,7 +270,7 @@ type APIKey struct {
 type CreateAPIKeyInput struct {
 	Name string
 	Role Role
-	// JobID scopes a dataplane or clerk key to one job; empty means every
+	// JobID scopes a dataplane or routing key to one job; empty means every
 	// job. An admin key cannot be scoped.
 	JobID string
 	// ExpiresAt is zero for a key that never expires.

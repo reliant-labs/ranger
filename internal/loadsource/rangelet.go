@@ -10,29 +10,29 @@ import (
 	"github.com/reliant-labs/ranger/pkg/keyspace"
 )
 
-func init() { Register("slicelet", newSlicelet) }
+func init() { Register("rangelet", newRangelet) }
 
 const (
 	// defaultMaxReportAge applies when Env.MaxReportAge is not positive.
 	defaultMaxReportAge = 5 * time.Minute
-	// DefaultLoadWindow is the slicelet source's window when neither the
+	// DefaultLoadWindow is the rangelet source's window when neither the
 	// job's `window` parameter nor Env.LoadWindow sets one.
 	DefaultLoadWindow = 60 * time.Second
-	// MinLoadWindow is the shortest window the slicelet source accepts.
+	// MinLoadWindow is the shortest window the rangelet source accepts.
 	MinLoadWindow = time.Second
-	// paramWindow names the slicelet source's window parameter.
+	// paramWindow names the rangelet source's window parameter.
 	paramWindow = "window"
 )
 
-// slicelet serves the per-slice load reports tasks send with their
+// rangelet serves the per-range load reports tasks send with their
 // heartbeats, summed over a window.
-type slicelet struct {
+type rangelet struct {
 	store  Store
 	maxAge time.Duration
 	window time.Duration
 }
 
-func newSlicelet(p Params, env Env) (Source, error) {
+func newRangelet(p Params, env Env) (Source, error) {
 	if err := p.Check(paramWindow); err != nil {
 		return nil, err
 	}
@@ -44,10 +44,10 @@ func newSlicelet(p Params, env Env) (Source, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &slicelet{store: env.Store, maxAge: maxAge, window: window}, nil
+	return &rangelet{store: env.Store, maxAge: maxAge, window: window}, nil
 }
 
-// LoadWindow is the window the slicelet source measures a job's load over:
+// LoadWindow is the window the rangelet source measures a job's load over:
 // its `window` parameter (a duration string) when set, which must lie in
 // [MinLoadWindow, maxAge]; otherwise def — the job's rebalance interval, as
 // the assigner passes it — clamped into that range, or DefaultLoadWindow when
@@ -114,16 +114,16 @@ func LoadWindow(p Params, def, maxAge time.Duration) (time.Duration, error) {
 // by D. A balancer comparing a range's rate against its sampling noise needs
 // how many measurements the window really holds. A report from an older SDK
 // has Samples 0 and contributes 0 (unknown).
-func (s *slicelet) Load(ctx context.Context, job store.Job, tasks []store.Task, _ *keyspace.Assignment) ([]keyspace.RangeLoad, error) {
+func (s *rangelet) Load(ctx context.Context, job store.Job, tasks []store.Task, _ *keyspace.Assignment) ([]keyspace.RangeLoad, error) {
 	if s.store == nil {
-		return nil, errors.New("slicelet load source: no store configured")
+		return nil, errors.New("rangelet load source: no store configured")
 	}
 	// A task's window ends at its newest report, normally less than a
 	// heartbeat ago; twice the window covers it with room for a few missed
 	// heartbeats without reading the whole retention.
 	reports, err := s.store.ListLoadReports(ctx, job.ID, min(2*s.window, s.maxAge))
 	if err != nil {
-		return nil, fmt.Errorf("slicelet load source: list load reports of job %q: %w", job.ID, err)
+		return nil, fmt.Errorf("rangelet load source: list load reports of job %q: %w", job.ID, err)
 	}
 	live := make(map[string]struct{}, len(tasks))
 	for _, t := range tasks {

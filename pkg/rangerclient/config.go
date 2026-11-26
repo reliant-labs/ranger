@@ -69,7 +69,7 @@ func (b Backoff) withDefaults() Backoff {
 }
 
 // Config is the connection configuration shared by every Ranger client
-// library (clerk, slicelet). The zero value is not usable: Target and
+// library (routing, rangelet). The zero value is not usable: Target and
 // Job.Name are required.
 type Config struct {
 	// Target is the base URL of a Ranger server, e.g.

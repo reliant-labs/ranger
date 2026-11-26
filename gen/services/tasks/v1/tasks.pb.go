@@ -30,9 +30,9 @@ type TaskState int32
 
 const (
 	TaskState_TASK_STATE_UNSPECIFIED TaskState = 0
-	// Serving; eligible for slices.
+	// Serving; eligible for ranges.
 	TaskState_TASK_STATE_ACTIVE TaskState = 1
-	// Still serving, but its slices should be moved away (pre-shutdown).
+	// Still serving, but its ranges should be moved away (pre-shutdown).
 	TaskState_TASK_STATE_DRAINING TaskState = 2
 )
 

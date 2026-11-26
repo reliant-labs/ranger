@@ -8,17 +8,17 @@ import (
 	"testing"
 )
 
-// asg builds a valid assignment from slice starts and, per slice, the tasks
+// asg builds a valid assignment from range starts and, per range, the tasks
 // serving it. Every task gets incarnation "i1".
 func asg(gen uint64, starts []uint64, owners [][]TaskID) *Assignment {
 	a := &Assignment{Generation: gen, Tasks: map[TaskID]Task{}}
 	for i, s := range starts {
-		sl := Slice{Start: s}
+		sl := RangeAssignment{Start: s}
 		for _, id := range owners[i] {
 			sl.Replicas = append(sl.Replicas, Replica{Task: id, Since: gen})
 			a.Tasks[id] = Task{ID: id, Incarnation: "i1", Address: string(id) + ":1"}
 		}
-		a.Slices = append(a.Slices, sl)
+		a.Ranges = append(a.Ranges, sl)
 	}
 	return a
 }
@@ -140,7 +140,7 @@ func TestFindLookup(t *testing.T) {
 	if got := a.Lookup(Key(half)); len(got) != 2 || got[0].Task != "c" || got[1].Task != "a" {
 		t.Errorf("Lookup(half) = %v", got)
 	}
-	// A Key outside the space is masked into it, never past the last slice.
+	// A Key outside the space is masked into it, never past the last range.
 	for _, k := range []Key{Key(Size), Key(Size) + 100, Key(Size) + Key(half), Key(math.MaxUint64)} {
 		if got, want := a.Find(k), a.Find(Key(uint64(k)&(Size-1))); got != want {
 			t.Errorf("Find(%#x) = %d, want %d (masked)", uint64(k), got, want)
@@ -155,16 +155,16 @@ func TestFindLookup(t *testing.T) {
 	if (*Assignment)(nil).Lookup(5) != nil || (&Assignment{}).Lookup(5) != nil {
 		t.Error("Lookup on nil/empty should be nil")
 	}
-	if got := a.TaskSlices("a"); len(got) != 2 || got[0] != 0 || got[1] != 2 {
-		t.Errorf("TaskSlices(a) = %v", got)
+	if got := a.TaskRanges("a"); len(got) != 2 || got[0] != 0 || got[1] != 2 {
+		t.Errorf("TaskRanges(a) = %v", got)
 	}
-	if got := a.TaskSlices("zz"); got != nil {
-		t.Errorf("TaskSlices(zz) = %v", got)
+	if got := a.TaskRanges("zz"); got != nil {
+		t.Errorf("TaskRanges(zz) = %v", got)
 	}
 	want := []Range{{0, 100}, {100, half}, {half, Size - 1}, {Size - 1, Size}}
 	for i, w := range want {
-		if got := a.SliceRange(i); got != w {
-			t.Errorf("SliceRange(%d) = %v, want %v", i, got, w)
+		if got := a.Range(i); got != w {
+			t.Errorf("Range(%d) = %v, want %v", i, got, w)
 		}
 	}
 }
@@ -186,7 +186,7 @@ func TestFindMatchesLinearScan(t *testing.T) {
 		for q := 0; q < 200; q++ {
 			k := Key(rng.Int63())
 			want := 0
-			for i, s := range a.Slices {
+			for i, s := range a.Ranges {
 				if s.Start <= uint64(k) {
 					want = i
 				}
@@ -194,8 +194,8 @@ func TestFindMatchesLinearScan(t *testing.T) {
 			if got := a.Find(k); got != want {
 				t.Fatalf("Find(%#x) = %d, want %d", uint64(k), got, want)
 			}
-			if !a.SliceRange(a.Find(k)).Contains(k) {
-				t.Fatalf("slice %d does not contain %#x", a.Find(k), uint64(k))
+			if !a.Range(a.Find(k)).Contains(k) {
+				t.Fatalf("range %d does not contain %#x", a.Find(k), uint64(k))
 			}
 		}
 	}
@@ -221,10 +221,10 @@ func sortUnique(xs *[]uint64) {
 func TestClone(t *testing.T) {
 	a := asg(3, []uint64{0, half}, [][]TaskID{own("a"), own("b", "a")})
 	c := a.Clone()
-	c.Slices[1].Replicas[0].Task = "x"
+	c.Ranges[1].Replicas[0].Task = "x"
 	c.Tasks["x"] = Task{ID: "x"}
-	c.Slices[0].Start = 0
-	if a.Slices[1].Replicas[0].Task != "b" || len(a.Tasks) != 2 {
+	c.Ranges[0].Start = 0
+	if a.Ranges[1].Replicas[0].Task != "b" || len(a.Tasks) != 2 {
 		t.Error("Clone shares memory with the original")
 	}
 	if (*Assignment)(nil).Clone() != nil {
@@ -233,9 +233,9 @@ func TestClone(t *testing.T) {
 	// Replica lists share one backing array; appending to one must not
 	// overwrite its neighbour.
 	d := a.Clone()
-	d.Slices[0].Replicas = append(d.Slices[0].Replicas, Replica{Task: "zz"})
-	if len(d.Slices[1].Replicas) != 2 || d.Slices[1].Replicas[0].Task != "b" {
-		t.Errorf("append to slice 0 clobbered slice 1: %+v", d.Slices[1].Replicas)
+	d.Ranges[0].Replicas = append(d.Ranges[0].Replicas, Replica{Task: "zz"})
+	if len(d.Ranges[1].Replicas) != 2 || d.Ranges[1].Replicas[0].Task != "b" {
+		t.Errorf("append to range 0 clobbered range 1: %+v", d.Ranges[1].Replicas)
 	}
 }
 
@@ -250,15 +250,15 @@ func TestValidate(t *testing.T) {
 		nilA bool
 	}{
 		{name: "nil", nilA: true},
-		{name: "no slices", mut: func(a *Assignment) { a.Slices = nil }},
-		{name: "first start not zero", mut: func(a *Assignment) { a.Slices[0].Start = 1 }},
-		{name: "start outside space", mut: func(a *Assignment) { a.Slices[1].Start = Size }},
-		{name: "starts equal", mut: func(a *Assignment) { a.Slices[1].Start = 0 }},
+		{name: "no ranges", mut: func(a *Assignment) { a.Ranges = nil }},
+		{name: "first start not zero", mut: func(a *Assignment) { a.Ranges[0].Start = 1 }},
+		{name: "start outside space", mut: func(a *Assignment) { a.Ranges[1].Start = Size }},
+		{name: "starts equal", mut: func(a *Assignment) { a.Ranges[1].Start = 0 }},
 		{name: "starts decreasing", mut: func(a *Assignment) {
-			a.Slices = append(a.Slices, Slice{Start: 5, Replicas: []Replica{{Task: "a"}}})
+			a.Ranges = append(a.Ranges, RangeAssignment{Start: 5, Replicas: []Replica{{Task: "a"}}})
 		}},
-		{name: "no replicas", mut: func(a *Assignment) { a.Slices[1].Replicas = nil }},
-		{name: "unknown task", mut: func(a *Assignment) { a.Slices[1].Replicas[0].Task = "ghost" }},
+		{name: "no replicas", mut: func(a *Assignment) { a.Ranges[1].Replicas = nil }},
+		{name: "unknown task", mut: func(a *Assignment) { a.Ranges[1].Replicas[0].Task = "ghost" }},
 		{name: "task keyed under another id", mut: func(a *Assignment) { a.Tasks["a"] = Task{ID: "b"} }},
 		{name: "task with empty id", mut: func(a *Assignment) { a.Tasks[""] = Task{} }},
 		{name: "duplicate replica among many", mut: func(a *Assignment) {
@@ -268,10 +268,10 @@ func TestValidate(t *testing.T) {
 				a.Tasks[id] = Task{ID: id}
 				reps = append(reps, Replica{Task: id})
 			}
-			a.Slices[1].Replicas = append(reps, Replica{Task: "m7"})
+			a.Ranges[1].Replicas = append(reps, Replica{Task: "m7"})
 		}},
 		{name: "duplicate replica", mut: func(a *Assignment) {
-			a.Slices[1].Replicas = []Replica{{Task: "b"}, {Task: "b"}}
+			a.Ranges[1].Replicas = []Replica{{Task: "b"}, {Task: "b"}}
 		}},
 	}
 	for _, tt := range tests {
@@ -335,8 +335,8 @@ func TestOverlayTilesKeySpace(t *testing.T) {
 			if s.Range.Start != pos || !s.Range.Valid() {
 				t.Fatalf("segment %v does not continue from %#x", s.Range, pos)
 			}
-			if a.SliceRange(s.A).Overlap(s.Range) != s.Range.Width() || b.SliceRange(s.B).Overlap(s.Range) != s.Range.Width() {
-				t.Fatalf("segment %v not inside its slices", s.Range)
+			if a.Range(s.A).Overlap(s.Range) != s.Range.Width() || b.Range(s.B).Overlap(s.Range) != s.Range.Width() {
+				t.Fatalf("segment %v not inside its ranges", s.Range)
 			}
 			pos = s.Range.End
 		})
@@ -379,7 +379,7 @@ func TestKeyChurn(t *testing.T) {
 	c := asg(2, []uint64{0, half + half/2}, [][]TaskID{own("a"), own("b")})
 	eq(KeyChurn(a, c), 0.25)
 
-	// Splitting a slice without changing owners is free.
+	// Splitting a range without changing owners is free.
 	d := asg(2, []uint64{0, half / 2, half}, [][]TaskID{own("a"), own("a"), own("b")})
 	eq(KeyChurn(a, d), 0)
 
@@ -415,8 +415,8 @@ func TestKeyChurnSymmetricAndBounded(t *testing.T) {
 	}
 }
 
-func since(a *Assignment, slice int, id TaskID) uint64 {
-	for _, r := range a.Slices[slice].Replicas {
+func since(a *Assignment, index int, id TaskID) uint64 {
+	for _, r := range a.Ranges[index].Replicas {
 		if r.Task == id {
 			return r.Since
 		}
@@ -426,22 +426,22 @@ func since(a *Assignment, slice int, id TaskID) uint64 {
 
 func TestStampSince(t *testing.T) {
 	prev := asg(5, []uint64{0, half}, [][]TaskID{own("a"), own("b")})
-	prev.Slices[0].Replicas[0].Since = 2
-	prev.Slices[1].Replicas[0].Since = 4
+	prev.Ranges[0].Replicas[0].Since = 2
+	prev.Ranges[1].Replicas[0].Since = 4
 
 	t.Run("nil prev stamps current generation", func(t *testing.T) {
 		next := asg(6, []uint64{0}, [][]TaskID{own("a", "b")})
 		StampSince(nil, next)
 		if since(next, 0, "a") != 6 || since(next, 0, "b") != 6 {
-			t.Errorf("got %+v", next.Slices[0].Replicas)
+			t.Errorf("got %+v", next.Ranges[0].Replicas)
 		}
 	})
 
-	t.Run("unchanged slices keep Since", func(t *testing.T) {
+	t.Run("unchanged ranges keep Since", func(t *testing.T) {
 		next := asg(6, []uint64{0, half}, [][]TaskID{own("a"), own("b")})
 		StampSince(prev, next)
 		if since(next, 0, "a") != 2 || since(next, 1, "b") != 4 {
-			t.Errorf("got %+v", next.Slices)
+			t.Errorf("got %+v", next.Ranges)
 		}
 	})
 
@@ -449,14 +449,14 @@ func TestStampSince(t *testing.T) {
 		next := asg(6, []uint64{0, half / 2, half}, [][]TaskID{own("a"), own("a"), own("b")})
 		StampSince(prev, next)
 		if since(next, 0, "a") != 2 || since(next, 1, "a") != 2 || since(next, 2, "b") != 4 {
-			t.Errorf("got %+v", next.Slices)
+			t.Errorf("got %+v", next.Ranges)
 		}
 	})
 
 	t.Run("merge of equal owners takes the latest Since", func(t *testing.T) {
 		p := asg(5, []uint64{0, half}, [][]TaskID{own("a"), own("a")})
-		p.Slices[0].Replicas[0].Since = 2
-		p.Slices[1].Replicas[0].Since = 4
+		p.Ranges[0].Replicas[0].Since = 2
+		p.Ranges[1].Replicas[0].Since = 4
 		next := asg(6, []uint64{0}, [][]TaskID{own("a")})
 		StampSince(p, next)
 		if since(next, 0, "a") != 4 {
@@ -468,18 +468,18 @@ func TestStampSince(t *testing.T) {
 		next := asg(6, []uint64{0}, [][]TaskID{own("a", "b")})
 		StampSince(prev, next)
 		if since(next, 0, "a") != 6 || since(next, 0, "b") != 6 {
-			t.Errorf("a held only half the new slice and b the other half; got %+v", next.Slices[0].Replicas)
+			t.Errorf("a held only half the new range and b the other half; got %+v", next.Ranges[0].Replicas)
 		}
 	})
 
-	t.Run("moved slice and added replica get the new generation", func(t *testing.T) {
+	t.Run("moved range and added replica get the new generation", func(t *testing.T) {
 		next := asg(6, []uint64{0, half}, [][]TaskID{own("c"), own("b", "a")})
 		StampSince(prev, next)
 		if since(next, 0, "c") != 6 {
 			t.Errorf("moved: got %d", since(next, 0, "c"))
 		}
 		if since(next, 1, "b") != 4 || since(next, 1, "a") != 6 {
-			t.Errorf("replica set: %+v", next.Slices[1].Replicas)
+			t.Errorf("replica set: %+v", next.Ranges[1].Replicas)
 		}
 	})
 

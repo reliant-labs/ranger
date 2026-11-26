@@ -59,11 +59,11 @@ func TestParamsFloatInt(t *testing.T) {
 	}
 }
 
-func TestSliceLimit(t *testing.T) {
+func TestRangeLimit(t *testing.T) {
 	tests := []struct{ perTask, n, max, want int }{
-		{150, 1000, DefaultMaxTotalSlices, 150_000},
-		{150, 2000, DefaultMaxTotalSlices, DefaultMaxTotalSlices},
-		{MaxSlicesPerTask, 1_000_000, 1_000_000, 1_000_000},
+		{150, 1000, DefaultMaxTotalRanges, 150_000},
+		{150, 2000, DefaultMaxTotalRanges, DefaultMaxTotalRanges},
+		{MaxRangesPerTask, 1_000_000, 1_000_000, 1_000_000},
 		{math.MaxInt, 2, 1000, 1000},
 		{math.MaxInt, math.MaxInt, 1000, 1000},
 		{math.MaxInt / 2, 3, 1000, 1000},
@@ -74,8 +74,8 @@ func TestSliceLimit(t *testing.T) {
 		{-1, 5, 100, 0},
 	}
 	for _, tt := range tests {
-		if got := SliceLimit(tt.perTask, tt.n, tt.max); got != tt.want {
-			t.Errorf("SliceLimit(%d, %d, %d) = %d, want %d", tt.perTask, tt.n, tt.max, got, tt.want)
+		if got := RangeLimit(tt.perTask, tt.n, tt.max); got != tt.want {
+			t.Errorf("RangeLimit(%d, %d, %d) = %d, want %d", tt.perTask, tt.n, tt.max, got, tt.want)
 		}
 	}
 }

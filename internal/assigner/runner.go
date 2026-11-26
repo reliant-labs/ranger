@@ -89,7 +89,7 @@ type runner struct {
 	// crosses task_ttl (0: no live task).
 	nextExpiry time.Duration
 	// followUp asks for another full balance soon: the last one gave joining
-	// tasks slices but left some eligible task with none (the churn budget
+	// tasks ranges but left some eligible task with none (the churn budget
 	// ran out), so the job keeps converging instead of leaving that task
 	// idle until the next rebalance_interval.
 	followUp bool
@@ -373,7 +373,7 @@ func (r *runner) loop(ctx context.Context) stopReason {
 	}
 }
 
-// joinFollowUp spaces the extra rounds that spread slices onto joiners.
+// joinFollowUp spaces the extra rounds that spread ranges onto joiners.
 const joinFollowUp = 500 * time.Millisecond
 
 // ttlGrace is added to the computed expiry so the re-check lands just after

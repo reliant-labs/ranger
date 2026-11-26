@@ -37,8 +37,8 @@ func ctxFor(t *testing.T, role, scope string) context.Context {
 	}))
 }
 
-// TestJobAndTaskJob pins the two checks: Job is the READ check (clerks pass),
-// TaskJob the act-as-a-task check (clerks never do), and a scoped key learns
+// TestJobAndTaskJob pins the two checks: Job is the READ check (routing keys
+// pass), TaskJob the act-as-a-task check (routing keys never do), and a scoped key learns
 // nothing about jobs that are not its own.
 func TestJobAndTaskJob(t *testing.T) {
 	t.Parallel()
@@ -61,11 +61,11 @@ func TestJobAndTaskJob(t *testing.T) {
 		{"dataplane for every job", "dataplane", "", "web", ok, ok, false},
 		{"dataplane for another job", "dataplane", "job-2", "web", denied, denied, false},
 		{"dataplane for another job, unknown name", "dataplane", "job-2", "nope", denied, denied, false},
-		{"clerk for this job", "clerk", jobID, "web", ok, denied, false},
-		{"clerk for every job", "clerk", "", "web", ok, denied, false},
-		{"clerk for another job", "clerk", "job-2", "web", denied, denied, false},
-		{"clerk for another job, unknown name", "clerk", "job-2", "nope", denied, denied, false},
-		{"clerk for every job, unknown name", "clerk", "", "nope", missing, denied, false},
+		{"routing for this job", "routing", jobID, "web", ok, denied, false},
+		{"routing for every job", "routing", "", "web", ok, denied, false},
+		{"routing for another job", "routing", "job-2", "web", denied, denied, false},
+		{"routing for another job, unknown name", "routing", "job-2", "nope", denied, denied, false},
+		{"routing for every job, unknown name", "routing", "", "nope", missing, denied, false},
 		{"viewer token", "viewer", "", "web", denied, denied, false},
 		{"anonymous", "", "", "web", connect.CodeUnauthenticated, connect.CodeUnauthenticated, true},
 	}
@@ -102,16 +102,16 @@ func TestJobAndTaskJob(t *testing.T) {
 	}
 }
 
-// TestTaskJobRefusesClerkBeforeLookup: a clerk is refused without the store
+// TestTaskJobRefusesRouterBeforeLookup: a routing key is refused without the store
 // being asked, so the refusal is the same whether or not the job exists.
-func TestTaskJobRefusesClerkBeforeLookup(t *testing.T) {
+func TestTaskJobRefusesRouterBeforeLookup(t *testing.T) {
 	t.Parallel()
 	st := jobStore()
-	_, _, err := access.TaskJob(ctxFor(t, "clerk", jobID), st, &sharedv1.JobRef{Name: "web"})
+	_, _, err := access.TaskJob(ctxFor(t, "routing", jobID), st, &sharedv1.JobRef{Name: "web"})
 	if got := svcerr.CodeV2(err); got != connect.CodePermissionDenied {
 		t.Fatalf("code = %v, want PermissionDenied (%v)", got, err)
 	}
 	if n := st.CallCount("ResolveJob"); n != 0 {
-		t.Errorf("ResolveJob called %d times for a clerk", n)
+		t.Errorf("ResolveJob called %d times for a routing", n)
 	}
 }

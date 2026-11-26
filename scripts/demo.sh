@@ -7,7 +7,7 @@
 #
 #   1. uniform keys                       — traffic splits evenly
 #   2. Zipf-skewed keys (-zipf 1.2)       — watch max/mean fall as Ranger rebalances
-#   3. skewed keys, one server SIGTERMed  — its slices move, the client keeps going
+#   3. skewed keys, one server SIGTERMed  — its ranges move, the client keeps going
 #
 # Usage: scripts/demo.sh            (or: task demo)
 #
@@ -88,7 +88,7 @@ export RANGER_API_KEY
 
 status() {
 	rpc services.jobs.v1.JobsService/GetJobStatus "{\"job\": {\"name\": \"$JOB\"}}" |
-		pretty '{generation, reason: .stats.reason, imbalance: .stats.imbalance, tasks: [.tasks[]? | {taskId, live, sliceCount, load: (.load // 0 | floor)}]}'
+		pretty '{generation, reason: .stats.reason, imbalance: .stats.imbalance, tasks: [.tasks[]? | {taskId, live, rangeCount, load: (.load // 0 | floor)}]}'
 }
 
 # --- 3. Three servers ---------------------------------------------------------------
@@ -120,14 +120,14 @@ log "phase 2: Zipf-skewed keys for $((PHASE * 2))s — watch max/mean fall as Ra
 client -duration "$((PHASE * 2))s" -zipf 1.2
 status
 
-log "phase 3: skewed keys; kv-2 gets SIGTERM after 10s — it drains, its slices move, the client keeps working"
+log "phase 3: skewed keys; kv-2 gets SIGTERM after 10s — it drains, its ranges move, the client keeps working"
 client -duration "${PHASE}s" -zipf 1.2 &
 cpid=$!
 sleep 10
 kill -TERM "${servers[2]}"
 wait "${servers[2]}" 2>/dev/null || true
 unset 'servers[2]'
-echo "kv-2: $(grep -E 'all slices moved away|not all released' "$WORK/kv-2.log" | tail -n 1 || true)"
+echo "kv-2: $(grep -E 'all ranges moved away|not all released' "$WORK/kv-2.log" | tail -n 1 || true)"
 wait "$cpid"
 status
 

@@ -1,4 +1,4 @@
-package slicelet
+package rangelet
 
 import (
 	"math"
@@ -60,7 +60,7 @@ func TestLoadReportRoundsSamples(t *testing.T) {
 		{Range: keyspace.Range{Start: 10, End: 20}, Load: 1, Samples: 2.6},
 		{Range: keyspace.Range{Start: 20, End: 30}, Load: 1},
 	}, time.Time{}, time.Time{})
-	got := []uint64{r.Slices[0].Samples, r.Slices[1].Samples, r.Slices[2].Samples}
+	got := []uint64{r.Ranges[0].Samples, r.Ranges[1].Samples, r.Ranges[2].Samples}
 	if got[0] != 2 || got[1] != 3 || got[2] != 0 {
 		t.Fatalf("samples %v, want [2 3 0]", got)
 	}

@@ -9,7 +9,7 @@ import "shared/v1/types.proto";
 
 option go_package = "github.com/reliant-labs/ranger/gen/services/tasks/v1;tasksv1";
 
-// TasksService is how a job's server tasks (Slicelets) join, stay in, and
+// TasksService is how a job's server tasks (Rangelets) join, stay in, and
 // leave a job, and how they report the load they serve.
 service TasksService {
   option (forge.v1.service) = {
@@ -27,7 +27,7 @@ service TasksService {
     };
   }
 
-  // Deregister removes a task at once (graceful shutdown) so its slices are
+  // Deregister removes a task at once (graceful shutdown) so its ranges are
   // reassigned without waiting out the task TTL.
   rpc Deregister(DeregisterRequest) returns (DeregisterResponse) {
     option (forge.v1.method) = {
@@ -40,9 +40,9 @@ service TasksService {
 // TaskState is what a task asks of the control plane.
 enum TaskState {
   TASK_STATE_UNSPECIFIED = 0;
-  // Serving; eligible for slices.
+  // Serving; eligible for ranges.
   TASK_STATE_ACTIVE = 1;
-  // Still serving, but its slices should be moved away (pre-shutdown).
+  // Still serving, but its ranges should be moved away (pre-shutdown).
   TASK_STATE_DRAINING = 2;
 }
 

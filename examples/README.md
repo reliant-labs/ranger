@@ -3,38 +3,38 @@
 Runnable examples of building on Ranger. They live in the main module, so
 `go build ./...` and `task test` cover them and they cannot rot unnoticed.
 
-| Example              | Shows                                                                                                |
-| -------------------- | ---------------------------------------------------------------------------------------------------- |
-| [`kvcache`](kvcache) | A sharded in-memory key-value cache: servers embed a Slicelet, a load generator routes with a Clerk. |
+| Example              | Shows                                                                                                 |
+| -------------------- | ----------------------------------------------------------------------------------------------------- |
+| [`kvcache`](kvcache) | A sharded in-memory key-value cache: servers embed a Rangelet, a load generator routes with a Router. |
 
 ## kvcache
 
 ```
 examples/kvcache/
-├── server/   one task: HTTP GET/PUT /kv/{key}, embeds pkg/slicelet
-└── client/   load generator: routes with pkg/clerk, uniform or Zipf keys
+├── server/   one task: HTTP GET/PUT /kv/{key}, embeds pkg/rangelet
+└── client/   load generator: routes with pkg/routing, uniform or Zipf keys
 ```
 
 **Server** (`go run ./examples/kvcache/server`)
 
 - `GET /kv/{key}` → `200` value, `404` miss. `PUT /kv/{key}` → `204`.
-- If the task does not own the key (`Slicelet.OwnsString`), it answers
+- If the task does not own the key (`Rangelet.OwnsString`), it answers
   **`421 Misdirected Request`**, with an `X-Ranger-Owner: host:port` header
   naming the owner when its assignment knows one. Otherwise it serves from an
   in-memory map and calls `RecordLoadString(key, 1)`.
 - `OnChange` logs acquired ranges and **drops the keys of released ranges**, so
   a range that leaves and returns never serves stale values.
-- On `SIGINT`/`SIGTERM`: `Drain`, wait up to `-drain-wait` for its slices to
+- On `SIGINT`/`SIGTERM`: `Drain`, wait up to `-drain-wait` for its ranges to
   move away while still serving, keep answering for `-linger` (so clients still
   on the old generation get a 421 naming the new owner, not a refused
-  connection), stop the HTTP server, then `Close`. The Slicelet is started with
+  connection), stop the HTTP server, then `Close`. The Rangelet is started with
   a context that outlives the signal: cancelling `Start`'s context stops the
   heartbeats and the assignment watch a drain needs.
 - Each request takes a `Handle` **before** reading its body and re-checks
   `Continuous()` under the same lock the release callback takes, so a write can
   never land after its range was released (421 instead).
 - If Ranger reports that a newer process registered under the same task ID
-  (the Slicelet is _superseded_), the server stops serving at once, does not
+  (the Rangelet is _superseded_), the server stops serving at once, does not
   deregister, and exits non-zero.
 - `GET /stats` shows the task's generation, key count and owned share.
 
@@ -58,7 +58,7 @@ they can reach.
 
 Spawns `-concurrency` workers that send a mix of GETs and PUTs
 (`-write-ratio`) for `-duration`. Each key is routed with
-`Clerk.RouteString`. On a `421` it waits (up to `-retry-wait`) for the Clerk to
+`Router.RouteString`. On a `421` it waits (up to `-retry-wait`) for the Router to
 hold a newer assignment than the one it routed with, then retries once.
 `-keys` sets the key population; `-zipf 1.2` skews it (exponent must be > 1).
 It prints throughput every `-report` with that interval's requests per task and

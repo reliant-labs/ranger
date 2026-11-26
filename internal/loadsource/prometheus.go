@@ -31,7 +31,7 @@ const (
 )
 
 // prometheus runs a PromQL instant query yielding one value per task and
-// spreads each value over the task's slices by key-space width.
+// spreads each value over the task's ranges by key-space width.
 type prometheus struct {
 	baseURL   string
 	query     string
@@ -128,7 +128,7 @@ type promResponse struct {
 }
 
 // Load queries Prometheus and attributes each live task's value to the
-// slices prev assigns it, in proportion to their width.
+// ranges prev assigns it, in proportion to their width.
 func (s *prometheus) Load(ctx context.Context, _ store.Job, tasks []store.Task, prev *keyspace.Assignment) ([]keyspace.RangeLoad, error) {
 	if prev == nil {
 		return nil, nil
@@ -147,8 +147,8 @@ func (s *prometheus) Load(ctx context.Context, _ store.Job, tasks []store.Task, 
 	// Iterate prev's tasks rather than the map of values so the output order
 	// follows the assignment, not map iteration.
 	var out []keyspace.RangeLoad
-	for i := range prev.Slices {
-		for _, rep := range prev.Slices[i].Replicas {
+	for i := range prev.Ranges {
+		for _, rep := range prev.Ranges[i].Replicas {
 			id := string(rep.Task)
 			v, ok := values[id]
 			if _, isLive := live[id]; !ok || !isLive {
@@ -158,7 +158,7 @@ func (s *prometheus) Load(ctx context.Context, _ store.Job, tasks []store.Task, 
 			if total == 0 {
 				continue
 			}
-			r := prev.SliceRange(i)
+			r := prev.Range(i)
 			out = append(out, keyspace.RangeLoad{Range: r, Load: v * float64(r.Width()) / total})
 		}
 	}
@@ -167,8 +167,8 @@ func (s *prometheus) Load(ctx context.Context, _ store.Job, tasks []store.Task, 
 
 func taskWidth(a *keyspace.Assignment, id keyspace.TaskID) float64 {
 	var total float64
-	for _, i := range a.TaskSlices(id) {
-		total += float64(a.SliceRange(i).Width())
+	for _, i := range a.TaskRanges(id) {
+		total += float64(a.Range(i).Width())
 	}
 	return total
 }

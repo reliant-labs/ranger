@@ -24,7 +24,7 @@ import (
 //     bound allows it;
 //   - no oscillation, and chosen churn per round within the merge + move
 //     budget (times max replicas: a replica removal is budgeted as a share
-//     of the slice but counts as the whole slice in key churn).
+//     of the range but counts as the whole range in key churn).
 const (
 	maxRoundsToSteady = 40
 	maxBoundRatio     = 1.10

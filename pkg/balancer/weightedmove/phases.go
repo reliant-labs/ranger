@@ -11,9 +11,9 @@ import (
 const epsilon = 1e-12
 
 // moveCost is the churn, as a fraction of the key space, of changing a
-// slice of the given width from replica set old to new: the keys a task must
+// range of the given width from replica set old to new: the keys a task must
 // newly load (width x replicas gained); or, for a pure removal, the affected
-// share of the slice's routing (width x lost / replicas before).
+// share of the range's routing (width x lost / replicas before).
 func moveCost(width uint64, old, next []int) float64 {
 	gained, lost := 0, 0
 	for _, t := range next {
@@ -47,7 +47,7 @@ func sameSet(a, b []int) bool {
 	return true
 }
 
-// ---- phase 3: merge adjacent cold slices ----
+// ---- phase 3: merge adjacent cold ranges ----
 
 type pair struct {
 	load        float64
@@ -76,23 +76,23 @@ func (h *pairHeap) Pop() any {
 }
 
 // shrink is phase 3's first step when the assignment is already above
-// max_total_slices (the operator lowered the cap, or it was published under
+// max_total_ranges (the operator lowered the cap, or it was published under
 // an older, looser one): it merges adjacent pairs, coldest first, down to
-// maxSlices regardless of how hot the pair is, within the merge churn budget
+// maxRanges regardless of how hot the pair is, within the merge churn budget
 // and the same maximum-utilization guard as merge. Pairs with equal owners
 // merge for free.
-func (s *state) shrink(budget float64, maxSlices int) (merged int, churn float64) {
-	return s.mergeTo(budget, maxSlices, true)
+func (s *state) shrink(budget float64, maxRanges int) (merged int, churn float64) {
+	return s.mergeTo(budget, maxRanges, true)
 }
 
-// merge is phase 3. While there are more than limit slices in all, it
+// merge is phase 3. While there are more than limit ranges in all, it
 // takes adjacent pairs in ascending order of combined load and merges one
-// when (b) the merged load is below the mean slice load and (c) moving the
-// narrower slice onto the other's tasks does not push any receiving task
+// when (b) the merged load is below the mean range load and (c) moving the
+// narrower range onto the other's tasks does not push any receiving task
 // above the maximum utilization at the start of the phase, until budget (a
 // fraction of the key space) of churn is spent. A pair that does not fit the
-// budget or violates (c) is skipped and scanning continues. The mean slice
-// load is total/current slice count, so it rises as slices merge.
+// budget or violates (c) is skipped and scanning continues. The mean range
+// load is total/current range count, so it rises as ranges merge.
 func (s *state) merge(budget float64, limit int) (merged int, churn float64) {
 	return s.mergeTo(budget, limit, false)
 }
@@ -100,12 +100,12 @@ func (s *state) merge(budget float64, limit int) (merged int, churn float64) {
 // mergeTo is merge; force drops the "merged load below the mean" conditions
 // so any adjacent pair may merge (see shrink).
 func (s *state) mergeTo(budget float64, limit int, force bool) (merged int, churn float64) {
-	n := len(s.slices)
+	n := len(s.ranges)
 	if limit < 1 || n <= limit || n < 2 {
 		return 0, 0
 	}
 	var total float64
-	for _, sl := range s.slices {
+	for _, sl := range s.ranges {
 		total += sl.load
 	}
 	var maxUtil float64
@@ -121,7 +121,7 @@ func (s *state) mergeTo(budget float64, limit int, force bool) (merged int, chur
 		alive[i] = true
 	}
 	next[n-1] = -1
-	// The mean slice load only rises as slices merge, up to total/limit when
+	// The mean range load only rises as ranges merge, up to total/limit when
 	// the floor is reached, so a pair at or above that can never qualify.
 	ceiling := total / float64(limit)
 	if force {
@@ -131,7 +131,7 @@ func (s *state) mergeTo(budget float64, limit int, force bool) (merged int, chur
 	// through a small heap, and each step takes the smaller of the two heads.
 	base := make([]pair, 0, n-1)
 	for i := 0; i+1 < n; i++ {
-		if l := s.slices[i].load + s.slices[i+1].load; l < ceiling {
+		if l := s.ranges[i].load + s.ranges[i+1].load; l < ceiling {
 			base = append(base, pair{load: l, left: i, right: i + 1})
 		}
 	}
@@ -150,7 +150,7 @@ func (s *state) mergeTo(budget float64, limit int, force bool) (merged int, chur
 
 	push := func(l, r int) {
 		if l >= 0 && r >= 0 {
-			heap.Push(&h, pair{load: s.slices[l].load + s.slices[r].load, left: l, right: r, lver: ver[l], rver: ver[r]})
+			heap.Push(&h, pair{load: s.ranges[l].load + s.ranges[r].load, left: l, right: r, lver: ver[l], rver: ver[r]})
 		}
 	}
 	count := n
@@ -172,7 +172,7 @@ scan:
 		if !force && p.load >= total/float64(count)-epsilon*total/float64(count) {
 			break // (b): everything left in the heap is at least as hot
 		}
-		x, y := &s.slices[p.left], &s.slices[p.right]
+		x, y := &s.ranges[p.left], &s.ranges[p.right]
 		src, dst := x, y
 		if y.width() < x.width() || (y.width() == x.width() && y.load < x.load) {
 			src, dst = y, x
@@ -200,11 +200,11 @@ scan:
 	if merged == 0 {
 		return 0, 0
 	}
-	out := make([]wslice, 0, count)
+	out := make([]workRange, 0, count)
 	for i := 0; i >= 0; i = next[i] {
-		out = append(out, s.slices[i])
+		out = append(out, s.ranges[i])
 	}
-	s.slices = out
+	s.ranges = out
 	return merged, churn
 }
 
@@ -212,7 +212,7 @@ scan:
 // applies the load change. It reports the churn spent and false, applying
 // nothing, when the move exceeds the remaining budget or would push a
 // receiving task above maxUtil.
-func (s *state) mergeMove(src, dst *wslice, maxUtil, remaining float64) (cost float64, ok bool) {
+func (s *state) mergeMove(src, dst *workRange, maxUtil, remaining float64) (cost float64, ok bool) {
 	if sameSet(src.reps, dst.reps) {
 		return 0, true
 	}
@@ -232,17 +232,17 @@ func (s *state) mergeMove(src, dst *wslice, maxUtil, remaining float64) (cost fl
 
 // ---- phase 4: weighted moves ----
 
-// maxMoveWork bounds phase 4's work, in candidate slices examined, whatever
+// maxMoveWork bounds phase 4's work, in candidate ranges examined, whatever
 // the job's size or churn budget: about 20M examinations, a fraction of a
-// second. Phase 4's cost is iterations x slices on the hottest task, which a
-// job of few tasks and very many slices would otherwise make quadratic.
+// second. Phase 4's cost is iterations x ranges on the hottest task, which a
+// job of few tasks and very many ranges would otherwise make quadratic.
 // Real rounds make tens of moves and stay far below it; hitting it just ends
 // the round early, and the next one continues from the improved assignment.
 const maxMoveWork = 4_000_000
 
 type moveKind int
 
-// The order is the tie-break among equally weighted moves of one slice.
+// The order is the tie-break among equally weighted moves of one range.
 const (
 	moveReassign moveKind = iota
 	moveAddReplica
@@ -250,7 +250,7 @@ const (
 )
 
 type move struct {
-	slice int
+	index int
 	kind  moveKind
 	reps  []int
 	w     float64
@@ -261,14 +261,14 @@ func (m move) better(o move) bool {
 	if m.w != o.w {
 		return m.w > o.w
 	}
-	if m.slice != o.slice {
-		return m.slice < o.slice
+	if m.index != o.index {
+		return m.index < o.index
 	}
 	return m.kind < o.kind
 }
 
 // weightedMoves is phase 4. Each iteration it finds the hottest task h and
-// the coldest task c and, for every slice on h, considers reassigning it to
+// the coldest task c and, for every range on h, considers reassigning it to
 // the coldest task not already serving it, adding a replica there, and
 // removing h's replica; moves that would break the replica bounds are not
 // generated. A move's benefit is the reduction in the largest utilization
@@ -283,12 +283,12 @@ func (s *state) weightedMoves(budget, stopAt, margin float64) (moves int, churn 
 		return 0, 0
 	}
 	per := make([][]int, len(s.tasks))
-	for i, sl := range s.slices {
+	for i, sl := range s.ranges {
 		for _, t := range sl.reps {
 			per[t] = append(per[t], i)
 		}
 	}
-	// Scratch replica lists for the three candidate moves of one slice; a
+	// Scratch replica lists for the three candidate moves of one range; a
 	// winning candidate is copied out, so the hot loop allocates only when a
 	// move improves on the best so far.
 	var (
@@ -297,7 +297,7 @@ func (s *state) weightedMoves(budget, stopAt, margin float64) (moves int, churn 
 		bestReps                 []int
 		work                     int
 	)
-	maxIter := 4*len(s.slices) + 4*len(s.tasks)
+	maxIter := 4*len(s.ranges) + 4*len(s.tasks)
 	for iter := 0; iter < maxIter && work < maxMoveWork; iter++ {
 		hot, cold, mean, imb := s.extremes()
 		if mean <= 0 || imb < stopAt || hot == cold {
@@ -307,7 +307,7 @@ func (s *state) weightedMoves(budget, stopAt, margin float64) (moves int, churn 
 		var best move
 		found := false
 		for _, i := range per[hot] {
-			sl := &s.slices[i]
+			sl := &s.ranges[i]
 			if sl.load <= 0 {
 				continue
 			}
@@ -326,7 +326,7 @@ func (s *state) weightedMoves(budget, stopAt, margin float64) (moves int, churn 
 				if benefit <= epsilon || !s.signal(sl, buf, before-after, margin) {
 					return
 				}
-				m := move{slice: i, kind: kind, w: benefit / cost, cost: cost}
+				m := move{index: i, kind: kind, w: benefit / cost, cost: cost}
 				if !found || m.better(best) {
 					bestReps = append(bestReps[:0], reps...)
 					m.reps = bestReps
@@ -359,20 +359,20 @@ func (s *state) weightedMoves(budget, stopAt, margin float64) (moves int, churn 
 		if !found {
 			break
 		}
-		old := s.slices[best.slice].reps
+		old := s.ranges[best.index].reps
 		for _, t := range old {
 			if !contains(best.reps, t) {
-				per[t] = removeInt(per[t], best.slice)
+				per[t] = removeInt(per[t], best.index)
 			}
 		}
 		for _, t := range best.reps {
 			if !contains(old, t) {
-				per[t] = append(per[t], best.slice)
+				per[t] = append(per[t], best.index)
 			}
 		}
 		// best.reps is reused as scratch by the next iteration's winner, so
-		// the slice owns its own copy.
-		s.setReps(best.slice, append([]int(nil), best.reps...))
+		// the range owns its own copy.
+		s.setReps(best.index, append([]int(nil), best.reps...))
 		moves++
 		churn += best.cost
 	}
@@ -389,12 +389,12 @@ func removeInt(xs []int, x int) []int {
 	return xs
 }
 
-// ---- phase 5: split hot slices ----
+// ---- phase 5: split hot ranges ----
 
-// splitHeap is a max-heap of indexes into pool by slice load, then by key
-// order; it holds indexes so swaps do not copy slices.
+// splitHeap is a max-heap of indexes into pool by range load, then by key
+// order; it holds indexes so swaps do not copy range structs.
 type splitHeap struct {
-	pool []wslice
+	pool []workRange
 	idx  []int
 }
 
@@ -414,33 +414,33 @@ func (h *splitHeap) Pop() any {
 	return x
 }
 
-// split is phase 5. Hottest slice first, it splits at the midpoint any
-// slice whose load is at least factor times the mean slice load, while
-// there are fewer than maxSlices slices in all (the caller's bound, never
+// split is phase 5. Hottest range first, it splits at the midpoint any
+// range whose load is at least factor times the mean range load, while
+// there are fewer than maxRanges ranges in all (the caller's bound, never
 // used to size an allocation). Halves are candidates again,
 // and loads are re-read from the load profile so a split that falls on a
 // load boundary is not assumed to be even. Owners are unchanged. A
-// single-key slice cannot be split.
-func (s *state) split(factor float64, maxSlices int) (splits int) {
-	if len(s.slices) >= maxSlices {
+// single-key range cannot be split.
+func (s *state) split(factor float64, maxRanges int) (splits int) {
+	if len(s.ranges) >= maxRanges {
 		return 0
 	}
 	var total float64
-	for _, sl := range s.slices {
+	for _, sl := range s.ranges {
 		total += sl.load
 	}
 	if total <= 0 {
 		return 0
 	}
-	// The mean slice load only falls as slices are added, down to
-	// total/maxSlices; a slice below factor times that never qualifies.
-	floor := factor * total / float64(maxSlices) * (1 - epsilon)
-	est := 2 * len(s.slices)
-	h := &splitHeap{pool: make([]wslice, len(s.slices), est), idx: make([]int, 0, len(s.slices))}
-	copy(h.pool, s.slices)
+	// The mean range load only falls as ranges are added, down to
+	// total/maxRanges; a range below factor times that never qualifies.
+	floor := factor * total / float64(maxRanges) * (1 - epsilon)
+	est := 2 * len(s.ranges)
+	h := &splitHeap{pool: make([]workRange, len(s.ranges), est), idx: make([]int, 0, len(s.ranges))}
+	copy(h.pool, s.ranges)
 	// next threads the pool in key order: a split inserts its right half
 	// after the left, so no re-sort is needed.
-	next := make([]int, len(s.slices), est)
+	next := make([]int, len(s.ranges), est)
 	for i := range next {
 		if h.pool[i].load >= floor {
 			h.idx = append(h.idx, i)
@@ -449,8 +449,8 @@ func (s *state) split(factor float64, maxSlices int) (splits int) {
 	}
 	next[len(next)-1] = -1
 	heap.Init(h)
-	count := len(s.slices)
-	for h.Len() > 0 && count < maxSlices {
+	count := len(s.ranges)
+	for h.Len() > 0 && count < maxRanges {
 		top := h.idx[0]
 		sl := h.pool[top]
 		if sl.load < factor*total/float64(count)*(1-epsilon) {
@@ -461,9 +461,9 @@ func (s *state) split(factor float64, maxSlices int) (splits int) {
 			continue
 		}
 		mid := sl.lo + sl.width()/2
-		left := wslice{lo: sl.lo, hi: mid, reps: sl.reps}
+		left := workRange{lo: sl.lo, hi: mid, reps: sl.reps}
 		left.load = s.prof.Load(rangeOf(left))
-		right := wslice{lo: mid, hi: sl.hi, reps: sl.reps, load: max(sl.load-left.load, 0)}
+		right := workRange{lo: mid, hi: sl.hi, reps: sl.reps, load: max(sl.load-left.load, 0)}
 		if s.samples != nil {
 			left.samp = s.samples.Load(rangeOf(left))
 			right.samp = max(sl.samp-left.samp, 0)
@@ -486,10 +486,10 @@ func (s *state) split(factor float64, maxSlices int) (splits int) {
 	if splits == 0 {
 		return 0
 	}
-	out := make([]wslice, 0, len(h.pool))
+	out := make([]workRange, 0, len(h.pool))
 	for i := 0; i >= 0; i = next[i] {
 		out = append(out, h.pool[i])
 	}
-	s.slices = out
+	s.ranges = out
 	return splits
 }

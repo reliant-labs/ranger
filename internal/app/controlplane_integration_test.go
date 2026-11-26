@@ -2,8 +2,8 @@ package app_test
 
 // The control plane end to end, in process: real Postgres, the real
 // composition graph (API listener with forge's auth chain and API keys,
-// assigner, distributor, handlers), and the real SDK — four slicelets and a
-// clerk — talking to it over HTTP through a switchable front proxy, so a
+// assigner, distributor, handlers), and the real SDK — four rangelets and a
+// routing — talking to it over HTTP through a switchable front proxy, so a
 // second replica can take over when the first stops.
 
 import (
@@ -44,11 +44,11 @@ import (
 	sharedv1 "github.com/reliant-labs/ranger/gen/shared/v1"
 	"github.com/reliant-labs/ranger/internal/app"
 	"github.com/reliant-labs/ranger/internal/store"
-	"github.com/reliant-labs/ranger/pkg/clerk"
 	"github.com/reliant-labs/ranger/pkg/config"
 	"github.com/reliant-labs/ranger/pkg/keyspace"
+	"github.com/reliant-labs/ranger/pkg/rangelet"
 	"github.com/reliant-labs/ranger/pkg/rangerclient"
-	"github.com/reliant-labs/ranger/pkg/slicelet"
+	"github.com/reliant-labs/ranger/pkg/routing"
 )
 
 const waitBudget = 10 * time.Second
@@ -240,7 +240,7 @@ func taskIDs(a *keyspace.Assignment) []string {
 }
 
 func TestControlPlaneEndToEnd(t *testing.T) {
-	testkit.Slow(t, "boots Postgres and two control-plane replicas, runs four slicelets through membership changes and a leader handoff")
+	testkit.Slow(t, "boots Postgres and two control-plane replicas, runs four rangelets through membership changes and a leader handoff")
 	ctx := t.Context()
 	dsn, st := migratedDSN(t)
 
@@ -253,7 +253,7 @@ func TestControlPlaneEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	jobs, _ := clients(fr.srv.URL, admin.Key)
-	params, err := structpb.NewStruct(map[string]any{"bootstrap_slices_per_task": 8.0, "move_churn": 0.3})
+	params, err := structpb.NewStruct(map[string]any{"bootstrap_ranges_per_task": 8.0, "move_churn": 0.3})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -285,10 +285,10 @@ func TestControlPlaneEndToEnd(t *testing.T) {
 		Logger:  testkit.DiscardLogger(),
 		Backoff: rangerclient.Backoff{Initial: 20 * time.Millisecond, Max: 200 * time.Millisecond},
 	}
-	sls := map[string]*slicelet.Slicelet{}
+	sls := map[string]*rangelet.Rangelet{}
 	for i := range 4 {
 		id := fmt.Sprintf("task-%d", i)
-		sl, err := slicelet.New(slicelet.Config{Config: base, TaskID: id, Address: fmt.Sprintf("10.0.0.%d:9000", i)})
+		sl, err := rangelet.New(rangelet.Config{Config: base, TaskID: id, Address: fmt.Sprintf("10.0.0.%d:9000", i)})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -298,7 +298,7 @@ func TestControlPlaneEndToEnd(t *testing.T) {
 		t.Cleanup(func() { _ = sl.Close(context.WithoutCancel(ctx)) })
 		sls[id] = sl
 	}
-	ck, err := clerk.New(clerk.Config{Config: base})
+	ck, err := routing.New(routing.Config{Config: base})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -310,7 +310,7 @@ func TestControlPlaneEndToEnd(t *testing.T) {
 	// 1. Bootstrap (and any join that followed) covers every task.
 	eventually(t, "an assignment over all four tasks", func() bool { return len(taskIDs(ck.Assignment())) == 4 })
 
-	// 2. The clerk routes every key to the slicelet that owns it.
+	// 2. The routing routes every key to the rangelet that owns it.
 	keys := make([]string, 2000)
 	for i := range keys {
 		keys[i] = fmt.Sprintf("user:%d", i)
@@ -392,17 +392,17 @@ func TestControlPlaneEndToEnd(t *testing.T) {
 	}
 	assertRouting("after rebalance")
 
-	// 4. A slicelet that stops has its slices reassigned to the survivors.
+	// 4. A rangelet that stops has its ranges reassigned to the survivors.
 	if err := sls["task-3"].Close(ctx); err != nil {
 		t.Fatal(err)
 	}
 	delete(sls, "task-3")
 	start := time.Now()
-	eventually(t, "task-3's slices to move", func() bool {
+	eventually(t, "task-3's ranges to move", func() bool {
 		ids := taskIDs(ck.Assignment())
 		return len(ids) == 3 && ids[2] == "task-2"
 	})
-	// forge:lint-disable-next-line forge-test-wall-clock-bound: this is the test OF reaction latency — a deregistered task's slices must move within seconds, not a TTL or rebalance interval later
+	// forge:lint-disable-next-line forge-test-wall-clock-bound: this is the test OF reaction latency — a deregistered task's ranges must move within seconds, not a TTL or rebalance interval later
 	if d := time.Since(start); d > 3*time.Second {
 		t.Errorf("reassignment took %s", d)
 	}
@@ -425,7 +425,7 @@ func TestControlPlaneEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	delete(sls, "task-2")
-	eventually(t, "the new leader to move task-2's slices", func() bool { return len(taskIDs(ck.Assignment())) == 2 })
+	eventually(t, "the new leader to move task-2's ranges", func() bool { return len(taskIDs(ck.Assignment())) == 2 })
 	assertRouting("after the handoff")
 
 	gens, err := st.ListGenerations(ctx, jobID, 0, 0)
