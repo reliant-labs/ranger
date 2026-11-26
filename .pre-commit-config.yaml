@@ -108,14 +108,13 @@ repos:
         files: \.go$
         pass_filenames: false
 
-  # Buf has no first-party pre-commit mirror; invoke its CLI locally.
-  # `buf format -d` prints a diff and exits non-zero on any
-  # formatting difference — exactly the semantics pre-commit expects.
+  # Use the same Buf release as the generated CI gate. Formatting of
+  # protobuf option literals differs by release, so system PATH is not a pin.
   - repo: local
     hooks:
       - id: buf-format
-        name: buf format
-        entry: buf format -d --exit-code
+        name: buf format (v1.50.0)
+        entry: go run github.com/bufbuild/buf/cmd/buf@v1.50.0 format -d --exit-code
         language: system
         files: \.proto$
         pass_filenames: false

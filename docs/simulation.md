@@ -201,8 +201,8 @@ numbers):
 `TestEquilibriumClosedLoop` (`task sim:e2e`; an `integration`-tagged test in
 `internal/app`, so `task test:integration` and `task ci` run it too) runs the real
 control plane on embedded Postgres, with the real composition graph and API
-keys, ten real Slicelets and a real Clerk. A seeded Zipf generator (s = 1.0
-over 100,000 keys; the hottest key is 8.3% of load against a 10% fair share,
+keys, ten real Slicelets and a real Clerk. A seeded Zipf generator (s = 0.9
+over 100,000 keys; the hottest key is 4.5% of load against a 10% fair share,
 so the bound is 1.00) sends up to 80,000 requests per wall-clock second.
 The Clerk routes each one and the receiving Slicelet records it. Rebalancing
 runs every second with weighted-move's defaults, and heartbeats every 200 ms.

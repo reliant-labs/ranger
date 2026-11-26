@@ -41,12 +41,13 @@ import (
 
 const (
 	eqTasks = 10
-	// eqKeys and eqZipfS give the hottest key a share of 1/H(eqKeys, eqZipfS):
-	// about 8.2%, below a task's fair share of 1/eqTasks = 10% (and of 1/9
-	// after a task leaves), so a perfect balance is reachable and the lower
-	// bound on imbalance is 1.
+	// Keep the hottest key below half a task's fair share. At s=1, the
+	// hottest key alone used 83% of a task's fair share: a mid-window shift
+	// could strand nearby keys in the same coarse slice for dozens of
+	// rounds. The simulator covers that hot-key limit separately; this
+	// test exercises the closed loop on a clearly skewed, splittable load.
 	eqKeys  = 100_000
-	eqZipfS = 1.0
+	eqZipfS = 0.9
 	// 80,000 requests per wall-clock second. At about 8,000 samples per
 	// task the expected maximum sampling fluctuation is ~2.4%. Keep the
 	// batch small enough that the workload doesn't starve heartbeats on a
@@ -234,7 +235,10 @@ func TestEquilibriumClosedLoop(t *testing.T) {
 
 	z := newZipf(eqKeys, eqZipfS, 42)
 	bound := math.Max(1, z.topShare()*eqTasks)
-	t.Logf("workload: %d tasks, %d keys, zipf s=%.2f, %d req/s (%d/round); hottest key %.2f%% of load vs fair share %.1f%% => imbalance lower bound %.2f",
+	if z.topShare()*eqTasks >= 0.5 {
+		t.Fatal("workload leaves too little headroom for moving the hottest slice")
+	}
+	t.Logf("workload: %d tasks, %d keys, zipf s=%.2f, up to %d req/s (%d/round); hottest key %.2f%% of load vs fair share %.1f%% => imbalance lower bound %.2f",
 		eqTasks, eqKeys, eqZipfS, eqBatch*int(time.Second/eqTick), eqBatch*eqRoundTicks, 100*z.topShare(), 100.0/eqTasks, bound)
 	loop := &eqLoop{ck: ck, sls: sls, keys: universe("user:", eqKeys), z: z}
 
@@ -384,9 +388,11 @@ func TestEquilibriumClosedLoop(t *testing.T) {
 	}
 	t.Logf("slicelet-side misrouted records (stale view vs clerk): %d", misrouted)
 
-	// Keep the existing convergence bounds. Target should take only a few
-	// rebalances; steady state can take longer because the newly hot
-	// ranges need to be split and measured again before they can move.
+	// The bootstrap and departure must hit target quickly. A hotspot shift
+	// can need more observations: old hot ranges were split finely, while
+	// the new hot keys can share coarse slices and are projected uniformly
+	// until they are split and measured again. Retain the original latency
+	// bounds and the stricter hold-churn check independently.
 	bounds := []struct{ target, steady int }{{8, 45}, {8, 30}, {8, 30}}
 	for i, r := range results {
 		if r.toTarget < 0 || r.toTarget > bounds[i].target {
