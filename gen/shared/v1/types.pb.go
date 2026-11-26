@@ -686,7 +686,10 @@ type SliceLoad struct {
 	// Exclusive; 2^63 for the last slice.
 	End uint64 `protobuf:"varint,2,opt,name=end,proto3" json:"end,omitempty"`
 	// Application-defined load units over the window (default: requests).
-	Load          float64 `protobuf:"fixed64,3,opt,name=load,proto3" json:"load,omitempty"`
+	Load float64 `protobuf:"fixed64,3,opt,name=load,proto3" json:"load,omitempty"`
+	// Number of RecordLoad calls (measurements) the load sums over the window;
+	// 0 = not counted (older SDKs). Additive and backward compatible.
+	Samples       uint64 `protobuf:"varint,4,opt,name=samples,proto3" json:"samples,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -738,6 +741,13 @@ func (x *SliceLoad) GetEnd() uint64 {
 func (x *SliceLoad) GetLoad() float64 {
 	if x != nil {
 		return x.Load
+	}
+	return 0
+}
+
+func (x *SliceLoad) GetSamples() uint64 {
+	if x != nil {
+		return x.Samples
 	}
 	return 0
 }
@@ -795,11 +805,12 @@ const file_shared_v1_types_proto_rawDesc = "" +
 	"\fwindow_start\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\vwindowStart\x129\n" +
 	"\n" +
 	"window_end\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\twindowEnd\x12,\n" +
-	"\x06slices\x18\x04 \x03(\v2\x14.shared.v1.SliceLoadR\x06slices\"G\n" +
+	"\x06slices\x18\x04 \x03(\v2\x14.shared.v1.SliceLoadR\x06slices\"a\n" +
 	"\tSliceLoad\x12\x14\n" +
 	"\x05start\x18\x01 \x01(\x04R\x05start\x12\x10\n" +
 	"\x03end\x18\x02 \x01(\x04R\x03end\x12\x12\n" +
-	"\x04load\x18\x03 \x01(\x01R\x04load*f\n" +
+	"\x04load\x18\x03 \x01(\x01R\x04load\x12\x18\n" +
+	"\asamples\x18\x04 \x01(\x04R\asamples*f\n" +
 	"\fHashFunction\x12\x1d\n" +
 	"\x19HASH_FUNCTION_UNSPECIFIED\x10\x00\x12\x1a\n" +
 	"\x16HASH_FUNCTION_XXH64_63\x10\x01\x12\x1b\n" +

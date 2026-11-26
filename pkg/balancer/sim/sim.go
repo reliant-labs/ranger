@@ -8,6 +8,7 @@ package sim
 
 import (
 	"fmt"
+	"math"
 	"sort"
 
 	"github.com/reliant-labs/ranger/pkg/balancer"
@@ -37,6 +38,42 @@ type Config struct {
 	// task joins or leaves between scheduled rebalances; other rounds are
 	// full rebalances.
 	MembershipOnlyOnEvents bool
+	// Noise, when set, replaces exact measurements with sampled request
+	// counts (see Noise). Nil measures the workload exactly.
+	Noise *Noise
+	// WorkloadLag makes round r measure the workload of round r-1: the
+	// window that just ended, as a real load report is. The assignment
+	// measured is always the one in force before the round (the control
+	// plane can only measure the assignment tasks were serving); this adds
+	// the time lag, so a workload shift is seen one round after it happens.
+	// The true imbalance of a round's result is judged against round r's
+	// workload either way.
+	WorkloadLag bool
+	// WindowRounds is how many rounds of measurements the balancer sees,
+	// as the slicelet load source sums every report in its window (a
+	// `window` longer than rebalance_interval): the last WindowRounds
+	// rounds' measurements, each taken against the assignment then in force,
+	// summed and divided by the rounds included. Zero means 1. A longer
+	// window averages noise down (by sqrt(WindowRounds)) and reacts to a
+	// shift later.
+	WindowRounds int
+}
+
+// Noise models load measurement as counting requests in a window: each
+// replica of each slice reports a Poisson-distributed number of requests
+// whose mean is its true share of RequestsPerRound, rather than its exact
+// load, and reports that count as the range's sample count
+// (keyspace.RangeLoad.Samples), as a Slicelet does. Without Noise samples are
+// unknown (0). A round is one rebalance_interval, which is also the control plane's
+// default load window, so RequestsPerRound is the job's request rate times
+// rebalance_interval. Low request rates make measurements noisy; a balancer with
+// hysteresis should not chase that noise.
+type Noise struct {
+	// RequestsPerRound is the total number of requests the job serves in
+	// one measurement window. It must be positive.
+	RequestsPerRound float64
+	// Seed seeds the sampler; runs with the same seed are identical.
+	Seed int64
 }
 
 // Round is what one round did.
@@ -59,6 +96,9 @@ type Round struct {
 	// round, i.e. forced rather than chosen.
 	Churn       float64
 	RepairChurn float64
+	// Fingerprint identifies the key-to-owners mapping after the round
+	// (see Fingerprint).
+	Fingerprint uint64
 }
 
 // ChosenChurn is the churn the balancer spent by choice.
@@ -70,6 +110,31 @@ type Trace struct {
 	// Final is the assignment in force after the last round; Bootstrap is
 	// the first one.
 	Final, Bootstrap *keyspace.Assignment
+	// FinalTasks is the live task set after the last round, sorted by ID
+	// (it includes tasks Final assigns nothing to).
+	FinalTasks []keyspace.Task
+	// BootstrapImbalance is the true imbalance of the bootstrap assignment
+	// under round 0's workload: the initial skew.
+	BootstrapImbalance float64
+	// Disturbances lists the rounds at whose start the task set changed or
+	// the workload shifted (see Shifter), sorted.
+	Disturbances []int
+}
+
+// Samples is the trace as the series Analyze reads: the bootstrap state,
+// then the state after every round.
+func (t *Trace) Samples() []Sample {
+	out := make([]Sample, 0, len(t.Rounds)+1)
+	out = append(out, Sample{Imbalance: t.BootstrapImbalance, Fingerprint: Fingerprint(t.Bootstrap)})
+	for _, r := range t.Rounds {
+		out = append(out, Sample{Imbalance: r.Imbalance, Churn: r.Churn, Fingerprint: r.Fingerprint})
+	}
+	return out
+}
+
+// Equilibrium analyzes the trace against c (see Analyze).
+func (t *Trace) Equilibrium(c Criteria) Equilibrium {
+	return Analyze(t.Samples(), t.Disturbances, c)
 }
 
 // MeanImbalance averages the true imbalance over rounds [from, to).
@@ -100,6 +165,17 @@ func Run(cfg Config) (*Trace, error) {
 	if cfg.Balancer == nil || cfg.Workload == nil || len(cfg.Tasks) == 0 {
 		return nil, fmt.Errorf("sim: Balancer, Workload and Tasks are required")
 	}
+	var sampler *sampler
+	if cfg.Noise != nil {
+		if !(cfg.Noise.RequestsPerRound > 0) || math.IsInf(cfg.Noise.RequestsPerRound, 0) {
+			return nil, fmt.Errorf("sim: Noise.RequestsPerRound must be positive and finite, got %v", cfg.Noise.RequestsPerRound)
+		}
+		sampler = newSampler(*cfg.Noise)
+	}
+	if cfg.WindowRounds < 0 {
+		return nil, fmt.Errorf("sim: WindowRounds must not be negative, got %d", cfg.WindowRounds)
+	}
+	window := &measureWindow{rounds: max(cfg.WindowRounds, 1)}
 	minR, maxR := max(cfg.MinReplicas, 1), max(cfg.MaxReplicas, 1)
 	maxR = max(maxR, minR)
 
@@ -137,7 +213,11 @@ func Run(cfg Config) (*Trace, error) {
 	if err != nil {
 		return nil, fmt.Errorf("sim: bootstrap: %w", err)
 	}
-	tr := &Trace{Bootstrap: cur}
+	tr := &Trace{
+		Bootstrap:          cur,
+		BootstrapImbalance: TrueImbalance(cur, liveTasks(live), cfg.Workload, 0),
+		Disturbances:       disturbances(cfg),
+	}
 
 	for round := 0; round < cfg.Rounds; round++ {
 		ev, hasEvent := cfg.Events[round]
@@ -150,7 +230,11 @@ func Run(cfg Config) (*Trace, error) {
 		if len(live) == 0 {
 			return nil, fmt.Errorf("sim: round %d: no tasks left", round)
 		}
-		load := measure(cur, live, cfg.Workload, round)
+		measured := round
+		if cfg.WorkloadLag && round > 0 {
+			measured = round - 1
+		}
+		load := window.add(measure(cur, live, cfg.Workload, measured, sampler))
 		forced := forcedSlices(cur, live, minR, maxR)
 
 		membershipOnly := hasEvent && cfg.MembershipOnlyOnEvents
@@ -163,6 +247,7 @@ func Run(cfg Config) (*Trace, error) {
 			Changed: res.Changed, MembershipOnly: membershipOnly,
 			Imbalance:      TrueImbalance(next, liveTasks(live), cfg.Workload, round),
 			ModelImbalance: res.Assignment.Stats.Imbalance,
+			Fingerprint:    Fingerprint(next),
 		}
 		if res.Changed {
 			rec.Churn, rec.RepairChurn = churnSplit(cur, next, forced)
@@ -171,6 +256,7 @@ func Run(cfg Config) (*Trace, error) {
 		cur = next
 	}
 	tr.Final = cur
+	tr.FinalTasks = liveTasks(live)
 	return tr, nil
 }
 
@@ -185,18 +271,76 @@ func liveTasks(live map[keyspace.TaskID]keyspace.Task) []keyspace.Task {
 
 // measure is what the live tasks would report for round: each replica of a
 // slice reports its equal share of the slice's workload against the slice's
-// own boundaries. Replicas on departed tasks report nothing.
-func measure(a *keyspace.Assignment, live map[keyspace.TaskID]keyspace.Task, w Workload, round int) []keyspace.RangeLoad {
+// own boundaries (a sampled request count of it, with noise). Replicas on
+// departed tasks report nothing.
+func measure(a *keyspace.Assignment, live map[keyspace.TaskID]keyspace.Task, w Workload, round int, smp *sampler) []keyspace.RangeLoad {
 	var out []keyspace.RangeLoad
+	var total float64
+	if smp != nil {
+		total = w.Load(round, keyspace.Range{Start: 0, End: keyspace.Size})
+	}
 	for i, s := range a.Slices {
 		r := a.SliceRange(i)
 		share := w.Load(round, r) / float64(len(s.Replicas))
 		for _, rep := range s.Replicas {
 			if _, ok := live[rep.Task]; ok {
-				out = append(out, keyspace.RangeLoad{Range: r, Load: share})
+				rl := keyspace.RangeLoad{Range: r, Load: share}
+				if smp != nil {
+					rl.Load, rl.Samples = smp.measure(share, total)
+				}
+				out = append(out, rl)
 			}
 		}
 	}
+	return out
+}
+
+// measureWindow keeps the last rounds rounds of measurements.
+type measureWindow struct {
+	rounds int
+	past   [][]keyspace.RangeLoad
+}
+
+// add records one round's measurement and returns what the balancer sees:
+// every measurement in the window, its load divided by the number of rounds
+// in it (a per-round rate) and its sample count not (counts over the whole
+// window, as the slicelet load source reports them).
+func (m *measureWindow) add(load []keyspace.RangeLoad) []keyspace.RangeLoad {
+	if m.rounds == 1 {
+		return load
+	}
+	m.past = append(m.past, load)
+	if len(m.past) > m.rounds {
+		m.past = m.past[1:]
+	}
+	n := float64(len(m.past))
+	var out []keyspace.RangeLoad
+	for _, p := range m.past {
+		for _, rl := range p {
+			out = append(out, keyspace.RangeLoad{Range: rl.Range, Load: rl.Load / n, Samples: rl.Samples})
+		}
+	}
+	return out
+}
+
+// disturbances lists the rounds with a membership event or a workload shift.
+func disturbances(cfg Config) []int {
+	seen := map[int]bool{}
+	for r := range cfg.Events {
+		if r >= 0 && r < cfg.Rounds {
+			seen[r] = true
+		}
+	}
+	if sh, ok := cfg.Workload.(Shifter); ok {
+		for _, r := range sh.Shifts(cfg.Rounds) {
+			seen[r] = true
+		}
+	}
+	out := make([]int, 0, len(seen))
+	for r := range seen {
+		out = append(out, r)
+	}
+	sort.Ints(out)
 	return out
 }
 

@@ -92,20 +92,26 @@ func NewLoadProfile(load []keyspace.RangeLoad) *LoadProfile {
 		p.dens = append(p.dens, max(d, 0))
 		covered = append(covered, cov)
 	}
-	pos, run, active := uint64(0), 0.0, 0
+	// The running density is a compensated (Neumaier) sum. Densities span
+	// many orders of magnitude — a one-key slice holding a hot key is ~1e17
+	// times denser than a wide cold one — and a plain running sum would keep
+	// the rounding residue of adding and removing the hot density, which is
+	// larger than every cold density after it.
+	var run density
+	pos, active := uint64(0), 0
 	for i := 0; i < len(evs); {
 		at := evs[i].pos
 		if at > pos {
-			emit(at, run, active > 0)
+			emit(at, run.value(), active > 0)
 			pos = at
 		}
 		for i < len(evs) && evs[i].pos == at {
-			run += evs[i].d
+			run.add(evs[i].d)
 			active += evs[i].delta
 			i++
 		}
 		if active == 0 {
-			run = 0 // drop accumulated rounding error between clusters of ranges
+			run = density{} // drop accumulated rounding error between clusters of ranges
 		}
 	}
 	if pos < keyspace.Size {
@@ -137,6 +143,54 @@ func NewLoadProfile(load []keyspace.RangeLoad) *LoadProfile {
 	p.reported = coveredLoad
 	if math.IsNaN(p.total) || math.IsInf(p.total, 0) {
 		return widthProfile()
+	}
+	return p
+}
+
+// density is a Neumaier compensated sum: sum holds the running total and
+// comp the low-order parts each addition rounded away, so adding a large
+// term and later removing it restores the small terms exactly.
+type density struct{ sum, comp float64 }
+
+func (d *density) add(x float64) {
+	t := d.sum + x
+	if math.Abs(d.sum) >= math.Abs(x) {
+		d.comp += (d.sum - t) + x
+	} else {
+		d.comp += (x - t) + d.sum
+	}
+	d.sum = t
+}
+
+func (d density) value() float64 { return d.sum + d.comp }
+
+// NewSampleProfile projects measurement counts with the same range rules as
+// NewLoadProfile. It returns nil unless counts cover virtually all measured
+// load. Tiny gaps are possible when an SDK rounds a fractional count to zero
+// or a measurement straddles two heartbeats; don't disable job-wide noise
+// detection for those gaps. No counts are inferred for those ranges.
+func NewSampleProfile(load []keyspace.RangeLoad) *LoadProfile {
+	const maxUnknownLoadFraction = 0.01
+	var known, unknown float64
+	counts := make([]keyspace.RangeLoad, 0, len(load))
+	for _, rl := range load {
+		if !rl.Range.Valid() || !(rl.Load >= 0) || math.IsInf(rl.Load, 0) {
+			continue // NewLoadProfile ignores it too
+		}
+		if !(rl.Samples > 0) || math.IsInf(rl.Samples, 0) {
+			unknown += min(rl.Load, MaxRangeLoad)
+			counts = append(counts, keyspace.RangeLoad{Range: rl.Range})
+			continue
+		}
+		known += min(rl.Load, MaxRangeLoad)
+		counts = append(counts, keyspace.RangeLoad{Range: rl.Range, Load: rl.Samples})
+	}
+	if known <= 0 || unknown > maxUnknownLoadFraction*known {
+		return nil
+	}
+	p := NewLoadProfile(counts)
+	if !p.Measured() {
+		return nil
 	}
 	return p
 }

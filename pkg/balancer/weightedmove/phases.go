@@ -183,6 +183,7 @@ scan:
 		}
 		x.hi = y.hi
 		x.load += y.load
+		x.samp += y.samp
 		x.reps = dst.reps
 		alive[p.right] = false
 		next[p.left] = next[p.right]
@@ -274,8 +275,10 @@ func (m move) better(o move) bool {
 // among the tasks it touches, over the mean utilization; its weight is
 // benefit / churn. The best-weighted move that fits the remaining budget
 // is applied, and everything is recomputed, until the budget is spent, no
-// move improves, or imbalance falls below minImbalance.
-func (s *state) weightedMoves(budget, minImbalance float64) (moves int, churn float64) {
+// move improves, or imbalance falls below stopAt. With sample counts known
+// (s.samples) a move whose benefit does not exceed margin times the noise of
+// the load it moves is not a candidate (see noise.go).
+func (s *state) weightedMoves(budget, stopAt, margin float64) (moves int, churn float64) {
 	if budget <= 0 || len(s.tasks) < 2 {
 		return 0, 0
 	}
@@ -297,7 +300,7 @@ func (s *state) weightedMoves(budget, minImbalance float64) (moves int, churn fl
 	maxIter := 4*len(s.slices) + 4*len(s.tasks)
 	for iter := 0; iter < maxIter && work < maxMoveWork; iter++ {
 		hot, cold, mean, imb := s.extremes()
-		if mean <= 0 || imb < minImbalance || hot == cold {
+		if mean <= 0 || imb < stopAt || hot == cold {
 			break
 		}
 		work += len(per[hot]) + len(s.tasks)
@@ -320,7 +323,7 @@ func (s *state) weightedMoves(budget, minImbalance float64) (moves int, churn fl
 				buf = deltasFor(buf[:0], sl.load, sl.reps, sl.load, reps)
 				before, after := s.utilRange(buf)
 				benefit := (before - after) / mean
-				if benefit <= epsilon {
+				if benefit <= epsilon || !s.signal(sl, buf, before-after, margin) {
 					return
 				}
 				m := move{slice: i, kind: kind, w: benefit / cost, cost: cost}
@@ -461,6 +464,10 @@ func (s *state) split(factor float64, maxSlices int) (splits int) {
 		left := wslice{lo: sl.lo, hi: mid, reps: sl.reps}
 		left.load = s.prof.Load(rangeOf(left))
 		right := wslice{lo: mid, hi: sl.hi, reps: sl.reps, load: max(sl.load-left.load, 0)}
+		if s.samples != nil {
+			left.samp = s.samples.Load(rangeOf(left))
+			right.samp = max(sl.samp-left.samp, 0)
+		}
 		h.pool[top] = left
 		h.pool = append(h.pool, right)
 		next = append(next, next[top])

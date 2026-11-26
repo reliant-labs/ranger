@@ -36,7 +36,7 @@ func TestHeartbeatSupersededIncarnation(t *testing.T) {
 			t.Fatalf("newer refresh = %+v, %v; want a plain refresh", res, err)
 		}
 	}
-	if reports, _ := h.st.ListLoadReports(h.ctx, job); len(reports) != 0 {
+	if reports, _ := h.st.ListLoadReports(h.ctx, job, 0); len(reports) != 0 {
 		t.Errorf("a superseded heartbeat stored a load report: %+v", reports)
 	}
 	tasks, _ := h.st.ListTasks(h.ctx, job)

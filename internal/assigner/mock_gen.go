@@ -64,7 +64,7 @@ func (m *MockService) LedJobs() []string {
 var _ Service = (*MockService)(nil)
 
 // forge:section MockStore
-// forge:hash=0199640d27a5f51aea34215e62419da1b7f608c05dcc9bfebb8d674b34a80018
+// forge:hash=f3df6b953fd6595456b21605da18d4fa22394e057d00a14ada9abca721999357
 
 // MockStore is a test mock for the Store interface.
 //
@@ -84,7 +84,7 @@ type MockStore struct {
 	PublishAssignmentFunc    func(context.Context, store.Lease, *sharedv1.Assignment, int) (store.AssignmentMeta, error)
 	ListTasksFunc            func(context.Context, string) ([]store.Task, error)
 	DeleteStaleTasksFunc     func(context.Context, string, time.Time) (int, error)
-	ListLoadReportsFunc      func(context.Context, string) ([]store.LoadReport, error)
+	ListLoadReportsFunc      func(context.Context, string, time.Duration) ([]store.LoadReport, error)
 	ListenJobEventsFunc      func(context.Context, func(jobID string, event store.JobEvent)) error
 }
 
@@ -179,10 +179,10 @@ func (m *MockStore) DeleteStaleTasks(ctx context.Context, jobID string, before t
 }
 
 // ListLoadReports records the call and delegates to ListLoadReportsFunc when set.
-func (m *MockStore) ListLoadReports(ctx context.Context, jobID string) ([]store.LoadReport, error) {
-	m.Recorder.Record("ListLoadReports", ctx, jobID)
+func (m *MockStore) ListLoadReports(ctx context.Context, jobID string, within time.Duration) ([]store.LoadReport, error) {
+	m.Recorder.Record("ListLoadReports", ctx, jobID, within)
 	if m.ListLoadReportsFunc != nil {
-		return m.ListLoadReportsFunc(ctx, jobID)
+		return m.ListLoadReportsFunc(ctx, jobID, within)
 	}
 	return nil, contractkit.MockNotSet("MockStore", "ListLoadReports")
 }

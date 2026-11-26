@@ -98,8 +98,12 @@ func TestZipfWeightedMoveBeatsUniform(t *testing.T) {
 			if wFinal >= tc.wantBest {
 				t.Errorf("weighted-move imbalance %.3f, want < %.2f", wFinal, tc.wantBest)
 			}
-			if wFinal > uFinal*0.6 {
-				t.Errorf("weighted-move %.3f is not clearly better than uniform %.3f", wFinal, uFinal)
+			// Clearly better than uniform, or at the hot-key lower bound
+			// (exclusive: 9% of load on one key of 20 tasks, about 1.81),
+			// which no balancer beats.
+			bound := sim.LowerBound(workload, 0, tasksN(20), tc.maxRep)
+			if wFinal > uFinal*0.6 && wFinal > bound*1.02 {
+				t.Errorf("weighted-move %.3f is not clearly better than uniform %.3f (bound %.3f)", wFinal, uFinal, bound)
 			}
 		})
 	}

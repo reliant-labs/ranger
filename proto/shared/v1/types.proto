@@ -143,4 +143,7 @@ message SliceLoad {
   uint64 end = 2;
   // Application-defined load units over the window (default: requests).
   double load = 3;
+  // Number of RecordLoad calls (measurements) the load sums over the window;
+  // 0 = not counted (older SDKs). Additive and backward compatible.
+  uint64 samples = 4;
 }

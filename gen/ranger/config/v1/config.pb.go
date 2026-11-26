@@ -917,7 +917,7 @@ const file_ranger_config_v1_config_proto_rawDesc = "" +
 	"\x11JWT_JWKS_SNAPSHOT\x12\x11jwt-jwks-snapshot*\x95\x03The same JWKS snapshot as jwt_jwks_snapshot_file, delivered inline as a config value — the shape the secret store (a ManagedSecret / ControlPlaneSecret) carries. Marked sensitive only so it rides the secret path instead of being inlined into a manifest; the keys in it are PUBLIC. It needs `delivered_at`, because an inline value has no file mtime to date it by. If both are set the newer snapshot wins.0\x01R\x0fjwtJwksSnapshot\x12\x84\x04\n" +
 	"\x19jwt_jwks_snapshot_max_age\x18- \x01(\v2\x19.google.protobuf.DurationB\xae\x03\x82\xce\x18\xa9\x03\n" +
 	"\x19JWT_JWKS_SNAPSHOT_MAX_AGE\x12\x19jwt-jwks-snapshot-max-age\x1a\x04168h*\xea\x02How old a JWKS snapshot's `delivered_at` may be and still be trusted (Go duration; default 7 days). JWKS keys carry no expiry of their own, so this is the bound on running with last-known keys. Past it the snapshot is ignored: while the issuer is down the server fails closed on every token and keeps retrying, and an unreachable issuer at boot refuses to start.R\x15jwtJwksSnapshotMaxAge\x126\n" +
-	"\x06ranger\x184 \x01(\v2\x1e.ranger.config.v1.RangerConfigR\x06rangerJ\x04\b\x16\x10\x17R\fservice_name\"\xcd-\n" +
+	"\x06ranger\x184 \x01(\v2\x1e.ranger.config.v1.RangerConfigR\x06rangerJ\x04\b\x16\x10\x17R\fservice_name\"\x9e.\n" +
 	"\fRangerConfig\x12\xa8\x02\n" +
 	"\x12rebalance_interval\x18\x01 \x01(\v2\x19.google.protobuf.DurationB\xdd\x01\x82\xce\x18\xd8\x01\n" +
 	"\x19RANGER_REBALANCE_INTERVAL\x12\x19ranger-rebalance-interval\x1a\x0360s*\x9a\x01Default interval between load-driven rebalances of a job (JobSpec.rebalance_interval overrides it). Membership changes are handled immediately regardless.R\x11rebalanceInterval\x12\x89\x02\n" +
@@ -933,9 +933,9 @@ const file_ranger_config_v1_config_proto_rawDesc = "" +
 	"replica_id\x18\x06 \x01(\tB\xdc\x01\x82\xce\x18\xd7\x01\n" +
 	"\x11RANGER_REPLICA_ID\x12\x11ranger-replica-id*\xae\x01This control-plane replica's name as a lease holder, e.g. the pod name. A random suffix is always appended, so two processes never share an identity. Empty uses the hostname.R\treplicaId\x12\xe5\x01\n" +
 	"\x0esweep_interval\x18\a \x01(\v2\x19.google.protobuf.DurationB\xa2\x01\x82\xce\x18\x9d\x01\n" +
-	"\x15RANGER_SWEEP_INTERVAL\x12\x15ranger-sweep-interval\x1a\x022s*iHow often each replica lists jobs, tries to take the leases of unled ones and stops driving deleted ones.R\rsweepInterval\x12\xd4\x01\n" +
-	"\x13load_report_max_age\x18\b \x01(\v2\x19.google.protobuf.DurationB\x89\x01\x82\xce\x18\x84\x01\n" +
-	"\x1aRANGER_LOAD_REPORT_MAX_AGE\x12\x1aranger-load-report-max-age\x1a\x025m*FThe slicelet load source ignores a task's load report older than this.R\x10loadReportMaxAge\x12\xee\x01\n" +
+	"\x15RANGER_SWEEP_INTERVAL\x12\x15ranger-sweep-interval\x1a\x022s*iHow often each replica lists jobs, tries to take the leases of unled ones and stops driving deleted ones.R\rsweepInterval\x12\xa5\x02\n" +
+	"\x13load_report_max_age\x18\b \x01(\v2\x19.google.protobuf.DurationB\xda\x01\x82\xce\x18\xd5\x01\n" +
+	"\x1aRANGER_LOAD_REPORT_MAX_AGE\x12\x1aranger-load-report-max-age\x1a\x025m*\x96\x01How long tasks' load reports are kept: the slicelet load source ignores older ones, the heartbeat prunes them, and no job's load window may be longer.R\x10loadReportMaxAge\x12\xee\x01\n" +
 	"\x0eprometheus_url\x18\t \x01(\tB\xc6\x01\x82\xce\x18\xc1\x01\n" +
 	"\x15RANGER_PROMETHEUS_URL\x12\x15ranger-prometheus-url*\x90\x01Base URL of the Prometheus HTTP API the prometheus load source queries when a job's load_source_params name no url, e.g. http://prometheus:9090.R\rprometheusUrl\x12\xe3\x02\n" +
 	"\x18membership_poll_interval\x18\n" +

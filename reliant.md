@@ -5,11 +5,11 @@
 
 ## Guidelines
 
-- 
+-
 
 ## Key Context
 
-- 
+-
 
 ## Code navigation
 
@@ -28,6 +28,7 @@ distinctive name, reading code, and any other language — is faster with
 ## Available Skills
 
 Use `skill list` to see all available skills. Key skills:
+
 - `code-search`: Navigate code efficiently (when a language server beats grep, and when it doesn't)
 - `reliant-config`: Configure Reliant (memory, skills, MCP, presets, creating skills)
 - `workflow-builder`: Build agents and automations that run on a schedule or an event, and multi-agent workflows

@@ -58,7 +58,7 @@ func newWorld() *world {
 		}
 		return w.latest.Generation, nil
 	}
-	w.m.ListLoadReportsFunc = func(context.Context, string) ([]store.LoadReport, error) { return nil, w.loadErr }
+	w.m.ListLoadReportsFunc = func(context.Context, string, time.Duration) ([]store.LoadReport, error) { return nil, w.loadErr }
 	w.m.PublishAssignmentFunc = func(_ context.Context, _ store.Lease, a *sharedv1.Assignment, _ int) (store.AssignmentMeta, error) {
 		w.mu.Lock()
 		defer w.mu.Unlock()
@@ -353,7 +353,7 @@ func TestStepRequestedRebalanceUsesLoad(t *testing.T) {
 			Report: &sharedv1.LoadReport{Generation: 1, Slices: slices},
 		})
 	}
-	w.m.ListLoadReportsFunc = func(context.Context, string) ([]store.LoadReport, error) { return reports, nil }
+	w.m.ListLoadReportsFunc = func(context.Context, string, time.Duration) ([]store.LoadReport, error) { return reports, nil }
 	if err := r.step(t.Context(), trigRequested); err != nil {
 		t.Fatal(err)
 	}
@@ -363,6 +363,34 @@ func TestStepRequestedRebalanceUsesLoad(t *testing.T) {
 	}
 	if next.Stats.Imbalance >= 3 {
 		t.Errorf("imbalance %v not reduced from 3", next.Stats.Imbalance)
+	}
+}
+
+// TestStepLoadWindowFollowsRebalanceInterval: the slicelet load source
+// measures over the job's rebalance_interval (it reads back twice that, to
+// cover each task's newest report), not over one heartbeat.
+func TestStepLoadWindowFollowsRebalanceInterval(t *testing.T) {
+	w := newWorld()
+	w.tasks = []store.Task{task("a", time.Second), task("b", time.Second)}
+	var within []time.Duration
+	w.m.ListLoadReportsFunc = func(_ context.Context, _ string, d time.Duration) ([]store.LoadReport, error) {
+		within = append(within, d)
+		return nil, nil
+	}
+	r := newTestRunner(t, w, &jobsv1.JobSpec{RebalanceInterval: durationpb.New(20 * time.Second)})
+	if err := r.step(t.Context(), trigMembership); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.step(t.Context(), trigRequested); err != nil {
+		t.Fatal(err)
+	}
+	if len(within) == 0 {
+		t.Fatal("load never read")
+	}
+	for _, d := range within {
+		if d != 40*time.Second {
+			t.Errorf("load read over %v, want 40s (twice the 20s window)", d)
+		}
 	}
 }
 

@@ -124,7 +124,8 @@ control plane. The working example is [`examples/kvcache`](examples/README.md).
 
 - Slicer's weighted-move balancer (merge, weighted moves under a churn budget,
   hot-slice splits) and a `uniform` baseline; deterministic and unit-tested in a
-  simulator (`pkg/balancer/sim`)
+  simulator (`pkg/balancer/sim`, `ranger sim`) that measures rounds to
+  equilibrium for any load skew ([docs/simulation.md](docs/simulation.md))
 - Eventual consistency, as Slicer's production default
 - Fail-static Clerk and Slicelet; heartbeat membership; graceful drain
 - Load reporting from servers (any unit you choose), per slice
@@ -145,12 +146,12 @@ control plane. The working example is [`examples/kvcache`](examples/README.md).
 
 ## Pluggable by design
 
-| Seam | Built in | Add your own |
-|---|---|---|
-| **Balancer** (`pkg/balancer`) | `weighted-move` (default), `uniform` | implement `balancer.Balancer`, `balancer.Register` from `init`; select by `JobSpec.balancer` |
-| **Load source** | `slicelet` (reported by servers; default). `prometheus` (per-task utilization, coarser) and `none` are named in `JobSpec` and the design | per job: `JobSpec.load_source` |
-| **Membership source** | `heartbeat` (default); `kubernetes` planned | per job: `JobSpec.membership_source` |
-| **Store** | Postgres, behind `internal/store` | the interface is the seam for etcd or Kubernetes objects |
+| Seam                          | Built in                                                                                                                                 | Add your own                                                                                 |
+| ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| **Balancer** (`pkg/balancer`) | `weighted-move` (default), `uniform`                                                                                                     | implement `balancer.Balancer`, `balancer.Register` from `init`; select by `JobSpec.balancer` |
+| **Load source**               | `slicelet` (reported by servers; default). `prometheus` (per-task utilization, coarser) and `none` are named in `JobSpec` and the design | per job: `JobSpec.load_source`                                                               |
+| **Membership source**         | `heartbeat` (default); `kubernetes` planned                                                                                              | per job: `JobSpec.membership_source`                                                         |
+| **Store**                     | Postgres, behind `internal/store`                                                                                                        | the interface is the seam for etcd or Kubernetes objects                                     |
 
 ## Built with Reliant Forge
 
@@ -173,6 +174,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md).
 - [Getting started](docs/getting-started.md): run it end to end
 - [Concepts](docs/concepts.md): jobs, slices, hashing spec, generations, balancing
 - [Go SDK](docs/sdk-go.md): clerk, slicelet, rangertest
+- [Simulation](docs/simulation.md): rounds to equilibrium under any load skew, the scenario matrix, tuning
 - [Architecture](docs/design/architecture.md): the design and its rejected alternatives
 - [The Slicer paper, digested](docs/research/slicer-paper.md)
 

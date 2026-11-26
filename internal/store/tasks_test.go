@@ -96,9 +96,11 @@ func TestHeartbeatIncarnationReplacement(t *testing.T) {
 	if res.Task.Incarnation != "b" || res.Task.RegisteredAt.Before(time.Now().Add(-time.Minute)) {
 		t.Errorf("registered_at not reset: %+v", res.Task)
 	}
-	reports, err := h.st.ListLoadReports(h.ctx, job)
-	if err != nil || len(reports) != 0 {
-		t.Errorf("old incarnation's load report survived: %v, %v", reports, err)
+	// The previous incarnation's report measured real load on the task's
+	// keys: it stays until it ages out of the load window.
+	reports, err := h.st.ListLoadReports(h.ctx, job, 0)
+	if err != nil || len(reports) != 1 {
+		t.Errorf("old incarnation's load report = %v, %v; want kept", reports, err)
 	}
 
 	tasks, err := h.st.ListTasks(h.ctx, job)
@@ -119,7 +121,7 @@ func TestHeartbeatLoadUpsert(t *testing.T) {
 	if _, err := h.st.Heartbeat(h.ctx, job, in, nil); err != nil {
 		t.Fatal(err)
 	}
-	reports, err := h.st.ListLoadReports(h.ctx, job)
+	reports, err := h.st.ListLoadReports(h.ctx, job, 0)
 	if err != nil || len(reports) != 1 {
 		t.Fatalf("reports = %v, %v", reports, err)
 	}
@@ -131,13 +133,84 @@ func TestHeartbeatLoadUpsert(t *testing.T) {
 		t.Errorf("window/age = %v..%v age %v", r.WindowStart, r.WindowEnd, r.Age)
 	}
 
-	// A newer report replaces it: one row per task.
+	// A report whose window overlaps the stored one replaces it (a window
+	// the slicelet re-sent folded into a later one).
 	if _, err := h.st.Heartbeat(h.ctx, job, in, load(4, 0, 1<<62, 99)); err != nil {
 		t.Fatal(err)
 	}
-	reports, _ = h.st.ListLoadReports(h.ctx, job)
+	reports, _ = h.st.ListLoadReports(h.ctx, job, 0)
 	if len(reports) != 1 || reports[0].Generation != 4 || reports[0].Report.GetSlices()[0].GetLoad() != 99 {
 		t.Errorf("after replace = %+v", reports)
+	}
+}
+
+// reportAt is a load report of the window [end-length, end].
+func reportAt(gen uint64, end time.Time, length time.Duration, v float64) *sharedv1.LoadReport {
+	return &sharedv1.LoadReport{
+		Generation:  gen,
+		WindowStart: timestamppb.New(end.Add(-length)),
+		WindowEnd:   timestamppb.New(end),
+		Slices:      []*sharedv1.SliceLoad{{Start: 0, End: 1 << 62, Load: v}},
+	}
+}
+
+func TestHeartbeatLoadHistory(t *testing.T) {
+	h := newHarness(t)
+	job := h.seedJob(t, "", "kv", "")
+	in := store.HeartbeatInput{TaskID: "pod-0", Incarnation: "a"}
+	other := store.HeartbeatInput{TaskID: "pod-1", Incarnation: "a"}
+	t0 := time.Now().Add(-time.Minute)
+
+	// Consecutive windows are kept, one row each, in window order.
+	for i := range 3 {
+		if _, err := h.st.Heartbeat(h.ctx, job, in, reportAt(1, t0.Add(time.Duration(i+1)*5*time.Second), 5*time.Second, float64(i))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := h.st.Heartbeat(h.ctx, job, other, reportAt(1, t0.Add(5*time.Second), 5*time.Second, 7)); err != nil {
+		t.Fatal(err)
+	}
+	reports, err := h.st.ListLoadReports(h.ctx, job, 0)
+	if err != nil || len(reports) != 4 {
+		t.Fatalf("reports = %+v, %v; want 4", reports, err)
+	}
+	for i, want := range []float64{0, 1, 2, 7} {
+		if got := reports[i].Report.GetSlices()[0].GetLoad(); got != want {
+			t.Errorf("report %d (%s) load %v, want %v", i, reports[i].TaskID, got, want)
+		}
+	}
+
+	// A report overlapping earlier windows supersedes them: the slicelet
+	// folds a window it believes unsent into the next one.
+	if _, err := h.st.Heartbeat(h.ctx, job, in, reportAt(2, t0.Add(20*time.Second), 12*time.Second, 9)); err != nil {
+		t.Fatal(err)
+	}
+	reports, _ = h.st.ListLoadReports(h.ctx, job, 0)
+	var mine []float64
+	for _, r := range reports {
+		if r.TaskID == "pod-0" {
+			mine = append(mine, r.Report.GetSlices()[0].GetLoad())
+		}
+	}
+	if len(mine) != 2 || mine[0] != 0 || mine[1] != 9 {
+		t.Errorf("after an overlapping report: pod-0 loads %v, want [0 9]", mine)
+	}
+
+	// within bounds the read by receipt time.
+	h.exec(t, `UPDATE task_load_reports SET reported_at = now() - interval '2 minutes' WHERE task_id = 'pod-1'`)
+	if reports, _ := h.st.ListLoadReports(h.ctx, job, time.Minute); len(reports) != 2 {
+		t.Errorf("within 1m: %d reports, want 2 (pod-1's is older)", len(reports))
+	}
+
+	// Reports older than the retention (load_report_max_age, 5m by default)
+	// are pruned by the task's next report.
+	h.exec(t, `UPDATE task_load_reports SET reported_at = now() - interval '10 minutes' WHERE task_id = 'pod-0'`)
+	if _, err := h.st.Heartbeat(h.ctx, job, in, reportAt(3, time.Now(), 5*time.Second, 4)); err != nil {
+		t.Fatal(err)
+	}
+	reports, _ = h.st.ListLoadReports(h.ctx, job, 0)
+	if len(reports) != 2 {
+		t.Errorf("after pruning: %+v, want pod-0's newest and pod-1's", reports)
 	}
 }
 
@@ -191,7 +264,7 @@ func TestDeregisterIncarnationGuard(t *testing.T) {
 	if removed, _ := h.st.Deregister(h.ctx, job, "pod-0", "new"); removed {
 		t.Error("second deregister reported removed")
 	}
-	if reports, _ := h.st.ListLoadReports(h.ctx, job); len(reports) != 0 {
+	if reports, _ := h.st.ListLoadReports(h.ctx, job, 0); len(reports) != 0 {
 		t.Errorf("load report outlived its task: %v", reports)
 	}
 }
@@ -218,7 +291,7 @@ func TestDeleteStaleTasks(t *testing.T) {
 	if len(tasks) != 1 || tasks[0].TaskID != "alive" {
 		t.Errorf("remaining = %+v", tasks)
 	}
-	if reports, _ := h.st.ListLoadReports(h.ctx, job); len(reports) != 1 {
+	if reports, _ := h.st.ListLoadReports(h.ctx, job, 0); len(reports) != 1 {
 		t.Errorf("dead task's report not collected: %v", reports)
 	}
 	if others, _ := h.st.ListTasks(h.ctx, other); len(others) != 1 {

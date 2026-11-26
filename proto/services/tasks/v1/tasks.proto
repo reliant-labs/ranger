@@ -21,13 +21,19 @@ service TasksService {
   // Heartbeat registers a task on first call and keeps it in the job;
   // each call may carry a load report.
   rpc Heartbeat(HeartbeatRequest) returns (HeartbeatResponse) {
-    option (forge.v1.method) = {activity: {none: "liveness and load telemetry sent every few seconds by every task; membership changes surface as assignment generations"}};
+    option (forge.v1.method) = {
+      // Periodic reports are telemetry, not operator activity.
+      activity: {none: "liveness and load telemetry sent every few seconds by every task; membership changes surface as assignment generations"}
+    };
   }
 
   // Deregister removes a task at once (graceful shutdown) so its slices are
   // reassigned without waiting out the task TTL.
   rpc Deregister(DeregisterRequest) returns (DeregisterResponse) {
-    option (forge.v1.method) = {activity: {none: "a task leaving is recorded as the next assignment generation (reason membership)"}};
+    option (forge.v1.method) = {
+      // Membership changes surface through assignment history.
+      activity: {none: "a task leaving is recorded as the next assignment generation (reason membership)"}
+    };
   }
 }
 

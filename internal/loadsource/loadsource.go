@@ -2,8 +2,9 @@
 // load its balancer consumes. A job selects a source by name in
 // JobSpec.load_source, with free-form parameters in load_source_params:
 //
-//   - "slicelet" (the default): the latest per-slice load report each live
-//     task sent with its heartbeat (table task_load_reports).
+//   - "slicelet" (the default): the per-slice load reports live tasks send
+//     with their heartbeats (table task_load_reports), summed over a window
+//     (the job's rebalance_interval, or its `window` parameter).
 //   - "prometheus": one PromQL value per task, spread over the task's slices
 //     in proportion to their key-space width. Coarser — it cannot find a hot
 //     slice — but needs nothing from the application.
@@ -51,7 +52,7 @@ type Timeouter interface {
 
 // Store is the part of the store the sources read.
 type Store interface {
-	ListLoadReports(ctx context.Context, jobID string) ([]store.LoadReport, error)
+	ListLoadReports(ctx context.Context, jobID string, within time.Duration) ([]store.LoadReport, error)
 }
 
 // Env is what a source may use besides its parameters. A Factory must not do
@@ -70,6 +71,10 @@ type Env struct {
 	PrometheusAllowedHosts string
 	// MaxReportAge is how old a slicelet load report may be and still count.
 	MaxReportAge time.Duration
+	// LoadWindow is the slicelet source's default window for this job: the
+	// assigner sets it to the job's effective rebalance_interval. Zero means
+	// DefaultLoadWindow.
+	LoadWindow time.Duration
 }
 
 // Factory builds a source from its parameters. It must reject unknown

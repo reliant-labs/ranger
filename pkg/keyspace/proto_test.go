@@ -393,17 +393,17 @@ func BenchmarkProtoRoundTrip(b *testing.B) {
 
 func TestLoadFromProto(t *testing.T) {
 	p := &sharedv1.LoadReport{Slices: []*sharedv1.SliceLoad{
-		{Start: 0, End: 10, Load: 1.5},
+		{Start: 0, End: 10, Load: 1.5, Samples: 7},
 		{Start: 10, End: 10, Load: 1},      // empty
 		{Start: 20, End: 10, Load: 1},      // inverted
 		{Start: 0, End: Size + 1, Load: 1}, // beyond the space
 		{Start: 5, End: 6, Load: -1},       // negative
-		{Start: 30, End: Size, Load: 0},    // zero load is kept
+		{Start: 30, End: Size, Load: 0},    // zero load is kept; no samples = unknown
 		{Start: 40, End: 50, Load: math.Inf(1)},
 		{Start: 40, End: 50, Load: math.NaN()},
 	}}
 	got := LoadFromProto(p)
-	want := []RangeLoad{{Range{0, 10}, 1.5}, {Range{30, Size}, 0}}
+	want := []RangeLoad{{Range{0, 10}, 1.5, 7}, {Range{30, Size}, 0, 0}}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("got %+v, want %+v", got, want)
 	}

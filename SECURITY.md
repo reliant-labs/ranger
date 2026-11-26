@@ -53,11 +53,11 @@ trust) and keep keys out of logs, images and version control.
 
 ### Roles
 
-| Role | May call | Scope |
-| --- | --- | --- |
-| `admin` | everything: job CRUD (`CreateJob`, `UpdateJob`, `DeleteJob`, `GetJob`, `ListJobs`), `RequestRebalance`, and every call below, with task incarnations visible | every job |
-| `dataplane` | `Heartbeat` and `Deregister` (act as a task of the job), plus the read calls below | one job (`--job`), or every job |
-| `clerk` | read-only: `GetAssignment`, `WatchAssignment`, `ListGenerations`, `GetJobStatus` | one job (`--job`), or every job |
+| Role        | May call                                                                                                                                                     | Scope                           |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------- |
+| `admin`     | everything: job CRUD (`CreateJob`, `UpdateJob`, `DeleteJob`, `GetJob`, `ListJobs`), `RequestRebalance`, and every call below, with task incarnations visible | every job                       |
+| `dataplane` | `Heartbeat` and `Deregister` (act as a task of the job), plus the read calls below                                                                           | one job (`--job`), or every job |
+| `clerk`     | read-only: `GetAssignment`, `WatchAssignment`, `ListGenerations`, `GetJobStatus`                                                                             | one job (`--job`), or every job |
 
 Give each process the least role it needs: a client that only routes keys
 (a clerk) gets a `clerk` key; a server process that joins a job gets a

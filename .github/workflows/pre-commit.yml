@@ -30,8 +30,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      - name: Install buf
-        uses: bufbuild/buf-setup-action@v1
+      # Buf is invoked at an exact version by .pre-commit-config.yaml.
       # The go-imports hook shells out to a goimports BINARY and fails with
       # "goimports not installed or available in the PATH" when it is absent
       # — the runner image does not ship one, and setup-go does not add it.

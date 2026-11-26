@@ -106,6 +106,20 @@ func (p Params) Int(key string, def int) (int, error) {
 	return int(f), nil
 }
 
+// Bool returns p[key] as a bool, or def when absent. A present value of
+// another type is an error.
+func (p Params) Bool(key string, def bool) (bool, error) {
+	v, ok := p[key]
+	if !ok {
+		return def, nil
+	}
+	b, ok := v.(bool)
+	if !ok {
+		return false, fmt.Errorf("balancer param %q: want a boolean, got %T", key, v)
+	}
+	return b, nil
+}
+
 // Factory builds a balancer from its parameters. It must reject unknown
 // parameter names so misconfiguration is visible at UpdateJob time.
 type Factory func(Params) (Balancer, error)

@@ -3,8 +3,8 @@
 Runnable examples of building on Ranger. They live in the main module, so
 `go build ./...` and `task test` cover them and they cannot rot unnoticed.
 
-| Example | Shows |
-|---|---|
+| Example              | Shows                                                                                                |
+| -------------------- | ---------------------------------------------------------------------------------------------------- |
 | [`kvcache`](kvcache) | A sharded in-memory key-value cache: servers embed a Slicelet, a load generator routes with a Clerk. |
 
 ## kvcache
@@ -34,22 +34,22 @@ examples/kvcache/
   `Continuous()` under the same lock the release callback takes, so a write can
   never land after its range was released (421 instead).
 - If Ranger reports that a newer process registered under the same task ID
-  (the Slicelet is *superseded*), the server stops serving at once, does not
+  (the Slicelet is _superseded_), the server stops serving at once, does not
   deregister, and exits non-zero.
 - `GET /stats` shows the task's generation, key count and owned share.
 
-| Flag | Env | Default |
-|---|---|---|
-| `-ranger` | `RANGER_URL` | `http://localhost:8080` |
-| `-api-key` | `RANGER_API_KEY` | (none) |
-| `-namespace` | `RANGER_NAMESPACE` | `default` |
-| `-job` | `RANGER_JOB` | `kvcache` |
-| `-task-id` | `TASK_ID` | hostname |
-| `-listen` | `LISTEN_ADDR` | `:9000` |
-| `-advertise` | `ADVERTISE_ADDR` | `localhost:<listen port>` |
-| `-capacity` | | `1` |
-| `-drain-wait` | | `5s` |
-| `-linger` | | `1s` |
+| Flag          | Env                | Default                   |
+| ------------- | ------------------ | ------------------------- |
+| `-ranger`     | `RANGER_URL`       | `http://localhost:8080`   |
+| `-api-key`    | `RANGER_API_KEY`   | (none)                    |
+| `-namespace`  | `RANGER_NAMESPACE` | `default`                 |
+| `-job`        | `RANGER_JOB`       | `kvcache`                 |
+| `-task-id`    | `TASK_ID`          | hostname                  |
+| `-listen`     | `LISTEN_ADDR`      | `:9000`                   |
+| `-advertise`  | `ADVERTISE_ADDR`   | `localhost:<listen port>` |
+| `-capacity`   |                    | `1`                       |
+| `-drain-wait` |                    | `5s`                      |
+| `-linger`     |                    | `1s`                      |
 
 `-advertise` is what clients dial, so on a real network set it to an address
 they can reach.

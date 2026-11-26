@@ -41,6 +41,7 @@ func (s *Service) validateSpec(spec *pb.JobSpec) error {
 	_, err := jobspec.Validate(spec, cfg, loadsource.Env{
 		PrometheusURL:          cfg.GetPrometheusUrl(),
 		PrometheusAllowedHosts: cfg.GetPrometheusAllowedHosts(),
+		MaxReportAge:           cfg.GetLoadReportMaxAge().AsDuration(),
 	})
 	return svcerr.Wrap(err)
 }

@@ -287,7 +287,9 @@ func (r *runner) measure(ctx context.Context, job store.Job, st jobspec.Settings
 	go func() {
 		var res result
 		res.err = r.guarded(ctx, "load_source", func() error {
-			src, err := loadsource.New(st.LoadSource, st.LoadSourceParams, r.s.env)
+			env := r.s.env
+			env.LoadWindow = st.RebalanceInterval // measure over what the next rebalance acts on
+			src, err := loadsource.New(st.LoadSource, st.LoadSourceParams, env)
 			if err != nil {
 				return err
 			}

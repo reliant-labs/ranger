@@ -20,7 +20,7 @@ import (
 )
 
 // forge:section MockService
-// forge:hash=c75f3394681428037d48c75ad6538e7424d5b0bdc8e7cb9c2eed0e8be073daba
+// forge:hash=0a02c2efd26b8c0c3f96bdee7d0205941ac69695896d297bd60c53a6e973bb58
 
 // MockService is a test mock for the Service interface.
 //
@@ -57,7 +57,7 @@ type MockService struct {
 	DeregisterFunc           func(context.Context, string, string, string) (bool, error)
 	ListTasksFunc            func(context.Context, string) ([]Task, error)
 	DeleteStaleTasksFunc     func(context.Context, string, time.Time) (int, error)
-	ListLoadReportsFunc      func(context.Context, string) ([]LoadReport, error)
+	ListLoadReportsFunc      func(context.Context, string, time.Duration) ([]LoadReport, error)
 }
 
 // CreateAPIKey records the call and delegates to CreateAPIKeyFunc when set.
@@ -304,10 +304,10 @@ func (m *MockService) DeleteStaleTasks(ctx context.Context, jobID string, before
 }
 
 // ListLoadReports records the call and delegates to ListLoadReportsFunc when set.
-func (m *MockService) ListLoadReports(ctx context.Context, jobID string) ([]LoadReport, error) {
-	m.Recorder.Record("ListLoadReports", ctx, jobID)
+func (m *MockService) ListLoadReports(ctx context.Context, jobID string, within time.Duration) ([]LoadReport, error) {
+	m.Recorder.Record("ListLoadReports", ctx, jobID, within)
 	if m.ListLoadReportsFunc != nil {
-		return m.ListLoadReportsFunc(ctx, jobID)
+		return m.ListLoadReportsFunc(ctx, jobID, within)
 	}
 	return nil, contractkit.MockNotSet("MockService", "ListLoadReports")
 }

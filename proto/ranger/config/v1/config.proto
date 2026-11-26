@@ -644,7 +644,7 @@ message RangerConfig {
     env_var: "RANGER_LOAD_REPORT_MAX_AGE"
     flag: "ranger-load-report-max-age"
     default_value: "5m"
-    description: "The slicelet load source ignores a task's load report older than this."
+    description: "How long tasks' load reports are kept: the slicelet load source ignores older ones, the heartbeat prunes them, and no job's load window may be longer."
   }];
 
   string prometheus_url = 9 [(forge.v1.config) = {

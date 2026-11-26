@@ -17,25 +17,32 @@ import (
 )
 
 // cell is one shard of a slice's load counter: a float64 accumulated with
-// compare-and-swap, padded to its own cache line so that cores recording
-// load for the same hot slice do not fight over one line.
+// compare-and-swap, plus the number of additions, padded to its own cache
+// line so that cores recording load for the same hot slice do not fight over
+// one line.
 type cell struct {
-	bits atomic.Uint64
-	_    [56]byte
+	bits  atomic.Uint64
+	count atomic.Uint64
+	_     [48]byte
 }
 
 func (c *cell) add(x float64) {
 	for {
 		o := c.bits.Load()
 		if c.bits.CompareAndSwap(o, math.Float64bits(math.Float64frombits(o)+x)) {
-			return
+			break
 		}
 	}
+	c.count.Add(1)
 }
 
-// take returns the accumulated value and resets it. An add racing with take
-// lands either in the returned value or in the next window, never nowhere.
-func (c *cell) take() float64 { return math.Float64frombits(c.bits.Swap(0)) }
+// take returns the accumulated value and the number of additions behind it,
+// and resets both. An add racing with take lands either in the returned
+// values or in the next window, never nowhere; its cost and its count may
+// straddle the boundary, which is off by one sample in one window.
+func (c *cell) take() (load float64, samples uint64) {
+	return math.Float64frombits(c.bits.Swap(0)), c.count.Swap(0)
+}
 
 // RecordLoad adds cost to the load of the slice containing the application
 // key key, for this task's next load report. Pass 1 per request for request
@@ -45,6 +52,9 @@ func (c *cell) take() float64 { return math.Float64frombits(c.bits.Swap(0)) }
 // Load recorded by a goroutine that read the assignment just before it was
 // replaced is still counted for the next two reports; later than that it is
 // dropped.
+//
+// Each accepted call is also one sample of the report's Samples count, which
+// lets the balancer tell load imbalance from sampling noise.
 //
 // Only keys this task serves are counted. A key it does not serve is a
 // misrouted request — its load belongs to the task that does serve it, and
@@ -175,11 +185,13 @@ func (v *view) take() []keyspace.RangeLoad {
 	var es []keyspace.RangeLoad
 	for slot, si := range v.ownedSlices {
 		var sum float64
+		var n uint64
 		for k := range v.shards {
-			sum += v.cells[slot*v.shards+k].take()
+			l, c := v.cells[slot*v.shards+k].take()
+			sum, n = sum+l, n+c
 		}
 		if sum > 0 {
-			es = append(es, keyspace.RangeLoad{Range: v.assign.SliceRange(int(si)), Load: sum})
+			es = append(es, keyspace.RangeLoad{Range: v.assign.SliceRange(int(si)), Load: sum, Samples: float64(n)})
 		}
 	}
 	return es
@@ -203,10 +215,12 @@ func (s *Slicelet) harvest(now time.Time) (gen uint64, loads []keyspace.RangeLoa
 	es := make([]keyspace.RangeLoad, 0, len(cur.ownedSlices)+len(s.pending))
 	for slot, si := range cur.ownedSlices {
 		var sum float64
+		var n uint64
 		for k := range cur.shards {
-			sum += cur.cells[slot*cur.shards+k].take()
+			l, c := cur.cells[slot*cur.shards+k].take()
+			sum, n = sum+l, n+c
 		}
-		es = append(es, keyspace.RangeLoad{Range: cur.assign.SliceRange(int(si)), Load: sum})
+		es = append(es, keyspace.RangeLoad{Range: cur.assign.SliceRange(int(si)), Load: sum, Samples: float64(n)})
 	}
 	es = append(es, s.pending...)
 	s.pending = nil
@@ -224,7 +238,7 @@ func (s *Slicelet) harvest(now time.Time) (gen uint64, loads []keyspace.RangeLoa
 
 // disjoint turns possibly overlapping range loads (from assignments of
 // different generations) into sorted, non-overlapping ones with the same
-// total. Where ranges overlap, each one's load is spread over the pieces it
+// totals. Where ranges overlap, each one's load and sample count are spread over the pieces it
 // is cut into in proportion to their width — the same assumption of
 // uniform load within a range the server makes.
 func disjoint(es []keyspace.RangeLoad) []keyspace.RangeLoad {
@@ -238,19 +252,22 @@ func disjoint(es []keyspace.RangeLoad) []keyspace.RangeLoad {
 	slices.Sort(bounds)
 	bounds = slices.Compact(bounds)
 	loads := make([]float64, len(bounds)-1)
+	samples := make([]float64, len(bounds)-1)
 	covered := make([]bool, len(bounds)-1)
 	for _, e := range es {
 		width := float64(e.Range.Width())
 		i := sort.Search(len(bounds), func(i int) bool { return bounds[i] >= e.Range.Start })
 		for ; bounds[i] < e.Range.End; i++ {
-			loads[i] += e.Load * (float64(bounds[i+1]-bounds[i]) / width)
+			frac := float64(bounds[i+1]-bounds[i]) / width
+			loads[i] += e.Load * frac
+			samples[i] += e.Samples * frac
 			covered[i] = true
 		}
 	}
 	out := make([]keyspace.RangeLoad, 0, len(loads))
 	for i, l := range loads {
 		if covered[i] {
-			out = append(out, keyspace.RangeLoad{Range: keyspace.Range{Start: bounds[i], End: bounds[i+1]}, Load: l})
+			out = append(out, keyspace.RangeLoad{Range: keyspace.Range{Start: bounds[i], End: bounds[i+1]}, Load: l, Samples: samples[i]})
 		}
 	}
 	return out
@@ -265,7 +282,7 @@ func loadReport(gen uint64, loads []keyspace.RangeLoad, start, end time.Time) *s
 		Slices:      make([]*sharedv1.SliceLoad, len(loads)),
 	}
 	for i, l := range loads {
-		r.Slices[i] = &sharedv1.SliceLoad{Start: l.Range.Start, End: l.Range.End, Load: l.Load}
+		r.Slices[i] = &sharedv1.SliceLoad{Start: l.Range.Start, End: l.Range.End, Load: l.Load, Samples: uint64(math.Round(l.Samples))}
 	}
 	return r
 }

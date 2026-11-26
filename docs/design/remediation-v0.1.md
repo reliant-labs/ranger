@@ -64,6 +64,7 @@ green again (another agent's half-fixed package otherwise rolls it back).
    `clerk`.
 
 ## Ownership for this wave (disjoint — touch nothing else)
+
 - **Agent A (core libs):** `pkg/keyspace/**`, `pkg/balancer/**`.
 - **Agent B (SDK + example):** `pkg/rangerclient/**` (incl. rangertest), `pkg/clerk/**`, `pkg/slicelet/**`, `examples/**`, `docs/sdk-go.md`.
 - **Agent C (control plane):** `internal/**`, `cmd/**`, `proto/ranger/config/**`, `deploy/kcl/**`, new migrations if needed, `docs/getting-started.md`/`docs/concepts.md` only where control-plane behaviour changed.

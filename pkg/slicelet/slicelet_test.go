@@ -355,6 +355,14 @@ func sliceLoads(r *sharedv1.LoadReport) map[[2]uint64]float64 {
 	return m
 }
 
+func sliceSamples(r *sharedv1.LoadReport) map[[2]uint64]uint64 {
+	m := map[[2]uint64]uint64{}
+	for _, s := range r.GetSlices() {
+		m[[2]uint64{s.GetStart(), s.GetEnd()}] = s.GetSamples()
+	}
+	return m
+}
+
 func TestRecordLoadAndReport(t *testing.T) {
 	srv := rangertest.New(t)
 	srv.SetHeartbeatInterval(time.Hour) // heartbeats only when we Flush
@@ -400,6 +408,11 @@ func TestRecordLoadAndReport(t *testing.T) {
 	if len(got) != len(want) || got[[2]uint64{0, half / 2}] != 100 || got[[2]uint64{half, keyspace.Size}] != 3 {
 		t.Fatalf("slice loads %v, want %v", got, want)
 	}
+	// One sample per accepted call: the 100 unit calls and the two split
+	// ones; misrouted, non-positive and zero-cost calls are not samples.
+	if gs := sliceSamples(r); len(gs) != 2 || gs[[2]uint64{0, half / 2}] != 100 || gs[[2]uint64{half, keyspace.Size}] != 2 {
+		t.Fatalf("slice samples %v, want 100 and 2", gs)
+	}
 	// The next report starts from zero: window reset.
 	if err := sl.Flush(testCtx(t)); err != nil {
 		t.Fatal(err)
@@ -407,6 +420,11 @@ func TestRecordLoadAndReport(t *testing.T) {
 	for k, l := range sliceLoads(lastReport(t, srv, base+2)) {
 		if l != 0 {
 			t.Fatalf("window not reset: %v=%v", k, l)
+		}
+	}
+	for k, n := range sliceSamples(lastReport(t, srv, base+2)) {
+		if n != 0 {
+			t.Fatalf("samples not reset: %v=%v", k, n)
 		}
 	}
 	// And owned-but-idle slices are still listed (as zero).
@@ -458,6 +476,11 @@ func TestLoadAcrossGenerationChange(t *testing.T) {
 	if got[[2]uint64{0, q}] != 20 || got[[2]uint64{q, half}] != 15 {
 		t.Fatalf("loads %v, want [0,q)=20 [q,half)=15", got)
 	}
+	// The two gen-1 samples split by width like their load: one each way,
+	// plus the gen-2 sample in [0,q).
+	if gs := sliceSamples(r); gs[[2]uint64{0, q}] != 2 || gs[[2]uint64{q, half}] != 1 {
+		t.Fatalf("samples %v, want [0,q)=2 [q,half)=1", gs)
+	}
 	var prevEnd uint64
 	for _, s := range r.GetSlices() {
 		if s.GetStart() < prevEnd || s.GetStart() >= s.GetEnd() {
@@ -490,6 +513,7 @@ func TestRecordLoadConcurrentExact(t *testing.T) {
 	}
 	// Reports race with the recording; the grand total must still add up.
 	var total float64
+	var samples uint64
 	stop := make(chan struct{})
 	flushed := make(chan struct{})
 	go func() {
@@ -513,10 +537,14 @@ func TestRecordLoadConcurrentExact(t *testing.T) {
 	for _, hb := range hbs[base:] {
 		for _, s := range hb.Request.GetLoad().GetSlices() {
 			total += s.GetLoad()
+			samples += s.GetSamples()
 		}
 	}
 	if total != workers*per {
 		t.Fatalf("reported %v, recorded %d", total, workers*per)
+	}
+	if samples != workers*per {
+		t.Fatalf("reported %d samples, recorded %d calls", samples, workers*per)
 	}
 }
 
@@ -617,6 +645,9 @@ func TestFailedHeartbeatCarriesLoadForward(t *testing.T) {
 	r := lastReport(t, srv, base+2)
 	if got := sliceLoads(r)[[2]uint64{0, half}]; got != 10 {
 		t.Fatalf("carried load %v, want 10", got)
+	}
+	if got := sliceSamples(r)[[2]uint64{0, half}]; got != 2 {
+		t.Fatalf("carried samples %d, want 2", got)
 	}
 }
 

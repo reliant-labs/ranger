@@ -7,6 +7,7 @@ OSDI '16, pp. 739–753. https://www.usenix.org/system/files/conference/osdi16/o
 The whole paper was read from the text extracted from the PDF.
 
 **Legend.** Every non-trivial statement carries a tag:
+
 - **[P]** stated directly in the paper (section given as §x.y). Quoted phrases are verbatim.
 - **[I]** my inference or interpretation. The paper does not say it.
 - **[U]** the paper leaves it unspecified. Ranger has to decide it (collected in §9).
@@ -30,6 +31,7 @@ static sharding (Abstract, §3, §5.1.2).
 ## 1. Data model
 
 ### 1.1 Keys and the hashed keyspace
+
 - [P] The application chooses the key. Keys can be fine-grained (user IDs, URLs, usernames) or
   coarse (one language in the speech recognizer) (§1, §2.1).
 - [P] A key is "an atomic unit of work placement". All state for one key lives together on the
@@ -37,7 +39,7 @@ static sharding (Abstract, §3, §5.1.2).
 - [P] "Slicer hashes each application key into a **63-bit slice key**; each slice in an assignment
   is a range in this hashed keyspace" (§2.1).
   - [U] The paper does not name the hash function. [I] 63 bits suggests a value that fits a
-    *signed* int64 without going negative (Java service), so the space is `[0, 2^63)`.
+    _signed_ int64 without going negative (Java service), so the space is `[0, 2^63)`.
   - [I] Slices are half-open ranges `[a, c)`. The paper writes splits as "replace a key range
     [a, c) with two ranges [a, b), [b, c)" (§4.4).
 - [P] Because Slicer works on ranges, its workload does not depend on the key count. Applications
@@ -54,6 +56,7 @@ static sharding (Abstract, §3, §5.1.2).
   measured as a fraction of the keyspace, not in bytes (§5.1.2).
 
 ### 1.2 Slices and assignments
+
 - [P] An **assignment** maps key ranges ("slices") to tasks (§2).
 - [P] With **key redundancy**, one slice may be assigned to several tasks. A job has a configured
   minimum and maximum number of tasks per key ("min/max redundancy") (§2.1, §4.4).
@@ -65,6 +68,7 @@ static sharding (Abstract, §3, §5.1.2).
   split up to at most 150 slices per task (§4.4.1).
 
 ### 1.3 Generations / versioning
+
 - [P] Each new assignment gets a **monotonic generation number**. The Assigner writes it back to
   storage "transactionally conditioned on overwriting the previously read value" (CAS) (§4.1).
 - [P] In consistent mode, the generation number is the value written into the **guard lease**
@@ -73,6 +77,7 @@ static sharding (Abstract, §3, §5.1.2).
   [I] Per (job, datacenter), int64.
 
 ### 1.4 Tasks / jobs
+
 - [P] A **task** is an application process on a multi-tenant host. A **job** is the set of tasks
   of one application in one datacenter (§2).
 - [P] Slicer assigns one job in one datacenter at a time. Applications that run in several
@@ -105,6 +110,7 @@ static sharding (Abstract, §3, §5.1.2).
 ```
 
 ### 2.1 Components [P] (§2, §4)
+
 - **Slicer Service** (written in Java): the Assigner, the Distributors and the Backup
   Distributor. Libraries exist in C++, Java and Go.
 - **Assigner**: collects signals, runs the sharding algorithm, writes assignments to the store,
@@ -120,6 +126,7 @@ static sharding (Abstract, §3, §5.1.2).
 - **Lease manager** (Chubby): used only in strongly consistent mode, with 3 locks per job (§4.5).
 
 ### 2.2 Multiple Assigners and leader selection [P] (§4.1)
+
 - Assigners run in several datacenters. "Any Assigner may generate an assignment for any job in
   any datacenter."
 - Convergence protocol: read the stored assignment → generate a new one → give it generation+1 →
@@ -138,6 +145,7 @@ static sharding (Abstract, §3, §5.1.2).
   reassignment depends on it. This is why stateless consistent hashing was dropped (§4.4.4).
 
 ### 2.3 Assignment propagation [P] (§4.2)
+
 - Two-tier tree: Assigner → Distributors → subscribers. Nothing prevents a third tier.
 - **Pull model**: a subscriber asks a Distributor for a job's assignment. On a miss, the
   Distributor asks the Assigner, which generates the assignment and distributes it.
@@ -155,7 +163,9 @@ static sharding (Abstract, §3, §5.1.2).
   within **9.0 s** of the Assigner emitting them (Fig. 10).
 
 ### 2.4 Caching and failure handling [P] (§4.3)
+
 Degradation ladder, from best to worst:
+
 1. **Normal**: preferred Assigner plus Distributors.
 2. **Assigner failover**: any Assigner can take over. Geographic diversity covers machine,
    datacenter and network failures.
@@ -168,6 +178,7 @@ Degradation ladder, from best to worst:
    restarted clients cannot initialize.
 
 Other points:
+
 - [P] Fate-shared storage placement is possible but not used in production: store the assignment
   and run an Assigner in the job's own datacenter so the job survives a partition of that
   datacenter.
@@ -186,6 +197,7 @@ Other points:
 ## 3. APIs
 
 ### 3.1 Slicelet (server) — Fig. 3 [P]
+
 ```java
 interface Slicelet {
   boolean isAffinitizedKey(String key);
@@ -196,6 +208,7 @@ interface SliceletListener {
   void onChangedSlices(List<Slice> assigned, List<Slice> unassigned);
 }
 ```
+
 - **Ignoring the API entirely is valid.** For example, the Flywheel cache answers whatever
   arrives, and Slicer only improves its hit rate (§2.2).
 - `SliceletListener.onChangedSlices` tells the task when slices arrive and leave, so it can
@@ -220,11 +233,13 @@ interface SliceletListener {
   request rate per slice transparently (§2.2).
 
 ### 3.2 Clerk (client) — Fig. 4 [P]
+
 ```java
 interface Clerk {
   Set<Addr> getAssignedTasks(String key);
 }
 ```
+
 - Most applications never call this directly. They use transparent integration instead (§2.3):
   - **Stubby RPC**: an extra slice-key argument per RPC makes Stubby pick the task from Slicer's
     assignment instead of round-robin. Combined with the global load balancer, the balancer picks
@@ -280,6 +295,7 @@ interface Clerk {
 ## 5. Load-balancing algorithm: weighted-move (§4.4.1) [P unless tagged]
 
 ### 5.1 Goals and operations [P]
+
 - Primary goal: minimize peak load, i.e. imbalance. Respect min/max tasks-per-key. Limit churn
   (§4.4).
 - Operations available: reassign a slice, add a replica, remove a replica, split a slice, merge
@@ -288,6 +304,7 @@ interface Clerk {
   representations into one range (§4.4).
 
 ### 5.2 The phases, as stated [P]
+
 1. Reassign keys away from tasks that are no longer part of the job.
 2. Increase or decrease key redundancy to satisfy configured constraints.
 3. **Merge adjacent cold slices**, moving one onto the same task as the other. Continue while
@@ -300,6 +317,7 @@ interface Clerk {
    churn). Apply moves in descending weight order until the **churn budget of 9% of the
    keyspace** is used up. In each iteration only moves that affect the **hottest task** can lower
    imbalance. For each slice on the hottest task, three moves are considered:
+
    - **reassign** the slice to the coldest task (displaces the load);
    - **add a replica** on the coldest task (spreads the load);
    - **remove a replica** of the slice from the hottest task (pushes its load onto the existing
@@ -307,6 +325,7 @@ interface Clerk {
 
    Moves that would break the min/max redundancy config are disqualified. Take the best move
    greedily and repeat. The hottest task can change between iterations.
+
 5. **Split hot slices** without changing their task assignment. Continue while (a) the slice is
    **at least 2× as hot as the mean slice** and (b) there are **fewer than 150 slices per task**
    in aggregate. Splitting yields finer measurements and new move options next round.
@@ -401,6 +420,7 @@ function Rebalance(prev: Assignment, live: set<TaskID>, load: per-slice loads, c
 ```
 
 Notes on the pseudocode:
+
 - [I] Phase 4 as described ("sequence of moves with the highest weight ... in descending weight
   order") is greedy one-at-a-time with re-evaluation after each move. Since the hottest task can
   change between iterations, the weights must be recomputed every iteration. This is not a single
@@ -424,6 +444,7 @@ Notes on the pseudocode:
 ## 6. Consistency (§2.1, §4.5)
 
 ### 6.1 Modes [P]
+
 - **Affinity / eventually consistent (default, used in production)**: assignments propagate
   asynchronously. Different subscribers can briefly disagree. Overlapping assignments are
   tolerated, there are no unavailability periods, and the system reacts quickly to load. Fits
@@ -435,6 +456,7 @@ Notes on the pseudocode:
   at-most-k, but plural owners would need application-level coordination (SMR).
 
 ### 6.2 Mechanism: three Chubby leases per job [P]
+
 - One lease per key was rejected, because hundreds of millions of keys per job would need a
   lease manager that scales with key count.
 - **Job lease**: exclusive, held by one Assigner while it performs a consistent assignment change.
@@ -474,6 +496,7 @@ Notes on the pseudocode:
 ---
 
 ## 7. Replication / asymmetric key redundancy [P unless tagged]
+
 - An app may opt into key redundancy (assigning a slice to several tasks) when its semantics allow
   it (§2.1).
 - "Slicer honors a minimum redundancy to protect availability and automatically increases
@@ -497,6 +520,7 @@ Notes on the pseudocode:
 ## 8. Evaluation highlights and lessons
 
 ### 8.1 Production [P]
+
 - Availability: **260 billion** Stubby task selections in one week, **99.98%** succeeded (a lower
   bound). Server side: **272 billion** requests, **11.6 million (0.004%)** misrouted. Distributor
   probe: **99.75%** of 329,978 succeeded. This underestimates, because each probe forces a fresh
@@ -514,16 +538,16 @@ Notes on the pseudocode:
   imbalances as high as 214 and 136 (Fig. 9).
 - Scale table (§5.1.3):
 
-  | | total | mean/service | mean/job |
-  |---|---|---|---|
-  | Services | 22 | | |
-  | Jobs | 263 | | |
-  | Tasks (Slicelets) | 11,387 | 517 | 43 |
-  | Clerks | 113,338 | 5,151 | 430 |
-  | Req/s | 6M | 266K | 22K |
-  | Assignments/hour | 662 | 30 | 2.5 |
-  | Assignment traffic (MBps) | 180 | 8.2 | 0.37 |
-  | Key churn/hour | 4% | | |
+  |                           | total   | mean/service | mean/job |
+  | ------------------------- | ------- | ------------ | -------- |
+  | Services                  | 22      |              |          |
+  | Jobs                      | 263     |              |          |
+  | Tasks (Slicelets)         | 11,387  | 517          | 43       |
+  | Clerks                    | 113,338 | 5,151        | 430      |
+  | Req/s                     | 6M      | 266K         | 22K      |
+  | Assignments/hour          | 662     | 30           | 2.5      |
+  | Assignment traffic (MBps) | 180     | 8.2          | 0.37     |
+  | Key churn/hour            | 4%      |              |          |
 
 - Footprint: **six Assigners with 3 cores each**. Median use is 0.13 core and p99 is 2.34 cores
   (1-minute samples). The whole service uses **0.3% of the CPU and 0.2% of the RAM** of the
@@ -532,6 +556,7 @@ Notes on the pseudocode:
 - Propagation: p95 **1.7 s**, p99 **5.9 s**, p99.9 **9.0 s** (Fig. 10).
 
 ### 8.2 Experiments [P]
+
 - Replay of Client Push, Cloud DNS and Flywheel traces: weighted-move with redundancy has the best
   imbalance, and less churn than load-aware consistent hashing. Static sharding has zero churn
   (Fig. 11). Elsewhere: "an order-of-magnitude fewer keys" moved than consistent hashing (§6, §7).
@@ -544,6 +569,7 @@ Notes on the pseudocode:
 - Assigner-outage experiment and failover: see §2.2 and §2.4.
 
 ### 8.3 Lessons and limitations stated [P]
+
 - Load-aware consistent hashing was in service for 18 months, then replaced. It balanced poorly
   when there were few keys (tens to hundreds per task), needed ~1000 virtual nodes per task,
   produced large fragmented decoded assignments, and moved displaced load randomly instead of to a
@@ -562,6 +588,7 @@ Notes on the pseudocode:
 ## 9. Implications for Ranger
 
 ### 9.1 Design recommendations [I]
+
 1. **Keyspace**: hash keys to a `uint64` restricted to 63 bits (`[0, 2^63)`), so values are valid
    non-negative int64s in Postgres and in proto `int64`. Fix the hash function in the spec and
    version it, because every client library in every language must match byte for byte.
@@ -617,32 +644,34 @@ Notes on the pseudocode:
     are the paper's own evaluation metrics, so Ranger can be checked against Slicer's numbers.
 
 ### 9.2 Decisions the paper leaves open (we must choose) [U]
-| Topic | Paper says | Proposed default |
-|---|---|---|
-| Hash function | "63-bit slice key", unnamed | low 63 bits of xxh64(seed=0) on key bytes; versioned |
-| Range semantics | `[a,c)` splits | half-open `[lo,hi)`, last slice `hi = 2^63` |
-| Generation scope | monotonic | int64 per job; also an epoch for lease-holder changes |
-| Rebalance trigger/period | "when necessary" | every 60 s, plus immediately on membership change; skip phase 4 if imbalance < 1.05 (hysteresis) |
-| Load window | 5 min, 1 min monitoring delay | 5 min sliding window, 10 s reports |
-| Replica load split | unspecified | equal split for planning; measured per-replica for reporting |
-| Split point | unspecified | midpoint (no sub-slice data); optionally key-sample quantile later |
-| Merge ordering | unspecified | ascending combined load among adjacent pairs |
-| Churn accounting for remove-replica | unspecified | count width(s) / |s.tasks| (affected routing share) |
-| Oversized move vs remaining budget | unspecified | skip and keep scanning |
-| Phase 1/2 destination task | unspecified | coldest live task (by projected load) |
-| Min/max redundancy defaults | configurable | min=1, max=1; asymmetric replication opt-in |
-| Custom load API | "an extension" exists | `Slicelet.ReportLoad(key or handle, cost float64)` |
-| CPU → per-slice attribution | unspecified | task CPU × slice request share |
-| Health/membership detection | unspecified | heartbeats + orchestrator signal |
-| Clerk replica selection | unspecified | uniform random among healthy |
-| Lease durations / bridge lifetime | unspecified | lease 10 s, renew at 3 s; bridge dropped after guard rewrite |
-| Fencing for strong mode | not discussed | expose generation as fencing token |
-| Heterogeneous capacity | limitation | optional per-task capacity weight (normalize load by capacity) |
-| Memory constraints | future work | leave room in config for per-task caps |
-| Cross-datacenter | one job, one DC per assignment | one "job" = one routing domain; multi-region is above Ranger |
-| Unhashed range keys | future work | reserve a `key_mode` field (HASHED default) in the job config |
+
+| Topic                               | Paper says                     | Proposed default                                                                                 |
+| ----------------------------------- | ------------------------------ | ------------------------------------------------------------------------------------------------ | ------- | ------------------------ |
+| Hash function                       | "63-bit slice key", unnamed    | low 63 bits of xxh64(seed=0) on key bytes; versioned                                             |
+| Range semantics                     | `[a,c)` splits                 | half-open `[lo,hi)`, last slice `hi = 2^63`                                                      |
+| Generation scope                    | monotonic                      | int64 per job; also an epoch for lease-holder changes                                            |
+| Rebalance trigger/period            | "when necessary"               | every 60 s, plus immediately on membership change; skip phase 4 if imbalance < 1.05 (hysteresis) |
+| Load window                         | 5 min, 1 min monitoring delay  | 5 min sliding window, 10 s reports                                                               |
+| Replica load split                  | unspecified                    | equal split for planning; measured per-replica for reporting                                     |
+| Split point                         | unspecified                    | midpoint (no sub-slice data); optionally key-sample quantile later                               |
+| Merge ordering                      | unspecified                    | ascending combined load among adjacent pairs                                                     |
+| Churn accounting for remove-replica | unspecified                    | count width(s) /                                                                                 | s.tasks | (affected routing share) |
+| Oversized move vs remaining budget  | unspecified                    | skip and keep scanning                                                                           |
+| Phase 1/2 destination task          | unspecified                    | coldest live task (by projected load)                                                            |
+| Min/max redundancy defaults         | configurable                   | min=1, max=1; asymmetric replication opt-in                                                      |
+| Custom load API                     | "an extension" exists          | `Slicelet.ReportLoad(key or handle, cost float64)`                                               |
+| CPU → per-slice attribution         | unspecified                    | task CPU × slice request share                                                                   |
+| Health/membership detection         | unspecified                    | heartbeats + orchestrator signal                                                                 |
+| Clerk replica selection             | unspecified                    | uniform random among healthy                                                                     |
+| Lease durations / bridge lifetime   | unspecified                    | lease 10 s, renew at 3 s; bridge dropped after guard rewrite                                     |
+| Fencing for strong mode             | not discussed                  | expose generation as fencing token                                                               |
+| Heterogeneous capacity              | limitation                     | optional per-task capacity weight (normalize load by capacity)                                   |
+| Memory constraints                  | future work                    | leave room in config for per-task caps                                                           |
+| Cross-datacenter                    | one job, one DC per assignment | one "job" = one routing domain; multi-region is above Ranger                                     |
+| Unhashed range keys                 | future work                    | reserve a `key_mode` field (HASHED default) in the job config                                    |
 
 ### 9.3 Risks to watch [I]
+
 - If load is reported per slice, a hot single key cannot be split below one key. Asymmetric
   replication is the only remedy, so in exclusive mode (max = 1) one hot key bounds the
   achievable imbalance.

@@ -181,16 +181,23 @@ func FromProto(p *sharedv1.Assignment) (*Assignment, error) {
 type RangeLoad struct {
 	Range Range
 	Load  float64
+	// Samples is how many measurements (RecordLoad calls) Load sums: what
+	// tells a balancer how much of Load is sampling noise. 0 means unknown
+	// (an older SDK, or a load source that does not count), never "none".
+	// It is fractional once a report is clipped to a window or split
+	// across ranges.
+	Samples float64
 }
 
 // LoadFromProto decodes a wire LoadReport's per-range loads, dropping
-// malformed ranges and non-finite or negative loads.
+// malformed ranges and non-finite or negative loads. Samples is carried as
+// reported; 0 means the reporter did not count.
 func LoadFromProto(p *sharedv1.LoadReport) []RangeLoad {
 	out := make([]RangeLoad, 0, len(p.GetSlices()))
 	for _, s := range p.GetSlices() {
 		r := Range{Start: s.GetStart(), End: s.GetEnd()}
 		if l := s.GetLoad(); r.Valid() && l >= 0 && !math.IsInf(l, 0) {
-			out = append(out, RangeLoad{Range: r, Load: s.GetLoad()})
+			out = append(out, RangeLoad{Range: r, Load: l, Samples: float64(s.GetSamples())})
 		}
 	}
 	return out

@@ -500,6 +500,36 @@ tasks:
     cmds:
       - go test -bench=. -benchmem -run=^$ ./...
 
+  sim:
+    # The equilibrium simulator (docs/simulation.md): balancers against
+    # synthetic skews, in process — no database. Flags after `--` go to
+    # `ranger sim`, e.g. `task sim -- --workload zipf --zipf-s 1.1 --tasks 200`.
+    desc: Run the equilibrium simulator (ranger sim; pass flags after --)
+    cmds:
+      - go run ./cmd/ranger sim {{.CLI_ARGS}}
+
+  sim:matrix:
+    # The whole scenario catalog, weighted-move against the uniform baseline,
+    # as the markdown table docs/simulation.md commits.
+    desc: Run the full simulator scenario matrix (weighted-move vs uniform)
+    cmds:
+      - go run ./cmd/ranger sim --balancer weighted-move,uniform --markdown {{.CLI_ARGS}}
+
+  sim:test:
+    # The equilibrium property tests at full catalog sizes (up to 1000
+    # tasks), which `task test` skips under the race detector.
+    desc: Run the simulator's equilibrium tests at full catalog sizes
+    cmds:
+      - "{{.SLOT}} go test -run 'TestCatalog|TestNoise|TestLongerWindow' -timeout 10m ./pkg/balancer/sim/ {{.CLI_ARGS}}"
+
+  sim:e2e:
+    # Closed loop through the real system: embedded Postgres, the real
+    # control plane, real slicelets and a clerk routing a Zipf request
+    # stream; asserts the measured per-task request share converges.
+    desc: Run the closed-loop equilibrium test through the real control plane
+    cmds:
+      - "{{.SLOT}} go test -tags=integration -run TestEquilibriumClosedLoop -v -timeout 10m ./internal/app/ {{.CLI_ARGS}}"
+
   demo:
     # docs/getting-started.md, automated: control plane, keys, a job, three
     # kvcache servers and the load generator (uniform, skewed, a drain).
