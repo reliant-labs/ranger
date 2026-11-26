@@ -1,0 +1,29 @@
+// forge:deps — consumer-declared interfaces for this package's Deps.
+// yours: scaffolded once, never touched again — forge will not overwrite this file
+package assigner
+
+import (
+	"context"
+	"time"
+
+	sharedv1 "github.com/reliant-labs/ranger/gen/shared/v1"
+	"github.com/reliant-labs/ranger/internal/store"
+)
+
+// Store is the part of the store the assigner drives jobs through: the job
+// list, leadership leases, membership, load reports, the assignment history
+// and the job-event wake-ups.
+type Store interface {
+	ListJobs(ctx context.Context) ([]store.Job, error)
+	LeaseCandidates(ctx context.Context, holder string) ([]string, error)
+	LatestGeneration(ctx context.Context, jobID string) (uint64, error)
+	MaxAppliedGeneration(ctx context.Context, jobID string) (uint64, error)
+	AcquireLease(ctx context.Context, jobID, holder string, ttl time.Duration) (store.Lease, bool, error)
+	ReleaseLease(ctx context.Context, lease store.Lease) (bool, error)
+	LatestAssignment(ctx context.Context, jobID string) (*sharedv1.Assignment, store.AssignmentMeta, error)
+	PublishAssignment(ctx context.Context, lease store.Lease, a *sharedv1.Assignment, historyLimit int) (store.AssignmentMeta, error)
+	ListTasks(ctx context.Context, jobID string) ([]store.Task, error)
+	DeleteStaleTasks(ctx context.Context, jobID string, before time.Time) (int, error)
+	ListLoadReports(ctx context.Context, jobID string) ([]store.LoadReport, error)
+	ListenJobEvents(ctx context.Context, fn func(jobID string, event store.JobEvent)) error
+}

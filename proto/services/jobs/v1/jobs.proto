@@ -1,0 +1,187 @@
+syntax = "proto3";
+
+package services.jobs.v1;
+
+import "buf/validate/validate.proto";
+import "forge/v1/forge.proto";
+import "google/protobuf/duration.proto";
+import "google/protobuf/field_mask.proto";
+import "google/protobuf/struct.proto";
+import "google/protobuf/timestamp.proto";
+import "shared/v1/types.proto";
+
+option go_package = "github.com/reliant-labs/ranger/gen/services/jobs/v1;jobsv1";
+
+// JobsService administers sharded jobs: what Ranger shards and how.
+service JobsService {
+  option (forge.v1.service) = {
+    name: "JobsService"
+    version: "1.0.0"
+    description: "Administer sharded jobs and their sharding configuration"
+  };
+
+  // GetJobStatus reports a job's live state: who leads it, its current
+  // generation and balance, and its tasks.
+  rpc GetJobStatus(GetJobStatusRequest) returns (GetJobStatusResponse);
+
+  // Job CRUD — quintet completed by forge (one-time); the wire contract is yours.
+  rpc CreateJob(CreateJobRequest) returns (CreateJobResponse) {
+    option (forge.v1.method) = {
+      auth_required: true
+      idempotency_key: true
+    };
+  }
+  rpc GetJob(GetJobRequest) returns (GetJobResponse) {
+    option (forge.v1.method) = {auth_required: true};
+  }
+  rpc UpdateJob(UpdateJobRequest) returns (UpdateJobResponse) {
+    option (forge.v1.method) = {
+      auth_required: true
+      idempotency_key: true
+    };
+  }
+  rpc DeleteJob(DeleteJobRequest) returns (DeleteJobResponse) {
+    option (forge.v1.method) = {
+      auth_required: true
+      idempotency_key: true
+    };
+  }
+  rpc ListJobs(ListJobsRequest) returns (ListJobsResponse) {
+    option (forge.v1.method) = {auth_required: true};
+  }
+}
+
+// forge:entity
+// Job is one sharded application.
+message Job {
+  // Tenancy scope; empty means "default". Unique with name.
+  string namespace = 2 [(buf.validate.field).string.max_len = 63];
+  string name = 3 [
+    (buf.validate.field).string.min_len = 1,
+    (buf.validate.field).string.max_len = 63,
+    (buf.validate.field).string.pattern = "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$"
+  ];
+  string description = 4;
+  JobSpec spec = 5;
+  // Managed by forge at birth: the identity and lifecycle fields the
+  // migration, the ORM row type, the CRUD envelopes and the frontend
+  // all project. Yours from here — forge never rewrites them.
+  string id = 6;
+  google.protobuf.Timestamp created_at = 7;
+  google.protobuf.Timestamp updated_at = 8;
+}
+
+// JobSpec is everything tunable about how a job is sharded. Unset fields
+// take the server's defaults, so a spec only states what it overrides.
+message JobSpec {
+  // Rebalancing algorithm by registered name: "weighted-move" (default) or
+  // "uniform", or any balancer compiled into the server.
+  string balancer = 1;
+  // Free-form parameters for the balancer, e.g. {"move_churn": 0.09}.
+  google.protobuf.Struct balancer_params = 2;
+  shared.v1.HashFunction hash = 3;
+  // Tasks per key. Defaults 1 / 1 (exclusive ownership).
+  uint32 min_replicas = 4;
+  uint32 max_replicas = 5;
+  // How often load-driven rebalancing runs. Membership changes are handled
+  // immediately regardless.
+  google.protobuf.Duration rebalance_interval = 6;
+  // A task that has not heartbeated for this long is no longer in the job.
+  google.protobuf.Duration task_ttl = 7;
+  // How tasks report liveness: "heartbeat" (default).
+  string membership_source = 8;
+  google.protobuf.Struct membership_source_params = 9;
+  // Where load comes from: "slicelet" (default), "prometheus", "none".
+  string load_source = 10;
+  google.protobuf.Struct load_source_params = 11;
+  shared.v1.ConsistencyMode consistency = 12;
+  // How many past generations to keep.
+  uint32 history_limit = 13;
+}
+
+message GetJobStatusRequest {
+  shared.v1.JobRef job = 1;
+}
+
+message GetJobStatusResponse {
+  Job job = 1;
+  // The replica currently holding the job's lease; empty when unled.
+  string leader = 2;
+  uint64 generation = 3;
+  google.protobuf.Timestamp generation_created_at = 4;
+  shared.v1.AssignmentStats stats = 5;
+  repeated TaskStatus tasks = 6;
+}
+
+// TaskStatus is one task as the control plane sees it.
+message TaskStatus {
+  string task_id = 1;
+  string incarnation = 2;
+  string address = 3;
+  string zone = 4;
+  double capacity = 5;
+  bool live = 6;
+  bool draining = 7;
+  google.protobuf.Timestamp last_heartbeat_at = 8;
+  // Slices and load assigned to the task in the current generation.
+  uint32 slice_count = 9;
+  double load = 10;
+}
+
+message CreateJobRequest {
+  string namespace = 1 [(buf.validate.field).string.max_len = 63];
+  string name = 2 [
+    (buf.validate.field).string.min_len = 1,
+    (buf.validate.field).string.max_len = 63,
+    (buf.validate.field).string.pattern = "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$"
+  ];
+  string description = 3;
+  JobSpec spec = 4;
+}
+
+message CreateJobResponse {
+  Job job = 1;
+}
+
+message GetJobRequest {
+  string id = 1;
+}
+
+message GetJobResponse {
+  Job job = 1;
+}
+
+message UpdateJobRequest {
+  Job job = 1;
+  google.protobuf.FieldMask update_mask = 2;
+}
+
+message UpdateJobResponse {
+  Job job = 1;
+}
+
+message DeleteJobRequest {
+  string id = 1;
+}
+
+message DeleteJobResponse {}
+
+// List filters ARE this request's fields: the query filters on the same fields
+// declared here. Birth scaffolds a facet for every field it can filter
+// mechanically — free-text search, each bool, each enum, and each <stem>_id
+// reference. To filter by something else, add that field HERE and forge wires
+// it end to end — never fetch a page and filter client-side, which silently
+// truncates past the page cap. Delete a facet you do not want.
+message ListJobsRequest {
+  int32 page_size = 1;
+  string page_token = 2;
+  optional string search = 3;
+  string order_by = 4;
+  bool descending = 5;
+}
+
+message ListJobsResponse {
+  repeated Job jobs = 1;
+  string next_page_token = 2;
+  int32 total_count = 3;
+}

@@ -1,0 +1,106 @@
+syntax = "proto3";
+
+package services.assignments.v1;
+
+import "forge/v1/forge.proto";
+import "google/protobuf/duration.proto";
+import "google/protobuf/timestamp.proto";
+import "shared/v1/types.proto";
+
+option go_package = "github.com/reliant-labs/ranger/gen/services/assignments/v1;assignmentsv1";
+
+// AssignmentsService publishes jobs' assignments to clerks and slicelets
+// (the paper's Distributor) and lets operators force a rebalance.
+service AssignmentsService {
+  option (forge.v1.service) = {
+    name: "AssignmentsService"
+    version: "1.0.0"
+    description: "Read and watch slice-to-task assignments"
+  };
+
+  // GetAssignment returns a job's latest assignment.
+  rpc GetAssignment(GetAssignmentRequest) returns (GetAssignmentResponse);
+
+  // WatchAssignment streams a job's assignment: at once if the server holds
+  // one the caller does not (a different job_id than known_job_id, or a
+  // generation above known_generation), then every newer generation, with
+  // keepalives in between so a silently dead stream is detectable. The
+  // stream is long-lived; clients redial when it ends.
+  rpc WatchAssignment(WatchAssignmentRequest) returns (stream WatchAssignmentResponse);
+
+  // ListGenerations summarizes a job's recent generations, newest first.
+  rpc ListGenerations(ListGenerationsRequest) returns (ListGenerationsResponse);
+
+  // RequestRebalance asks the job's leader to run its balancer now instead
+  // of at the next interval.
+  rpc RequestRebalance(RequestRebalanceRequest) returns (RequestRebalanceResponse) {
+    option (forge.v1.method) = {activity: {none: "the outcome is recorded as an assignment generation with reason requested"}};
+  }
+}
+
+message GetAssignmentRequest {
+  shared.v1.JobRef job = 1;
+}
+
+message GetAssignmentResponse {
+  shared.v1.Assignment assignment = 1;
+}
+
+message WatchAssignmentRequest {
+  shared.v1.JobRef job = 1;
+  // The generation the caller already holds; 0 for none.
+  uint64 known_generation = 2;
+  // The job_id of the assignment the caller holds; empty for none. When it
+  // differs from the job's current id (the job was deleted and recreated
+  // under the same name), the server sends the current assignment whatever
+  // its generation.
+  string known_job_id = 3;
+}
+
+message WatchAssignmentResponse {
+  oneof event {
+    // A newer assignment (or the first one).
+    shared.v1.Assignment assignment = 1;
+    // Sent when nothing else was sent for the server's keepalive interval.
+    // A client that hears nothing for several intervals should redial.
+    Keepalive keepalive = 2;
+  }
+}
+
+// Keepalive proves the stream is alive and says what the server holds.
+message Keepalive {
+  // The newest generation the server holds for the job.
+  uint64 latest_generation = 1;
+  // How long until the next keepalive at the latest.
+  google.protobuf.Duration interval = 2;
+}
+
+message ListGenerationsRequest {
+  shared.v1.JobRef job = 1;
+  // Page size: default 20, at most 100.
+  uint32 limit = 2;
+  // From a previous response's next_page_token; empty for the first page.
+  string page_token = 3;
+}
+
+message ListGenerationsResponse {
+  repeated GenerationSummary generations = 1;
+  // Pass as page_token for the next (older) page; empty on the last page.
+  string next_page_token = 2;
+}
+
+// GenerationSummary is one generation without its slices.
+message GenerationSummary {
+  uint64 generation = 1;
+  shared.v1.AssignmentStats stats = 2;
+  string leader = 3;
+  reserved 4;
+  reserved "created_at_unix_ms";
+  google.protobuf.Timestamp created_at = 5;
+}
+
+message RequestRebalanceRequest {
+  shared.v1.JobRef job = 1;
+}
+
+message RequestRebalanceResponse {}

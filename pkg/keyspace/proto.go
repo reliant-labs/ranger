@@ -1,0 +1,197 @@
+package keyspace
+
+import (
+	"fmt"
+	"math"
+	"sort"
+
+	sharedv1 "github.com/reliant-labs/ranger/gen/shared/v1"
+)
+
+// ToProto encodes a as the wire Assignment. Tasks are emitted sorted by ID
+// so the encoding of an assignment is deterministic. a must be valid: ToProto
+// returns the Validate error otherwise, as it does for a replica whose Since
+// is above a.Generation (not representable as an age).
+func (a *Assignment) ToProto() (*sharedv1.Assignment, error) {
+	if err := a.Validate(); err != nil {
+		return nil, err
+	}
+	ids := make([]TaskID, 0, len(a.Tasks))
+	for id := range a.Tasks {
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	index := make(map[TaskID]uint32, len(ids))
+	tasks := make([]*sharedv1.AssignedTask, len(ids))
+	for i, id := range ids {
+		t := a.Tasks[id]
+		index[id] = uint32(i)
+		tasks[i] = &sharedv1.AssignedTask{TaskId: string(id), Incarnation: t.Incarnation, Address: t.Address, Zone: t.Zone}
+	}
+	nrep := 0
+	for _, s := range a.Slices {
+		nrep += len(s.Replicas)
+	}
+	tbl := &sharedv1.SliceTable{
+		StartDeltas:   make([]uint64, len(a.Slices)),
+		ReplicaCounts: make([]uint32, len(a.Slices)),
+		ReplicaTasks:  make([]uint32, 0, nrep),
+		ReplicaSince:  make([]uint64, 0, nrep),
+	}
+	var prev uint64
+	for i, s := range a.Slices {
+		tbl.StartDeltas[i] = s.Start - prev
+		prev = s.Start
+		tbl.ReplicaCounts[i] = uint32(len(s.Replicas))
+		for _, r := range s.Replicas {
+			ti, ok := index[r.Task]
+			if !ok {
+				return nil, fmt.Errorf("%w: slice %d names unknown task %q", ErrInvalid, i, r.Task)
+			}
+			if r.Since > a.Generation {
+				return nil, fmt.Errorf("%w: slice %d task %q since generation %d is after the assignment's %d", ErrInvalid, i, r.Task, r.Since, a.Generation)
+			}
+			tbl.ReplicaTasks = append(tbl.ReplicaTasks, ti)
+			tbl.ReplicaSince = append(tbl.ReplicaSince, a.Generation-r.Since)
+		}
+	}
+	return &sharedv1.Assignment{
+		JobId:      a.JobID,
+		Job:        &sharedv1.JobRef{Namespace: a.Namespace, Name: a.JobName},
+		Generation: a.Generation,
+		Tasks:      tasks,
+		Slices:     tbl,
+		Stats: &sharedv1.AssignmentStats{
+			Imbalance:  a.Stats.Imbalance,
+			KeyChurn:   a.Stats.KeyChurn,
+			TotalLoad:  a.Stats.TotalLoad,
+			SliceCount: uint32(a.Stats.SliceCount),
+			TaskCount:  uint32(a.Stats.TaskCount),
+			Balancer:   a.Stats.Balancer,
+			Reason:     a.Stats.Reason,
+		},
+	}, nil
+}
+
+// MaxWireSlices bounds how many slices FromProto accepts, so a corrupt or
+// hostile message cannot make a decoder allocate without limit. Balancers cap
+// an assignment well below it (weighted-move's max_total_slices defaults to
+// 1,000,000), and a million-slice assignment already encodes to several MiB.
+const MaxWireSlices = 4 << 20
+
+// FromProto decodes and validates a wire Assignment. Capacity is not on the
+// wire (it is a control-plane input), so decoded tasks carry Capacity 0.
+func FromProto(p *sharedv1.Assignment) (*Assignment, error) {
+	if p == nil {
+		return nil, fmt.Errorf("%w: nil", ErrInvalid)
+	}
+	tbl := p.GetSlices()
+	n := len(tbl.GetStartDeltas())
+	if n > MaxWireSlices {
+		return nil, fmt.Errorf("%w: %d slices exceeds the limit of %d", ErrInvalid, n, MaxWireSlices)
+	}
+	if len(tbl.GetReplicaCounts()) != n {
+		return nil, fmt.Errorf("%w: %d start deltas but %d replica counts", ErrInvalid, n, len(tbl.GetReplicaCounts()))
+	}
+	nrep := len(tbl.GetReplicaTasks())
+	if len(tbl.GetReplicaSince()) != nrep {
+		return nil, fmt.Errorf("%w: %d replica tasks but %d replica since values", ErrInvalid, nrep, len(tbl.GetReplicaSince()))
+	}
+	if st := tbl.GetReplicaStates(); len(st) != 0 {
+		if len(st) != nrep {
+			return nil, fmt.Errorf("%w: %d replica tasks but %d replica states", ErrInvalid, nrep, len(st))
+		}
+		// Only ACTIVE exists in this version. Ignoring a state that means
+		// "stop serving" would be worse than refusing the assignment, so a
+		// reader that sees a state it does not know fails static instead.
+		for i, v := range st {
+			if v != sharedv1.ReplicaState_REPLICA_STATE_UNSPECIFIED && v != sharedv1.ReplicaState_REPLICA_STATE_ACTIVE {
+				return nil, fmt.Errorf("%w: replica %d has unsupported state %v", ErrInvalid, i, v)
+			}
+		}
+	}
+	a := &Assignment{
+		JobID:      p.GetJobId(),
+		Namespace:  p.GetJob().GetNamespace(),
+		JobName:    p.GetJob().GetName(),
+		Generation: p.GetGeneration(),
+		Tasks:      make(map[TaskID]Task, len(p.GetTasks())),
+		Slices:     make([]Slice, n),
+	}
+	ids := make([]TaskID, len(p.GetTasks()))
+	for i, t := range p.GetTasks() {
+		id := TaskID(t.GetTaskId())
+		if id == "" {
+			return nil, fmt.Errorf("%w: task %d has an empty id", ErrInvalid, i)
+		}
+		if _, dup := a.Tasks[id]; dup {
+			return nil, fmt.Errorf("%w: task %q listed twice", ErrInvalid, id)
+		}
+		ids[i] = id
+		a.Tasks[id] = Task{ID: id, Incarnation: t.GetIncarnation(), Address: t.GetAddress(), Zone: t.GetZone()}
+	}
+	var start uint64
+	k := 0
+	for i := 0; i < n; i++ {
+		d := tbl.GetStartDeltas()[i]
+		if (i == 0 && d != 0) || (i > 0 && (d == 0 || d >= Size-start)) {
+			return nil, fmt.Errorf("%w: slice %d start delta %d out of range", ErrInvalid, i, d)
+		}
+		start += d
+		cnt := tbl.GetReplicaCounts()[i]
+		if uint64(cnt) > uint64(nrep-k) {
+			return nil, fmt.Errorf("%w: slice %d claims %d replicas, only %d remain", ErrInvalid, i, cnt, nrep-k)
+		}
+		reps := make([]Replica, cnt)
+		for j := range reps {
+			ti := tbl.GetReplicaTasks()[k]
+			if int(ti) >= len(ids) {
+				return nil, fmt.Errorf("%w: slice %d replica %d task index %d out of range", ErrInvalid, i, j, ti)
+			}
+			age := tbl.GetReplicaSince()[k]
+			if age > a.Generation {
+				return nil, fmt.Errorf("%w: slice %d replica %d since age %d exceeds generation %d", ErrInvalid, i, j, age, a.Generation)
+			}
+			reps[j] = Replica{Task: ids[ti], Since: a.Generation - age}
+			k++
+		}
+		a.Slices[i] = Slice{Start: start, Replicas: reps}
+	}
+	if k != nrep {
+		return nil, fmt.Errorf("%w: %d replica entries but slices claim %d", ErrInvalid, nrep, k)
+	}
+	if st := p.GetStats(); st != nil {
+		a.Stats = Stats{
+			Imbalance:  st.GetImbalance(),
+			KeyChurn:   st.GetKeyChurn(),
+			TotalLoad:  st.GetTotalLoad(),
+			SliceCount: int(st.GetSliceCount()),
+			TaskCount:  int(st.GetTaskCount()),
+			Balancer:   st.GetBalancer(),
+			Reason:     st.GetReason(),
+		}
+	}
+	if err := a.Validate(); err != nil {
+		return nil, err
+	}
+	return a, nil
+}
+
+// RangeLoad is measured load over a key range.
+type RangeLoad struct {
+	Range Range
+	Load  float64
+}
+
+// LoadFromProto decodes a wire LoadReport's per-range loads, dropping
+// malformed ranges and non-finite or negative loads.
+func LoadFromProto(p *sharedv1.LoadReport) []RangeLoad {
+	out := make([]RangeLoad, 0, len(p.GetSlices()))
+	for _, s := range p.GetSlices() {
+		r := Range{Start: s.GetStart(), End: s.GetEnd()}
+		if l := s.GetLoad(); r.Valid() && l >= 0 && !math.IsInf(l, 0) {
+			out = append(out, RangeLoad{Range: r, Load: s.GetLoad()})
+		}
+	}
+	return out
+}

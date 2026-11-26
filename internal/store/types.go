@@ -1,0 +1,284 @@
+package store
+
+import (
+	"strings"
+	"time"
+
+	jobsv1 "github.com/reliant-labs/ranger/gen/services/jobs/v1"
+	sharedv1 "github.com/reliant-labs/ranger/gen/shared/v1"
+)
+
+// DefaultNamespace is the canonical name of the namespace an empty one means.
+const DefaultNamespace = "default"
+
+// NormalizeNamespace maps the empty namespace to DefaultNamespace. Every
+// namespace the store RETURNS is normalized this way. The jobs table may hold
+// either ” (the column default) or 'default' for the default namespace; the
+// store reads both as one namespace and prefers the ” row when both exist,
+// and writers of jobs should store the normalized form.
+func NormalizeNamespace(ns string) string {
+	if ns == "" {
+		return DefaultNamespace
+	}
+	return ns
+}
+
+// ParseJobRef parses "namespace/name" or a bare "name" (default namespace)
+// into a normalized namespace and name.
+func ParseJobRef(ref string) (namespace, name string, err error) {
+	ns, nm, found := strings.Cut(ref, "/")
+	if !found {
+		ns, nm = "", ns
+	}
+	if nm == "" || strings.Contains(nm, "/") {
+		return "", "", invalidf("job reference %q: want name or namespace/name", ref)
+	}
+	return NormalizeNamespace(ns), nm, nil
+}
+
+// Job is a sharded application as the control plane reads it.
+type Job struct {
+	ID string
+	// Namespace is normalized (never empty).
+	Namespace   string
+	Name        string
+	Description string
+	// Spec is the job's configuration; never nil (an empty spec when none is
+	// stored). Unknown fields in the stored JSON are ignored.
+	Spec      *jobsv1.JobSpec
+	CreatedAt time.Time
+	UpdatedAt time.Time
+}
+
+// TaskState is a task's lifecycle as it reports it.
+type TaskState string
+
+// Task states.
+const (
+	// TaskStateActive means the task wants slices.
+	TaskStateActive TaskState = "ACTIVE"
+	// TaskStateDraining means the task is shutting down and wants none.
+	TaskStateDraining TaskState = "DRAINING"
+)
+
+// HeartbeatInput is what a task reports about itself on every heartbeat.
+type HeartbeatInput struct {
+	TaskID string
+	// Incarnation is random per process start; a change means a restart.
+	Incarnation string
+	// Address is where clients reach the task (host:port).
+	Address string
+	// Capacity is the task's relative capacity; 0 means 1.
+	Capacity float64
+	Zone     string
+	Labels   map[string]string
+	// State defaults to TaskStateActive.
+	State TaskState
+	// AppliedGeneration is the assignment generation the task has applied.
+	AppliedGeneration uint64
+	// StartedAt is when this incarnation (the process) started, by its own
+	// clock; zero when the task did not say (an older SDK). It orders the
+	// incarnations of one task id: see Service.Heartbeat.
+	StartedAt time.Time
+	// StaleAfter is how long the stored incarnation may have been silent
+	// before any other incarnation replaces it regardless of StartedAt (the
+	// job's task_ttl); <= 0 means never. A replacement whose clock is behind
+	// its dead predecessor's is therefore admitted once the row is stale.
+	StaleAfter time.Duration
+}
+
+// HeartbeatResult says what a heartbeat changed.
+type HeartbeatResult struct {
+	// Changed is true when the assigner must react: the task joined, was
+	// restarted (incarnation changed), or its address, capacity, zone or
+	// state changed. Liveness refreshes alone, label changes and a new
+	// AppliedGeneration are not Changed.
+	Changed bool
+	// Joined is true when no row for the task existed.
+	Joined bool
+	// IncarnationChanged is true when a row existed under another incarnation.
+	IncarnationChanged bool
+	// Superseded is true when the heartbeat was refused, because a newer
+	// incarnation of the task id is registered (and live): nothing was
+	// written, and Task is the newer incarnation's row. Changed, Joined and
+	// IncarnationChanged are false.
+	Superseded bool
+	// PreviousHeartbeatAge is how long before this heartbeat the task last
+	// heartbeated, by the database's clock; 0 when Joined. A caller that
+	// treats a task silent past the job's task_ttl as gone uses it to see a
+	// task coming back from the dead.
+	PreviousHeartbeatAge time.Duration
+	// Task is the row as stored after the heartbeat.
+	Task Task
+}
+
+// Task is one registered server process of a job.
+type Task struct {
+	JobID             string
+	TaskID            string
+	Incarnation       string
+	Address           string
+	Capacity          float64
+	Zone              string
+	Labels            map[string]string
+	State             TaskState
+	AppliedGeneration uint64
+	// RegisteredAt is when the current incarnation first heartbeated.
+	RegisteredAt time.Time
+	// StartedAt is when the current incarnation says it started; zero when
+	// it did not say.
+	StartedAt       time.Time
+	LastHeartbeatAt time.Time
+	// HeartbeatAge is now() - LastHeartbeatAt by the database's clock, so
+	// liveness (HeartbeatAge < task_ttl) never depends on a Go clock.
+	HeartbeatAge time.Duration
+}
+
+// LoadReport is the latest load report of one task.
+type LoadReport struct {
+	TaskID string
+	// Generation is the assignment generation the report's ranges follow.
+	Generation  uint64
+	WindowStart time.Time
+	WindowEnd   time.Time
+	Report      *sharedv1.LoadReport
+	ReportedAt  time.Time
+	// Age is now() - ReportedAt by the database's clock.
+	Age time.Duration
+}
+
+// AssignmentMeta describes one published generation without its payload.
+type AssignmentMeta struct {
+	JobID      string
+	Generation uint64
+	// Leader and Epoch identify the lease the generation was published under.
+	Leader     string
+	Epoch      uint64
+	CreatedAt  time.Time
+	Imbalance  float64
+	KeyChurn   float64
+	TotalLoad  float64
+	SliceCount int
+	TaskCount  int
+	Balancer   string
+	Reason     string
+}
+
+// Lease is a job's leadership lease. Epoch fences writes: it changes whenever
+// leadership is not continuous.
+type Lease struct {
+	JobID      string
+	Holder     string
+	Epoch      uint64
+	ExpiresAt  time.Time
+	AcquiredAt time.Time
+	// Expired is true when ExpiresAt had passed at the database's clock when
+	// the lease was read. Only set by GetLease and the not-acquired result of
+	// AcquireLease.
+	Expired bool
+}
+
+// Role is what an API key may do.
+type Role string
+
+// API key roles.
+const (
+	// RoleAdmin may administer everything.
+	RoleAdmin Role = "admin"
+	// RoleDataplane is for tasks (slicelets): it may heartbeat and
+	// deregister tasks of its job (or every job) and read what a clerk reads.
+	RoleDataplane Role = "dataplane"
+	// RoleClerk is read-only: it may read and watch the assignments of its
+	// job (or every job) and read job status without incarnations. A clerk
+	// key cannot register, impersonate or evict a task.
+	RoleClerk Role = "clerk"
+)
+
+// Roles lists every API key role, for messages and flag help.
+var Roles = []Role{RoleAdmin, RoleDataplane, RoleClerk}
+
+func (r Role) valid() bool { return r == RoleAdmin || r == RoleDataplane || r == RoleClerk }
+
+// Principal is who a validated API key (or admin token) is.
+type Principal struct {
+	// Name is the key's label (the user id for a token principal).
+	Name string
+	Role Role
+	// JobID scopes a dataplane or clerk key to one job (jobs.id); empty
+	// means every job.
+	JobID string
+	// KeyPrefix is the key's lookup prefix; empty for a token principal.
+	KeyPrefix string
+}
+
+// CanAccessJob reports whether p may READ the job with the given id: its
+// assignments and status. Admins may read every job; dataplane and clerk
+// keys the job they are scoped to, or every job when unscoped.
+func (p Principal) CanAccessJob(jobID string) bool {
+	switch p.Role {
+	case RoleAdmin:
+		return true
+	case RoleDataplane, RoleClerk:
+		return p.JobID == "" || p.JobID == jobID
+	}
+	return false
+}
+
+// CanActAsTask reports whether p may register, heartbeat and deregister
+// tasks of the job with the given id: an admin, or a dataplane key valid for
+// the job. Clerk keys may not.
+func (p Principal) CanActAsTask(jobID string) bool {
+	return p.Role == RoleAdmin || (p.Role == RoleDataplane && p.CanAccessJob(jobID))
+}
+
+// SeesIncarnations reports whether p may read task incarnations (in
+// GetJobStatus). Only admins may: an incarnation is what Deregister takes, so
+// handing it to every data-plane caller would let any of them evict tasks.
+func (p Principal) SeesIncarnations() bool { return p.Role == RoleAdmin }
+
+// Key identifies the credential behind p for per-caller limits: the API
+// key's prefix, or the token subject for a signed-in admin.
+func (p Principal) Key() string {
+	if p.KeyPrefix != "" {
+		return "key:" + p.KeyPrefix
+	}
+	return "user:" + p.Name
+}
+
+// APIKey is a stored key, without its secret.
+type APIKey struct {
+	Prefix string
+	Name   string
+	Role   Role
+	// JobID, JobNamespace and JobName name the job the key is scoped to;
+	// all empty for a key valid for every job. JobNamespace and JobName are
+	// empty while JobID is not when the job has since been deleted (the key
+	// then authorizes nothing).
+	JobID        string
+	JobNamespace string
+	JobName      string
+	CreatedAt    time.Time
+	// ExpiresAt and RevokedAt are zero when the key never expires / is live.
+	ExpiresAt time.Time
+	RevokedAt time.Time
+	// LastUsedAt is when the key last authenticated a request, to within
+	// about a minute (recorded best-effort); zero when never.
+	LastUsedAt time.Time
+}
+
+// CreateAPIKeyInput is the input to Service.CreateAPIKey.
+type CreateAPIKeyInput struct {
+	Name string
+	Role Role
+	// JobID scopes a dataplane or clerk key to one job; empty means every
+	// job. An admin key cannot be scoped.
+	JobID string
+	// ExpiresAt is zero for a key that never expires.
+	ExpiresAt time.Time
+}
+
+// CreatedAPIKey is a new key. Key is the plaintext, available only now.
+type CreatedAPIKey struct {
+	Key    string
+	APIKey APIKey
+}

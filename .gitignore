@@ -1,0 +1,69 @@
+# Reliant
+.reliant/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Editor
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Dependencies
+node_modules/
+vendor/
+
+# Build outputs
+dist/
+build/
+*.o
+*.so
+*.exe
+
+# Environment
+.env
+.env.local
+.env.*.local
+
+# --- forge ---
+# Entries from forge's scaffold .gitignore that this file lacked.
+# Written by `forge project new --in-place`; a re-run rewrites this block.
+bin/
+*.dll
+*.dylib
+*.test
+*.out
+coverage.html
+coverage/
+*.prof
+*.pprof
+.gocache/
+go.work
+go.work.sum
+/package.json
+/package-lock.json
+/node_modules/
+/.forge-link/
+.next/
+.turbo/
+.vercel/
+*.tsbuildinfo
+/gen/forge_descriptor/
+secrets/
+.env.*
+*.log
+data/
+tmp/
+*.air.toml.bak
+.forge/*
+!.forge/disowned.json
+!.forge/hashes/
+!.forge/scaffolded/
+!.forge/releases/
+!.forge/releases/*.json
+!.forge/promotions/
+!.forge/promotions/*.jsonl
+# --- end forge ---

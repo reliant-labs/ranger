@@ -1,0 +1,271 @@
+package slicelet
+
+import (
+	"math"
+	"math/rand/v2"
+	"slices"
+	"sort"
+	"sync/atomic"
+	"time"
+
+	"google.golang.org/protobuf/types/known/timestamppb"
+
+	sharedv1 "github.com/reliant-labs/ranger/gen/shared/v1"
+
+	"github.com/reliant-labs/ranger/pkg/internal/rangerconn"
+	"github.com/reliant-labs/ranger/pkg/keyspace"
+)
+
+// cell is one shard of a slice's load counter: a float64 accumulated with
+// compare-and-swap, padded to its own cache line so that cores recording
+// load for the same hot slice do not fight over one line.
+type cell struct {
+	bits atomic.Uint64
+	_    [56]byte
+}
+
+func (c *cell) add(x float64) {
+	for {
+		o := c.bits.Load()
+		if c.bits.CompareAndSwap(o, math.Float64bits(math.Float64frombits(o)+x)) {
+			return
+		}
+	}
+}
+
+// take returns the accumulated value and resets it. An add racing with take
+// lands either in the returned value or in the next window, never nowhere.
+func (c *cell) take() float64 { return math.Float64frombits(c.bits.Swap(0)) }
+
+// RecordLoad adds cost to the load of the slice containing the application
+// key key, for this task's next load report. Pass 1 per request for request
+// rate, or any application-defined unit (bytes, CPU-seconds). Non-positive,
+// NaN and infinite costs are ignored.
+//
+// Load recorded by a goroutine that read the assignment just before it was
+// replaced is still counted for the next two reports; later than that it is
+// dropped.
+//
+// Only keys this task serves are counted. A key it does not serve is a
+// misrouted request — its load belongs to the task that does serve it, and
+// charging it here would make a slice look hot on the wrong task — so it is
+// counted in Misrouted instead. Before the first assignment arrives nothing
+// is counted.
+//
+// RecordLoad is the per-request hot path: lock-free, allocation-free, and
+// sharded per slice so concurrent callers do not contend. On a Prehashed job
+// use RecordLoadKey.
+func (s *Slicelet) RecordLoad(key []byte, cost float64) {
+	s.RecordLoadKey(rangerconn.Hash(s.conn.Prehashed, key), cost)
+}
+
+// RecordLoadString is RecordLoad for a string key, without copying it.
+func (s *Slicelet) RecordLoadString(key string, cost float64) {
+	s.RecordLoadKey(rangerconn.HashString(s.conn.Prehashed, key), cost)
+}
+
+// RecordLoadKey is RecordLoad for a ready-made slice key.
+func (s *Slicelet) RecordLoadKey(key keyspace.Key, cost float64) {
+	if !(cost > 0) || math.IsInf(cost, 1) {
+		return
+	}
+	v := s.view.Load()
+	if v == nil {
+		return
+	}
+	m := v.mine[v.find(uint64(key))]
+	if m.slot < 0 {
+		s.misrouted.Add(1)
+		return
+	}
+	v.cells[int(m.slot)*v.shards+int(rand.Uint32()&uint32(v.shards-1))].add(cost)
+}
+
+// Misrouted returns how many RecordLoad calls so far named a key this task
+// does not serve: requests that reached the wrong task, e.g. through a stale
+// clerk. A steady rate after assignment changes settle points at a routing
+// problem.
+func (s *Slicelet) Misrouted() uint64 { return s.misrouted.Load() }
+
+// maxGrace bounds how many replaced views are kept to catch straggling
+// RecordLoad calls that read the view just before it was replaced.
+const maxGrace = 32
+
+// graceHarvests is how many load reports a replaced view is drained into
+// before it is forgotten. A recorder that read the view just before the swap
+// lands its cost within a few microseconds, so two is generous; load recorded
+// against a view later than that (a goroutine descheduled for more than a
+// heartbeat interval, mid-RecordLoad) is dropped, which costs one
+// observation, not correctness.
+const graceHarvests = 2
+
+// graceView is a replaced view still being drained.
+type graceView struct {
+	v        *view
+	harvests int
+}
+
+// install makes a the current view. It runs on the watcher goroutine, before
+// the assignment becomes visible anywhere else. Load already recorded
+// against the replaced view is folded into the pending report by range, so
+// slice boundary changes lose nothing.
+func (s *Slicelet) install(_, a *keyspace.Assignment) {
+	nv := newView(a, s.id)
+	s.loadMu.Lock()
+	defer s.loadMu.Unlock()
+	if prev := s.view.Load(); prev != nil {
+		if es := prev.take(); len(es) > 0 {
+			s.pending = disjoint(append(s.pending, es...))
+		}
+		// A recorder may have read prev just before the swap and write to it
+		// a moment later; look again at the next harvests.
+		if len(s.grace) >= maxGrace {
+			if es := s.grace[0].v.take(); len(es) > 0 {
+				s.pending = disjoint(append(s.pending, es...))
+			}
+			s.grace = s.grace[1:]
+		}
+		s.grace = append(s.grace, graceView{v: prev})
+	}
+	s.view.Store(nv)
+	s.pushSub(a)
+}
+
+// emptyView is the view of a superseded task: it owns nothing.
+func (s *Slicelet) emptyView() (*view, *keyspace.Assignment) {
+	cur := s.view.Load()
+	if cur == nil {
+		return nil, nil
+	}
+	a := cur.assign.Clone()
+	for i := range a.Slices {
+		reps := a.Slices[i].Replicas[:0]
+		for _, r := range a.Slices[i].Replicas {
+			if r.Task != s.id {
+				reps = append(reps, r)
+			}
+		}
+		a.Slices[i].Replicas = reps
+	}
+	return newView(a, s.id), a
+}
+
+// dropOwnership replaces the view with one that owns nothing, folding the
+// load recorded so far into the pending report, and tells OnChange
+// subscribers everything was released. It is a no-op before the first
+// assignment.
+func (s *Slicelet) dropOwnership() {
+	nv, a := s.emptyView()
+	if nv == nil {
+		return
+	}
+	s.loadMu.Lock()
+	defer s.loadMu.Unlock()
+	if prev := s.view.Load(); prev != nil {
+		if es := prev.take(); len(es) > 0 {
+			s.pending = disjoint(append(s.pending, es...))
+		}
+	}
+	s.view.Store(nv)
+	s.pushSub(a)
+}
+
+// take drains every counter of v, returning the nonzero per-range loads.
+func (v *view) take() []keyspace.RangeLoad {
+	var es []keyspace.RangeLoad
+	for slot, si := range v.ownedSlices {
+		var sum float64
+		for k := range v.shards {
+			sum += v.cells[slot*v.shards+k].take()
+		}
+		if sum > 0 {
+			es = append(es, keyspace.RangeLoad{Range: v.assign.SliceRange(int(si)), Load: sum})
+		}
+	}
+	return es
+}
+
+// harvest ends the current load window: it drains every counter and returns
+// the load per key range, the generation of the current assignment, and the
+// window's start. Ranges, not slice indexes, so load gathered under a
+// replaced assignment remains meaningful. ok is false if there is no
+// assignment yet.
+func (s *Slicelet) harvest(now time.Time) (gen uint64, loads []keyspace.RangeLoad, start time.Time, ok bool) {
+	s.loadMu.Lock()
+	defer s.loadMu.Unlock()
+	start, s.windowStart = s.windowStart, now
+	cur := s.view.Load()
+	if cur == nil {
+		return 0, nil, start, false
+	}
+	// The current view reports every slice it serves, idle ones as zero, so
+	// the server can tell "idle" from "no data".
+	es := make([]keyspace.RangeLoad, 0, len(cur.ownedSlices)+len(s.pending))
+	for slot, si := range cur.ownedSlices {
+		var sum float64
+		for k := range cur.shards {
+			sum += cur.cells[slot*cur.shards+k].take()
+		}
+		es = append(es, keyspace.RangeLoad{Range: cur.assign.SliceRange(int(si)), Load: sum})
+	}
+	es = append(es, s.pending...)
+	s.pending = nil
+	kept := s.grace[:0]
+	for _, g := range s.grace {
+		es = append(es, g.v.take()...)
+		if g.harvests++; g.harvests < graceHarvests {
+			kept = append(kept, g)
+		}
+	}
+	clear(s.grace[len(kept):])
+	s.grace = kept
+	return cur.gen, disjoint(es), start, true
+}
+
+// disjoint turns possibly overlapping range loads (from assignments of
+// different generations) into sorted, non-overlapping ones with the same
+// total. Where ranges overlap, each one's load is spread over the pieces it
+// is cut into in proportion to their width — the same assumption of
+// uniform load within a range the server makes.
+func disjoint(es []keyspace.RangeLoad) []keyspace.RangeLoad {
+	if len(es) == 0 {
+		return nil
+	}
+	bounds := make([]uint64, 0, 2*len(es))
+	for _, e := range es {
+		bounds = append(bounds, e.Range.Start, e.Range.End)
+	}
+	slices.Sort(bounds)
+	bounds = slices.Compact(bounds)
+	loads := make([]float64, len(bounds)-1)
+	covered := make([]bool, len(bounds)-1)
+	for _, e := range es {
+		width := float64(e.Range.Width())
+		i := sort.Search(len(bounds), func(i int) bool { return bounds[i] >= e.Range.Start })
+		for ; bounds[i] < e.Range.End; i++ {
+			loads[i] += e.Load * (float64(bounds[i+1]-bounds[i]) / width)
+			covered[i] = true
+		}
+	}
+	out := make([]keyspace.RangeLoad, 0, len(loads))
+	for i, l := range loads {
+		if covered[i] {
+			out = append(out, keyspace.RangeLoad{Range: keyspace.Range{Start: bounds[i], End: bounds[i+1]}, Load: l})
+		}
+	}
+	return out
+}
+
+// loadReport builds the wire report for a window.
+func loadReport(gen uint64, loads []keyspace.RangeLoad, start, end time.Time) *sharedv1.LoadReport {
+	r := &sharedv1.LoadReport{
+		Generation:  gen,
+		WindowStart: timestamppb.New(start),
+		WindowEnd:   timestamppb.New(end),
+		Slices:      make([]*sharedv1.SliceLoad, len(loads)),
+	}
+	for i, l := range loads {
+		r.Slices[i] = &sharedv1.SliceLoad{Start: l.Range.Start, End: l.Range.End, Load: l.Load}
+	}
+	return r
+}

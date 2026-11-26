@@ -1,0 +1,473 @@
+package app_test
+
+// End-to-end regressions for the v0.1 review (docs/review/v0.1-review.md):
+// a 1,500-task assignment delivered over the real stack (H1), a job deleted
+// and recreated under its name while watched and a history restored to an
+// older generation under a live leader (H2), and two processes heartbeating
+// under one task id (M1). They reuse the harness of
+// controlplane_integration_test.go: real Postgres, the real composition
+// graph, the real SDK.
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"net/http"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	connect "connectrpc.com/connect/v2"
+	"connectrpc.com/connect/v2/connecthttp"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/durationpb"
+	"google.golang.org/protobuf/types/known/structpb"
+	"google.golang.org/protobuf/types/known/timestamppb"
+
+	"github.com/reliant-labs/forge/pkg/pgtest"
+	"github.com/reliant-labs/forge/pkg/testkit"
+
+	assignmentsv1 "github.com/reliant-labs/ranger/gen/services/assignments/v1"
+	"github.com/reliant-labs/ranger/gen/services/assignments/v1/assignmentsv1connect"
+	jobsv1 "github.com/reliant-labs/ranger/gen/services/jobs/v1"
+	"github.com/reliant-labs/ranger/gen/services/jobs/v1/jobsv1connect"
+	tasksv1 "github.com/reliant-labs/ranger/gen/services/tasks/v1"
+	"github.com/reliant-labs/ranger/gen/services/tasks/v1/tasksv1connect"
+	sharedv1 "github.com/reliant-labs/ranger/gen/shared/v1"
+	"github.com/reliant-labs/ranger/internal/store"
+	"github.com/reliant-labs/ranger/pkg/clerk"
+	"github.com/reliant-labs/ranger/pkg/config"
+	"github.com/reliant-labs/ranger/pkg/keyspace"
+	"github.com/reliant-labs/ranger/pkg/rangerclient"
+	"github.com/reliant-labs/ranger/pkg/slicelet"
+)
+
+// encodingRecorder remembers the content encoding of every response it
+// carries, so a test can see whether the server compressed a stream.
+type encodingRecorder struct {
+	base http.RoundTripper
+	mu   sync.Mutex
+	seen []string
+}
+
+func (e *encodingRecorder) RoundTrip(r *http.Request) (*http.Response, error) {
+	resp, err := e.base.RoundTrip(r)
+	if err == nil {
+		e.mu.Lock()
+		e.seen = append(e.seen, resp.Header.Get("Connect-Content-Encoding"))
+		e.mu.Unlock()
+	}
+	return resp, err
+}
+
+func (e *encodingRecorder) encodings() []string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return append([]string(nil), e.seen...)
+}
+
+// assignmentsClient is a raw assignments client with the given key and
+// transport options.
+func assignmentsClient(target, key string, rt http.RoundTripper, opts ...connecthttp.Option) assignmentsv1connect.AssignmentsServiceClient {
+	hc := &http.Client{Transport: rt}
+	c := connect.NewClient(connecthttp.NewTransport(hc, target, opts...), keyInterceptor(key))
+	return assignmentsv1connect.NewAssignmentsServiceClient(c)
+}
+
+// firstAssignment opens a watch and returns the first assignment it carries.
+func firstAssignment(ctx context.Context, t *testing.T, c assignmentsv1connect.AssignmentsServiceClient, job string) *sharedv1.Assignment {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, 2*waitBudget)
+	defer cancel()
+	stream, err := c.WatchAssignment(ctx, &assignmentsv1.WatchAssignmentRequest{Job: &sharedv1.JobRef{Name: job}})
+	if err != nil {
+		t.Fatalf("WatchAssignment: %v", err)
+	}
+	defer func() { _ = stream.Close() }()
+	for {
+		msg, err := stream.Receive()
+		if err != nil {
+			t.Fatalf("watch receive: %v", err)
+		}
+		if a := msg.GetAssignment(); a != nil {
+			return a
+		}
+	}
+}
+
+// TestLargeAssignmentOverWatch (review H1, test plan 2): a 1,500-task job at
+// 150 slices per task — 225,000 slices — reaches watchers over the real
+// Connect stack, gzip-compressed for a client that accepts it and
+// uncompressed for one that does not, although the server's global response
+// cap is set to 1 MiB: the assignments service has its own cap.
+func TestLargeAssignmentOverWatch(t *testing.T) {
+	testkit.Slow(t, "boots Postgres and a control-plane replica, registers 1,500 tasks and ships a 225,000-slice assignment")
+	ctx := t.Context()
+	dsn, st := migratedDSN(t)
+	const (
+		nTasks   = 1500
+		perTask  = 150
+		jobName  = "big"
+		globalTx = 1 << 20
+	)
+	tune := func(c *config.Config) { c.SendMaxBytes = globalTx }
+
+	// Create the job on a replica that is then stopped, so every task is
+	// registered before any leader looks: the bootstrap covers all of them.
+	a := startReplica(t, dsn, "replica-a", tune)
+	admin, err := st.CreateAPIKey(ctx, store.CreateAPIKeyInput{Name: "admin", Role: store.RoleAdmin})
+	if err != nil {
+		t.Fatal(err)
+	}
+	jobs, _ := clients(a.url, admin.Key)
+	params, err := structpb.NewStruct(map[string]any{"bootstrap_slices_per_task": float64(perTask), "split_slices_per_task": float64(perTask)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	created, err := jobs.CreateJob(ctx, &jobsv1.CreateJobRequest{Name: jobName, Spec: &jobsv1.JobSpec{
+		BalancerParams:    params,
+		TaskTtl:           durationpb.New(30 * time.Minute), // registered once, live for the whole test
+		RebalanceInterval: durationpb.New(time.Hour),
+	}})
+	if err != nil {
+		t.Fatalf("CreateJob: %v", err)
+	}
+	jobID := created.GetJob().GetId()
+	a.stop()
+
+	started := time.Now()
+	work := make(chan int)
+	var wg sync.WaitGroup
+	for range 16 {
+		wg.Go(func() {
+			for i := range work {
+				_, err := st.Heartbeat(ctx, jobID, store.HeartbeatInput{
+					TaskID:      fmt.Sprintf("big-%s-%04d", "statefulset-pod", i),
+					Incarnation: fmt.Sprintf("%016x", i*7919),
+					Address:     fmt.Sprintf("10.%d.%d.%d:9000", i/65536, (i/256)%256, i%256),
+					Zone:        fmt.Sprintf("us-east-1%c", 'a'+rune(i%3)),
+					StartedAt:   started,
+				}, nil)
+				if err != nil {
+					t.Errorf("register task %d: %v", i, err)
+					return
+				}
+			}
+		})
+	}
+	for i := range nTasks {
+		work <- i
+	}
+	close(work)
+	wg.Wait()
+
+	b := startReplica(t, dsn, "replica-b", tune)
+	eventually(t, "the bootstrap of 1,500 tasks", func() bool {
+		m, err := st.LatestAssignmentMeta(ctx, jobID)
+		return err == nil && m.TaskCount == nTasks
+	})
+	meta, _ := st.LatestAssignmentMeta(ctx, jobID)
+	if meta.SliceCount != nTasks*perTask {
+		t.Fatalf("slices = %d, want %d", meta.SliceCount, nTasks*perTask)
+	}
+
+	clerkKey, err := st.CreateAPIKey(ctx, store.CreateAPIKeyInput{Name: "router", Role: store.RoleClerk, JobID: jobID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	big := connecthttp.WithReadMaxBytes(64 << 20)
+
+	// A client accepting gzip (connect-go's default) gets it compressed.
+	rec := &encodingRecorder{base: http.DefaultTransport}
+	got := firstAssignment(ctx, t, assignmentsClient(b.url, clerkKey.Key, rec, big), jobName)
+	decoded, err := keyspace.FromProto(got)
+	if err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(decoded.Tasks) != nTasks || len(decoded.Slices) != nTasks*perTask {
+		t.Fatalf("watched %d tasks / %d slices, want %d / %d", len(decoded.Tasks), len(decoded.Slices), nTasks, nTasks*perTask)
+	}
+	size := proto.Size(got)
+	t.Logf("assignment of %d tasks x %d slices: %d bytes encoded", nTasks, perTask, size)
+	if size <= globalTx {
+		t.Fatalf("assignment is only %d bytes; the test needs one above the global %d-byte cap", size, globalTx)
+	}
+	if encs := rec.encodings(); len(encs) == 0 || encs[0] != "gzip" {
+		t.Errorf("watch stream content encodings = %v, want gzip", encs)
+	}
+
+	// A client refusing compression still receives it whole: the
+	// assignments service's own send cap, not the 1 MiB global one, applies.
+	plain := firstAssignment(ctx, t, assignmentsClient(b.url, clerkKey.Key, http.DefaultTransport, big, connecthttp.WithCompressors()), jobName)
+	if plain.GetGeneration() != got.GetGeneration() || proto.Size(plain) != size {
+		t.Errorf("uncompressed watch got generation %d (%d bytes), want %d (%d bytes)", plain.GetGeneration(), proto.Size(plain), got.GetGeneration(), size)
+	}
+	resp, err := assignmentsClient(b.url, clerkKey.Key, http.DefaultTransport, big).GetAssignment(ctx,
+		&assignmentsv1.GetAssignmentRequest{Job: &sharedv1.JobRef{Name: jobName}})
+	if err != nil || resp.GetAssignment().GetGeneration() != got.GetGeneration() {
+		t.Errorf("GetAssignment = gen %d, %v", resp.GetAssignment().GetGeneration(), err)
+	}
+
+	// And the SDK, with its default limits, follows it.
+	ck, err := clerk.New(clerk.Config{Config: rangerclient.Config{
+		Target: b.url, APIKey: clerkKey.Key, Job: rangerclient.Job{Name: jobName}, Logger: testkit.DiscardLogger(),
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ck.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(ck.Close)
+	eventually(t, "the SDK clerk to receive the large assignment", func() bool {
+		return ck.Assignment() != nil && len(ck.Assignment().Slices) == nTasks*perTask
+	})
+}
+
+// h2World is a job with slicelets and a clerk watching it by name, through
+// a front proxy, on unscoped keys (a scoped key would authorize nothing once
+// the job is recreated under a new id).
+type h2World struct {
+	t      *testing.T
+	ctx    context.Context
+	st     store.Service
+	jobs   jobsv1connect.JobsServiceClient
+	dsn    string
+	admin  string
+	jobID  string
+	sls    map[string]*slicelet.Slicelet
+	ck     *clerk.Clerk
+	keys   []string
+	target string
+}
+
+func newH2World(t *testing.T, nSlicelets int) *h2World {
+	t.Helper()
+	ctx := t.Context()
+	dsn, st := migratedDSN(t)
+	rep := startReplica(t, dsn, "replica-a")
+	admin, err := st.CreateAPIKey(ctx, store.CreateAPIKeyInput{Name: "admin", Role: store.RoleAdmin})
+	if err != nil {
+		t.Fatal(err)
+	}
+	jobs, _ := clients(rep.url, admin.Key)
+	w := &h2World{t: t, ctx: ctx, st: st, jobs: jobs, dsn: dsn, admin: admin.Key, sls: map[string]*slicelet.Slicelet{}, target: rep.url}
+	w.jobID = w.createJob()
+
+	dp, err := st.CreateAPIKey(ctx, store.CreateAPIKeyInput{Name: "tasks", Role: store.RoleDataplane})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ckKey, err := st.CreateAPIKey(ctx, store.CreateAPIKeyInput{Name: "router", Role: store.RoleClerk})
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := rangerclient.Config{
+		Target:  rep.url,
+		Job:     rangerclient.Job{Name: "kv"},
+		Logger:  testkit.DiscardLogger(),
+		Backoff: rangerclient.Backoff{Initial: 20 * time.Millisecond, Max: 200 * time.Millisecond},
+	}
+	for i := range nSlicelets {
+		id := fmt.Sprintf("task-%d", i)
+		cfg := base
+		cfg.APIKey = dp.Key
+		sl, err := slicelet.New(slicelet.Config{Config: cfg, TaskID: id, Address: fmt.Sprintf("10.0.0.%d:9000", i)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := sl.Start(ctx); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = sl.Close(context.WithoutCancel(ctx)) })
+		w.sls[id] = sl
+	}
+	cfg := base
+	cfg.APIKey = ckKey.Key
+	if w.ck, err = clerk.New(clerk.Config{Config: cfg}); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.ck.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(w.ck.Close)
+	w.keys = make([]string, 500)
+	for i := range w.keys {
+		w.keys[i] = fmt.Sprintf("user:%d", i)
+	}
+	return w
+}
+
+func (w *h2World) createJob() string {
+	w.t.Helper()
+	params, err := structpb.NewStruct(map[string]any{"bootstrap_slices_per_task": 8.0})
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	created, err := w.jobs.CreateJob(w.ctx, &jobsv1.CreateJobRequest{Name: "kv", Spec: &jobsv1.JobSpec{
+		BalancerParams: params, RebalanceInterval: durationpb.New(time.Hour),
+	}})
+	if err != nil {
+		w.t.Fatalf("CreateJob: %v", err)
+	}
+	return created.GetJob().GetId()
+}
+
+// converged reports whether the clerk holds an assignment of jobID over every
+// slicelet, every slicelet has applied the clerk's generation, and every key
+// routes to a slicelet that owns it.
+func (w *h2World) converged(jobID string) bool {
+	a := w.ck.Assignment()
+	if a == nil || a.JobID != jobID || len(taskIDs(a)) != len(w.sls) {
+		return false
+	}
+	for _, sl := range w.sls {
+		if sl.Generation() != a.Generation || sl.Assignment() == nil || sl.Assignment().JobID != jobID {
+			return false
+		}
+	}
+	for _, k := range w.keys {
+		r, ok := w.ck.RouteString(k)
+		if !ok {
+			return false
+		}
+		owner := w.sls[string(r.TaskID)]
+		if owner == nil || !owner.OwnsString(k) {
+			return false
+		}
+	}
+	return true
+}
+
+// TestJobRecreatedWhileWatched (review H2 scenario A, test plan 3): a job
+// deleted and recreated under the same name restarts its generations under
+// a new job id. Watchers of the name end their streams (NotFound), redial,
+// and accept the new job's assignment although its generation may be lower
+// than the one they held; slicelets register into the new job.
+func TestJobRecreatedWhileWatched(t *testing.T) {
+	testkit.Slow(t, "boots Postgres and a control-plane replica, deletes and recreates a watched job")
+	w := newH2World(t, 3)
+	eventually(t, "convergence on the first job", func() bool { return w.converged(w.jobID) })
+	oldID, oldGen := w.jobID, w.ck.Generation()
+
+	if _, err := w.jobs.DeleteJob(w.ctx, &jobsv1.DeleteJobRequest{Id: oldID}); err != nil {
+		t.Fatalf("DeleteJob: %v", err)
+	}
+	newID := w.createJob()
+	if newID == oldID {
+		t.Fatal("recreated job reused the old id")
+	}
+	eventually(t, "convergence on the recreated job", func() bool { return w.converged(newID) })
+	t.Logf("old job %s at generation %d; recreated job %s at generation %d", oldID, oldGen, newID, w.ck.Generation())
+}
+
+// TestHistoryRestoredUnderLiveLeader (review H2 scenario B, test plan 3):
+// the assignments table goes back to an older generation (a point-in-time
+// restore) while a leader runs and everyone watches. The leader resumes above
+// what the tasks applied, and every watcher converges on it.
+func TestHistoryRestoredUnderLiveLeader(t *testing.T) {
+	testkit.Slow(t, "boots Postgres and a control-plane replica, rewinds the assignment history under it")
+	w := newH2World(t, 3)
+	eventually(t, "convergence on the bootstrap", func() bool { return w.converged(w.jobID) })
+	// One more generation, so there is history to lose: a task leaves.
+	if err := w.sls["task-2"].Close(w.ctx); err != nil {
+		t.Fatal(err)
+	}
+	delete(w.sls, "task-2")
+	eventually(t, "convergence before the restore", func() bool { return w.converged(w.jobID) && w.ck.Generation() >= 2 })
+	before := w.ck.Generation()
+
+	// The "restore": only generation 1 survives.
+	db, err := sql.Open(pgtest.DriverName, w.dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	if _, err := db.ExecContext(w.ctx, `DELETE FROM assignments WHERE job_id = $1 AND generation > 1`, w.jobID); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "a generation above the pre-restore one, everywhere", func() bool {
+		return w.converged(w.jobID) && w.ck.Generation() > before
+	})
+	latest, err := w.st.LatestGeneration(w.ctx, w.jobID)
+	if err != nil || latest <= before {
+		t.Errorf("stored latest = %d, %v; want above %d", latest, err, before)
+	}
+}
+
+// TestDuplicateTaskIDBoundedGenerations (review M1, test plan 6): two
+// processes heartbeating under one task id. The one that started later owns
+// the id; the other is told it is superseded, and the job's generation count
+// stays bounded instead of growing with every heartbeat.
+func TestDuplicateTaskIDBoundedGenerations(t *testing.T) {
+	testkit.Slow(t, "boots Postgres and a control-plane replica, flaps a task id for three seconds")
+	ctx := t.Context()
+	dsn, st := migratedDSN(t)
+	rep := startReplica(t, dsn, "replica-a")
+	admin, err := st.CreateAPIKey(ctx, store.CreateAPIKeyInput{Name: "admin", Role: store.RoleAdmin})
+	if err != nil {
+		t.Fatal(err)
+	}
+	jobs, _ := clients(rep.url, admin.Key)
+	created, err := jobs.CreateJob(ctx, &jobsv1.CreateJobRequest{Name: "kv", Spec: &jobsv1.JobSpec{RebalanceInterval: durationpb.New(time.Hour)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	jobID := created.GetJob().GetId()
+	dp, err := st.CreateAPIKey(ctx, store.CreateAPIKeyInput{Name: "tasks", Role: store.RoleDataplane, JobID: jobID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tasks := tasksv1connect.NewTasksServiceClient(connect.NewClient(connecthttp.NewTransport(http.DefaultClient, rep.url), keyInterceptor(dp.Key)))
+	t0 := time.Now().Add(-time.Minute)
+	heartbeat := func(inc, addr string, started time.Time) (*tasksv1.HeartbeatResponse, error) {
+		return tasks.Heartbeat(ctx, &tasksv1.HeartbeatRequest{
+			Job: &sharedv1.JobRef{Name: "kv"}, TaskId: "pod-0", Incarnation: inc, Address: addr, StartedAt: timestamppb.New(started),
+		})
+	}
+	// A second, well-behaved task, so the job has an assignment throughout.
+	if _, err := tasks.Heartbeat(ctx, &tasksv1.HeartbeatRequest{Job: &sharedv1.JobRef{Name: "kv"}, TaskId: "pod-1", Incarnation: "x", Address: "10.0.0.9:80"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := heartbeat("zombie", "10.0.0.1:80", t0); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "a first assignment", func() bool { g, _ := st.LatestGeneration(ctx, jobID); return g > 0 })
+	startGen, _ := st.LatestGeneration(ctx, jobID)
+
+	// 60 rounds of both processes heartbeating, 50ms apart (about three
+	// seconds, longer on a loaded machine; the bound below holds either way).
+	var superseded atomic.Int64
+	for range 60 {
+		resp, err := heartbeat("zombie", "10.0.0.1:80", t0)
+		if err != nil {
+			t.Fatalf("zombie heartbeat: %v", err)
+		}
+		if resp.GetSuperseded() {
+			superseded.Add(1)
+		}
+		if resp, err := heartbeat("replacement", "10.0.0.2:80", t0.Add(30*time.Second)); err != nil || resp.GetSuperseded() {
+			t.Fatalf("replacement heartbeat = %v, %v; it must never be superseded", resp, err)
+		}
+		_, _ = tasks.Heartbeat(ctx, &tasksv1.HeartbeatRequest{Job: &sharedv1.JobRef{Name: "kv"}, TaskId: "pod-1", Incarnation: "x", Address: "10.0.0.9:80"})
+		time.Sleep(50 * time.Millisecond)
+	}
+	endGen, _ := st.LatestGeneration(ctx, jobID)
+	if superseded.Load() == 0 {
+		t.Error("the older incarnation was never told it is superseded")
+	}
+	// Without ordering this would be two generations per round (~60 here).
+	if n := endGen - startGen; n > 3 {
+		t.Errorf("%d generations published while the task id flapped, want at most 3", n)
+	}
+	status, err := jobs.GetJobStatus(ctx, &jobsv1.GetJobStatusRequest{Job: &sharedv1.JobRef{Name: "kv"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ts := range status.GetTasks() {
+		if ts.GetTaskId() == "pod-0" && (ts.GetIncarnation() != "replacement" || ts.GetAddress() != "10.0.0.2:80") {
+			t.Errorf("pod-0 = %+v, want the replacement", ts)
+		}
+	}
+}

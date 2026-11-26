@@ -1,0 +1,285 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"math"
+
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
+
+	"github.com/reliant-labs/forge/pkg/orm"
+
+	sharedv1 "github.com/reliant-labs/ranger/gen/shared/v1"
+	"github.com/reliant-labs/ranger/pkg/keyspace"
+)
+
+const (
+	// NotifyChannel is the Postgres channel PublishAssignment notifies on; the
+	// payload is "<job_id>:<generation>".
+	NotifyChannel = "ranger_assignments"
+
+	// DefaultHistoryLimit is how many generations PublishAssignment keeps when
+	// its historyLimit is not positive.
+	DefaultHistoryLimit = 32
+
+	// maxNotifyPayload is Postgres's NOTIFY payload limit (8000 bytes).
+	maxNotifyPayload = 7900
+)
+
+const metaColumns = `job_id, generation, leader, epoch, created_at, imbalance, key_churn, total_load,
+	slice_count, task_count, balancer, reason`
+
+// LatestAssignment returns the newest published generation of a job with its
+// metadata, or ErrNotFound when none has been published.
+func (s *service) LatestAssignment(ctx context.Context, jobID string) (*sharedv1.Assignment, AssignmentMeta, error) {
+	row := s.deps.DB.QueryRow(ctx, `SELECT payload, `+metaColumns+` FROM assignments
+		WHERE job_id = $1 ORDER BY generation DESC LIMIT 1`, jobID)
+	return scanAssignment(row, fmt.Sprintf("job %s", jobID))
+}
+
+// GetAssignment returns one generation of a job, or ErrNotFound (never
+// published, or pruned from history).
+func (s *service) GetAssignment(ctx context.Context, jobID string, generation uint64) (*sharedv1.Assignment, AssignmentMeta, error) {
+	if generation > math.MaxInt64 {
+		return nil, AssignmentMeta{}, fmt.Errorf("%w: job %s generation %d", ErrNotFound, jobID, generation)
+	}
+	row := s.deps.DB.QueryRow(ctx, `SELECT payload, `+metaColumns+` FROM assignments
+		WHERE job_id = $1 AND generation = $2`, jobID, int64(generation))
+	return scanAssignment(row, fmt.Sprintf("job %s generation %d", jobID, generation))
+}
+
+// LatestGeneration returns the newest published generation of a job, 0 when
+// none has been (also for an unknown job). It reads one index entry and is
+// meant for polling.
+func (s *service) LatestGeneration(ctx context.Context, jobID string) (uint64, error) {
+	var gen int64
+	if err := s.deps.DB.QueryRow(ctx, `SELECT COALESCE(max(generation), 0) FROM assignments WHERE job_id = $1`, jobID).Scan(&gen); err != nil {
+		return 0, fmt.Errorf("store: latest generation %s: %w", jobID, err)
+	}
+	return uint64(gen), nil
+}
+
+// LatestAssignmentMeta returns the metadata (no payload) of a job's newest
+// published generation, or ErrNotFound when none has been published.
+func (s *service) LatestAssignmentMeta(ctx context.Context, jobID string) (AssignmentMeta, error) {
+	m, err := scanMeta(s.deps.DB.QueryRow(ctx, `SELECT `+metaColumns+` FROM assignments
+		WHERE job_id = $1 ORDER BY generation DESC LIMIT 1`, jobID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return AssignmentMeta{}, fmt.Errorf("%w: assignment for job %s", ErrNotFound, jobID)
+	}
+	return m, err
+}
+
+// LatestGenerations returns the newest published generation of each of the
+// given jobs in one query. A job that exists but has published nothing maps
+// to 0; a job id that names no job is ABSENT from the result, so a caller
+// polling cached jobs also learns which were deleted.
+func (s *service) LatestGenerations(ctx context.Context, jobIDs []string) (map[string]uint64, error) {
+	out := make(map[string]uint64, len(jobIDs))
+	if len(jobIDs) == 0 {
+		return out, nil
+	}
+	rows, err := s.deps.DB.Query(ctx, `SELECT j.id, COALESCE(max(a.generation), 0) FROM jobs j
+		LEFT JOIN assignments a ON a.job_id = j.id
+		WHERE j.id = ANY($1::text[]) GROUP BY j.id`, jobIDs)
+	if err != nil {
+		return nil, fmt.Errorf("store: latest generations: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var (
+			id  string
+			gen int64
+		)
+		if err := rows.Scan(&id, &gen); err != nil {
+			return nil, fmt.Errorf("store: latest generations: %w", err)
+		}
+		out[id] = uint64(gen)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: latest generations: %w", err)
+	}
+	return out, nil
+}
+
+// ListGenerations returns the metadata (no payload) of a job's retained
+// generations, newest first: at most limit of them (<= 0 means all
+// retained), and only those below generation before (0 means from the
+// newest) — so a page continues from the last generation of the previous one.
+func (s *service) ListGenerations(ctx context.Context, jobID string, limit int, before uint64) ([]AssignmentMeta, error) {
+	if limit <= 0 {
+		limit = math.MaxInt32
+	}
+	if before == 0 || before > math.MaxInt64 {
+		before = math.MaxInt64
+	}
+	rows, err := s.deps.DB.Query(ctx, `SELECT `+metaColumns+` FROM assignments
+		WHERE job_id = $1 AND generation < $2 ORDER BY generation DESC LIMIT $3`, jobID, int64(before), limit)
+	if err != nil {
+		return nil, fmt.Errorf("store: list generations %s: %w", jobID, err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []AssignmentMeta
+	for rows.Next() {
+		m, err := scanMeta(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, m)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: list generations %s: %w", jobID, err)
+	}
+	return out, nil
+}
+
+// PublishAssignment atomically publishes a new generation of a job under a
+// lease. In ONE transaction it: locks the lease row and requires it to still
+// be held by lease.Holder at lease.Epoch and unexpired at the database's
+// clock (else ErrFenced, nothing written); requires a.Generation to be above
+// the latest stored generation (else ErrConflict) — normally latest+1, but a
+// leader resuming after a database restore publishes above what tasks report
+// having applied, so any higher generation is accepted; inserts the row —
+// whose primary key (job_id, generation) is the final compare-and-swap;
+// NOTIFYs NotifyChannel with "<job_id>:<generation>" (delivered on commit);
+// and prunes all but the newest historyLimit generations (<= 0 means
+// DefaultHistoryLimit).
+//
+// The assignment is validated (keyspace.Validate) first: an invalid one is
+// ErrInvalid. a.JobId must be empty or lease.JobID; a is never modified.
+func (s *service) PublishAssignment(ctx context.Context, lease Lease, a *sharedv1.Assignment, historyLimit int) (AssignmentMeta, error) {
+	if a == nil {
+		return AssignmentMeta{}, invalidf("assignment is nil")
+	}
+	if lease.JobID == "" || lease.Holder == "" {
+		return AssignmentMeta{}, invalidf("lease has no job or holder")
+	}
+	if a.GetJobId() != "" && a.GetJobId() != lease.JobID {
+		return AssignmentMeta{}, invalidf("assignment is for job %q, lease for %q", a.GetJobId(), lease.JobID)
+	}
+	if a.GetGeneration() == 0 || a.GetGeneration() > math.MaxInt64 || lease.Epoch > math.MaxInt64 {
+		return AssignmentMeta{}, invalidf("generation %d or epoch %d out of range", a.GetGeneration(), lease.Epoch)
+	}
+	if _, err := keyspace.FromProto(a); err != nil {
+		return AssignmentMeta{}, fmt.Errorf("%w: %v", ErrInvalid, err)
+	}
+	if historyLimit <= 0 {
+		historyLimit = DefaultHistoryLimit
+	}
+	notify := fmt.Sprintf("%s:%d", lease.JobID, a.GetGeneration())
+	if len(notify) > maxNotifyPayload {
+		return AssignmentMeta{}, invalidf("job id too long to notify")
+	}
+
+	stored := proto.Clone(a).(*sharedv1.Assignment)
+	stored.JobId = lease.JobID
+	stored.CreatedAt = nil // the row's created_at, by the database's clock, is the truth; readers fill it in
+	payload, err := proto.Marshal(stored)
+	if err != nil {
+		return AssignmentMeta{}, invalidf("encode assignment: %v", err)
+	}
+	st := a.GetStats()
+	sliceCount, taskCount := len(a.GetSlices().GetStartDeltas()), len(a.GetTasks())
+
+	var meta AssignmentMeta
+	// READ COMMITTED: the FOR UPDATE on the lease row serializes publishers of
+	// this job; the primary key backstops it.
+	err = s.deps.DB.RunTx(ctx, orm.ReadCommitted, func(ctx context.Context) error {
+		var one int
+		err := s.deps.DB.QueryRow(ctx, `SELECT 1 FROM job_leases
+			WHERE job_id = $1 AND holder = $2 AND epoch = $3 AND expires_at > now() FOR UPDATE`,
+			lease.JobID, lease.Holder, int64(lease.Epoch)).Scan(&one)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrFenced
+		}
+		if err != nil {
+			return err
+		}
+
+		var latest int64
+		if err := s.deps.DB.QueryRow(ctx, `SELECT COALESCE(max(generation), 0) FROM assignments WHERE job_id = $1`, lease.JobID).Scan(&latest); err != nil {
+			return err
+		}
+		if a.GetGeneration() <= uint64(latest) {
+			return fmt.Errorf("%w: job %s publishing generation %d, latest is %d", ErrConflict, lease.JobID, a.GetGeneration(), latest)
+		}
+
+		row := s.deps.DB.QueryRow(ctx, `INSERT INTO assignments (job_id, generation, payload, imbalance, key_churn,
+				total_load, slice_count, task_count, balancer, reason, leader, epoch)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING `+metaColumns,
+			lease.JobID, int64(a.GetGeneration()), payload, st.GetImbalance(), st.GetKeyChurn(),
+			finiteOrZero(st.GetTotalLoad()), sliceCount, taskCount, st.GetBalancer(), st.GetReason(),
+			lease.Holder, int64(lease.Epoch))
+		if meta, err = scanMeta(row); err != nil {
+			return err
+		}
+
+		if _, err := s.deps.DB.Exec(ctx, `SELECT pg_notify($1, $2)`, NotifyChannel, notify); err != nil {
+			return err
+		}
+		_, err = s.deps.DB.Exec(ctx, `DELETE FROM assignments WHERE job_id = $1 AND generation <= $2`,
+			lease.JobID, int64(a.GetGeneration())-int64(historyLimit))
+		return err
+	})
+	switch {
+	case errors.Is(err, ErrFenced), errors.Is(err, ErrConflict):
+		return AssignmentMeta{}, err
+	case pgCode(err) == pgUniqueViolation:
+		return AssignmentMeta{}, fmt.Errorf("%w: job %s generation %d already published", ErrConflict, lease.JobID, a.GetGeneration())
+	case err != nil:
+		return AssignmentMeta{}, fmt.Errorf("store: publish assignment %s: %w", lease.JobID, err)
+	}
+	return meta, nil
+}
+
+func scanAssignment(r rowScanner, what string) (*sharedv1.Assignment, AssignmentMeta, error) {
+	var (
+		payload []byte
+		meta    AssignmentMeta
+		gen, ep int64
+	)
+	err := r.Scan(&payload, &meta.JobID, &gen, &meta.Leader, &ep, &meta.CreatedAt, &meta.Imbalance,
+		&meta.KeyChurn, &meta.TotalLoad, &meta.SliceCount, &meta.TaskCount, &meta.Balancer, &meta.Reason)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, AssignmentMeta{}, fmt.Errorf("%w: assignment for %s", ErrNotFound, what)
+	}
+	if err != nil {
+		return nil, AssignmentMeta{}, fmt.Errorf("store: read assignment: %w", err)
+	}
+	meta.Generation, meta.Epoch = uint64(gen), uint64(ep)
+	a := &sharedv1.Assignment{}
+	if err := proto.Unmarshal(payload, a); err != nil {
+		return nil, AssignmentMeta{}, fmt.Errorf("store: assignment for %s is undecodable: %w", what, err)
+	}
+	a.JobId = meta.JobID
+	a.Generation = meta.Generation
+	a.CreatedAt = timestamppb.New(meta.CreatedAt)
+	return a, meta, nil
+}
+
+// scanMeta reads one metaColumns row. sql.ErrNoRows is returned unwrapped
+// in the chain (errors.Is still matches it).
+func scanMeta(r rowScanner) (AssignmentMeta, error) {
+	var (
+		m       AssignmentMeta
+		gen, ep int64
+	)
+	if err := r.Scan(&m.JobID, &gen, &m.Leader, &ep, &m.CreatedAt, &m.Imbalance, &m.KeyChurn, &m.TotalLoad,
+		&m.SliceCount, &m.TaskCount, &m.Balancer, &m.Reason); err != nil {
+		return AssignmentMeta{}, fmt.Errorf("store: read assignment meta: %w", err)
+	}
+	m.Generation, m.Epoch = uint64(gen), uint64(ep)
+	return m, nil
+}
+
+// finiteOrZero maps NaN and ±Inf to 0: a non-finite total load is
+// "unmeasured", and Postgres would store it but no reader wants it.
+func finiteOrZero(v float64) float64 {
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return 0
+	}
+	return v
+}

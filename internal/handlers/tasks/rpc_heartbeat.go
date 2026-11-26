@@ -1,0 +1,252 @@
+package tasks
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math"
+	"time"
+
+	"google.golang.org/protobuf/types/known/durationpb"
+	"google.golang.org/protobuf/types/known/timestamppb"
+
+	"github.com/reliant-labs/forge/pkg/svcerr"
+
+	pb "github.com/reliant-labs/ranger/gen/services/tasks/v1"
+	sharedv1 "github.com/reliant-labs/ranger/gen/shared/v1"
+	"github.com/reliant-labs/ranger/internal/handlers/access"
+	"github.com/reliant-labs/ranger/internal/jobspec"
+	"github.com/reliant-labs/ranger/internal/metrics"
+	"github.com/reliant-labs/ranger/internal/store"
+	"github.com/reliant-labs/ranger/pkg/keyspace"
+)
+
+// Limits on what a task reports about itself.
+const (
+	maxTaskIDLen      = 253
+	maxIncarnationLen = 128
+	maxAddressLen     = 255
+	maxZoneLen        = 63
+	maxLabels         = 64
+	maxLabelKeyLen    = 63
+	maxLabelValueLen  = 256
+
+	// maxStartedAtSkew is how far ahead of the server's clock a task's
+	// started_at may be. started_at orders incarnations, so a task with a
+	// far-future clock would otherwise supersede every honest one.
+	maxStartedAtSkew = 5 * time.Minute
+
+	// minLoadSlices and maxLoadSlices bound how many slice loads one report
+	// may carry: four times the job's current slice count, within them.
+	minLoadSlices = 1024
+	maxLoadSlices = 100_000
+)
+
+// Heartbeat registers a task on its first call and keeps it in the job. A
+// heartbeat that changes the job's task set (a join, a restart, a changed
+// address, capacity, zone or state, or a task back from past its TTL) wakes
+// the job's leader so the assignment is recomputed at once.
+//
+// A heartbeat from an incarnation that a newer one has replaced is refused
+// with superseded=true and changes nothing: the caller is a zombie and must
+// stop serving.
+func (s *Service) Heartbeat(
+	ctx context.Context,
+	req *pb.HeartbeatRequest,
+) (*pb.HeartbeatResponse, error) {
+	job, _, err := access.TaskJob(ctx, s.deps.Store, req.GetJob())
+	if err != nil {
+		return nil, err
+	}
+	state, startedAt, err := validateHeartbeat(req, time.Now())
+	if err != nil {
+		return nil, svcerr.Wrap(err)
+	}
+	settings, err := jobspec.Resolve(job.Spec, s.deps.Config.GetRanger())
+	if err != nil {
+		return nil, svcerr.Wrap(err)
+	}
+	meta, err := s.deps.Store.LatestAssignmentMeta(ctx, job.ID)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return nil, svcerr.Wrap(err)
+	}
+	if err := validateLoad(req.GetLoad(), meta.SliceCount); err != nil {
+		return nil, svcerr.Wrap(err)
+	}
+
+	res, err := s.deps.Store.Heartbeat(ctx, job.ID, store.HeartbeatInput{
+		TaskID:            req.GetTaskId(),
+		Incarnation:       req.GetIncarnation(),
+		Address:           req.GetAddress(),
+		Capacity:          req.GetCapacity(),
+		Zone:              req.GetZone(),
+		Labels:            req.GetLabels(),
+		State:             state,
+		AppliedGeneration: req.GetAppliedGeneration(),
+		StartedAt:         startedAt,
+		StaleAfter:        settings.TaskTTL,
+	}, req.GetLoad())
+	if err != nil {
+		return nil, svcerr.Wrap(err)
+	}
+	resp := &pb.HeartbeatResponse{
+		HeartbeatInterval: durationpb.New(settings.HeartbeatInterval),
+		TaskTtl:           durationpb.New(settings.TaskTTL),
+		LatestGeneration:  meta.Generation,
+	}
+	if res.Superseded {
+		metrics.RecordSuperseded(ctx)
+		s.deps.Logger.WarnContext(ctx, "heartbeat superseded by a newer incarnation of the task",
+			"job_id", job.ID, "task_id", req.GetTaskId(), "incarnation", req.GetIncarnation())
+		resp.Superseded = true
+		return resp, nil
+	}
+
+	// A task that has applied a generation above the latest stored one means
+	// the history regressed (a restored database) or the job was recreated:
+	// wake the leader so it republishes above what the tasks hold.
+	regressed := req.GetAppliedGeneration() > meta.Generation
+	if res.Changed || regressed || (!res.Joined && res.PreviousHeartbeatAge >= settings.TaskTTL) {
+		s.notifyMembership(ctx, job.ID)
+	}
+	return resp, nil
+}
+
+// notifyMembership wakes the job's leader. A failure is logged, not returned:
+// the heartbeat itself succeeded and the leader's membership poll is the
+// backstop.
+func (s *Service) notifyMembership(ctx context.Context, jobID string) {
+	if err := s.deps.Store.NotifyJob(ctx, jobID, store.JobEventMembership); err != nil {
+		s.deps.Logger.WarnContext(ctx, "notify job of membership change failed", "job_id", jobID, "error", err)
+	}
+}
+
+// validateHeartbeat checks what a task reports, maps its requested state and
+// returns when its incarnation started (zero when it did not say). now is
+// the server's clock, which started_at is checked against.
+func validateHeartbeat(req *pb.HeartbeatRequest, now time.Time) (store.TaskState, time.Time, error) {
+	if err := validateIdentity(req.GetTaskId(), req.GetIncarnation()); err != nil {
+		return "", time.Time{}, err
+	}
+	if req.GetAddress() == "" {
+		return "", time.Time{}, svcerr.InvalidArgument("address is required")
+	}
+	if len(req.GetAddress()) > maxAddressLen {
+		return "", time.Time{}, svcerr.InvalidArgument("address is too long")
+	}
+	if len(req.GetZone()) > maxZoneLen {
+		return "", time.Time{}, svcerr.InvalidArgument("zone is too long")
+	}
+	if c := req.GetCapacity(); math.IsNaN(c) || math.IsInf(c, 0) || c < 0 {
+		return "", time.Time{}, svcerr.InvalidArgument("capacity must be a finite number >= 0")
+	}
+	if err := validateLabels(req.GetLabels()); err != nil {
+		return "", time.Time{}, err
+	}
+	startedAt, err := validateStartedAt(req.GetStartedAt(), now)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	switch req.GetState() {
+	case pb.TaskState_TASK_STATE_UNSPECIFIED, pb.TaskState_TASK_STATE_ACTIVE:
+		return store.TaskStateActive, startedAt, nil
+	case pb.TaskState_TASK_STATE_DRAINING:
+		return store.TaskStateDraining, startedAt, nil
+	default:
+		return "", time.Time{}, svcerr.InvalidArgument("unknown task state")
+	}
+}
+
+// validateStartedAt converts a task's started_at and refuses one more than
+// maxStartedAtSkew ahead of now. A missing one is the zero time.
+func validateStartedAt(ts *timestamppb.Timestamp, now time.Time) (time.Time, error) {
+	if ts == nil {
+		return time.Time{}, nil
+	}
+	if err := ts.CheckValid(); err != nil {
+		return time.Time{}, svcerr.InvalidArgument(fmt.Sprintf("started_at is invalid: %v", err))
+	}
+	t := ts.AsTime()
+	if t.After(now.Add(maxStartedAtSkew)) {
+		return time.Time{}, svcerr.InvalidArgument(fmt.Sprintf("started_at is more than %v in the future; check the task's clock", maxStartedAtSkew))
+	}
+	return t, nil
+}
+
+// validateLabels bounds the labels a task reports: they are rewritten to
+// JSONB on every heartbeat.
+func validateLabels(labels map[string]string) error {
+	if len(labels) > maxLabels {
+		return svcerr.InvalidArgument(fmt.Sprintf("at most %d labels are allowed", maxLabels))
+	}
+	for k, v := range labels {
+		if k == "" {
+			return svcerr.InvalidArgument("label keys must not be empty")
+		}
+		if len(k) > maxLabelKeyLen {
+			return svcerr.InvalidArgument(fmt.Sprintf("label key is longer than %d bytes", maxLabelKeyLen))
+		}
+		if len(v) > maxLabelValueLen {
+			return svcerr.InvalidArgument(fmt.Sprintf("value of label %q is longer than %d bytes", k, maxLabelValueLen))
+		}
+	}
+	return nil
+}
+
+// validateLoad checks a task's load report at the RPC boundary, before it is
+// stored and fed to the balancer: a hostile or buggy task must not be able to
+// poison the job's total load (non-finite or negative loads), bloat the
+// stored report (too many slices) or hand the balancer a nonsense window.
+// sliceCount is the job's current slice count, which sizes the slice cap.
+func validateLoad(load *sharedv1.LoadReport, sliceCount int) error {
+	if load == nil {
+		return nil
+	}
+	for _, w := range []struct {
+		name string
+		ts   *timestamppb.Timestamp
+	}{{"window_start", load.GetWindowStart()}, {"window_end", load.GetWindowEnd()}} {
+		if w.ts == nil {
+			return svcerr.InvalidArgument("load: " + w.name + " is required")
+		}
+		if err := w.ts.CheckValid(); err != nil {
+			return svcerr.InvalidArgument(fmt.Sprintf("load: %s is invalid: %v", w.name, err))
+		}
+	}
+	if !load.GetWindowEnd().AsTime().After(load.GetWindowStart().AsTime()) {
+		return svcerr.InvalidArgument("load: window_end must be after window_start")
+	}
+	limit := min(maxLoadSlices, max(minLoadSlices, 4*sliceCount))
+	if n := len(load.GetSlices()); n > limit {
+		return svcerr.InvalidArgument(fmt.Sprintf("load: %d slices exceeds the limit of %d", n, limit))
+	}
+	for i, sl := range load.GetSlices() {
+		switch {
+		case math.IsNaN(sl.GetLoad()) || math.IsInf(sl.GetLoad(), 0) || sl.GetLoad() < 0:
+			return svcerr.InvalidArgument(fmt.Sprintf("load: slice %d: load must be a finite number >= 0", i))
+		case sl.GetStart() >= sl.GetEnd():
+			return svcerr.InvalidArgument(fmt.Sprintf("load: slice %d: start must be below end", i))
+		case sl.GetEnd() > keyspace.Size:
+			return svcerr.InvalidArgument(fmt.Sprintf("load: slice %d: end is beyond the key space (2^63)", i))
+		}
+	}
+	return nil
+}
+
+// validateIdentity checks the (task_id, incarnation) pair that names one task
+// process.
+func validateIdentity(taskID, incarnation string) error {
+	if taskID == "" {
+		return svcerr.InvalidArgument("task_id is required")
+	}
+	if len(taskID) > maxTaskIDLen {
+		return svcerr.InvalidArgument("task_id is too long")
+	}
+	if incarnation == "" {
+		return svcerr.InvalidArgument("incarnation is required")
+	}
+	if len(incarnation) > maxIncarnationLen {
+		return svcerr.InvalidArgument("incarnation is too long")
+	}
+	return nil
+}

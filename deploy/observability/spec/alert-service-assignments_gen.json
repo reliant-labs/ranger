@@ -1,0 +1,7 @@
+{
+  "version": "forge.dashboard-parts/v2",
+  "alert": {
+    "name": "assignments",
+    "rpc_service": "services.assignments.v1.AssignmentsService"
+  }
+}

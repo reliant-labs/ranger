@@ -1,0 +1,223 @@
+// yours: scaffolded once, never touched again — forge will not overwrite this file
+// userCommands(deps) is your extension point for non-server commands (reports, backfills, admin
+// jobs): return cobra commands and root.go registers them. Compose config.RegisterFlags/config.Load
+// and forge/pkg/cmdkit (Logger, OpenDB, PrintJSON) instead of a parallel main(); never list
+// services here. Depth: `forge skill load binaries` (a worked example).
+package cmd
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"strconv"
+	"strings"
+	"text/tabwriter"
+	"time"
+
+	_ "github.com/jackc/pgx/v5/stdlib" // registers the "pgx" sql driver for DATABASE_URL
+	"github.com/spf13/cobra"
+
+	"github.com/reliant-labs/forge/pkg/cmdkit"
+	"github.com/reliant-labs/forge/pkg/orm"
+
+	"github.com/reliant-labs/ranger/internal/store"
+	"github.com/reliant-labs/ranger/pkg/config"
+)
+
+// userCommands returns additional top-level subcommands for this binary.
+// cmd/ranger/cmd/root.go consumes it; forge never edits this file. Return
+// nil (the default) for no extra commands.
+func userCommands(deps Deps) []*cobra.Command {
+	return []*cobra.Command{newAPIKeyCmd(deps)}
+}
+
+// newAPIKeyCmd builds `ranger apikey`: the bootstrap path for credentials.
+// It talks to Postgres directly (DATABASE_URL, the same typed config the
+// server reads), so the first admin key can be minted before any server runs.
+func newAPIKeyCmd(_ Deps) *cobra.Command {
+	root := &cobra.Command{
+		Use:          "apikey",
+		Short:        "Create, list and revoke Ranger API keys",
+		Long:         "Manage API keys directly in the database named by the DATABASE_URL environment variable (sensitive config has no flag). Run `ranger db migrate up` first.",
+		SilenceUsage: true,
+	}
+	var (
+		name    string
+		role    string
+		job     string
+		expires string
+	)
+	create := &cobra.Command{
+		Use:   "create",
+		Short: "Create an API key and print it once",
+		Example: `  ranger apikey create --name bootstrap --role admin
+  ranger apikey create --name kvcache-slicelet --role dataplane --job prod/kvcache --expires 720h
+  ranger apikey create --name kvcache-clerk --role clerk --job prod/kvcache`,
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			ttl, err := parseExpiry(expires)
+			if err != nil {
+				return err
+			}
+			return withStore(cmd, func(ctx context.Context, st store.Service) error {
+				in := store.CreateAPIKeyInput{Name: name, Role: store.Role(role)}
+				if job != "" {
+					ns, nm, err := store.ParseJobRef(job)
+					if err != nil {
+						return err
+					}
+					j, err := st.ResolveJob(ctx, ns, nm)
+					if err != nil {
+						return fmt.Errorf("--job %s: %w", job, err)
+					}
+					in.JobID = j.ID
+				}
+				if ttl > 0 {
+					in.ExpiresAt = time.Now().Add(ttl)
+				}
+				created, err := st.CreateAPIKey(ctx, in)
+				if err != nil {
+					return err
+				}
+				out := cmd.OutOrStdout()
+				_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "Store this key now: it cannot be shown again.")
+				_, _ = fmt.Fprintln(out, created.Key)
+				return nil
+			})
+		},
+	}
+	create.Flags().StringVar(&name, "name", "", "label for the key (required)")
+	create.Flags().StringVar(&role, "role", "", "one of "+joinRoles()+" (required): admin manages everything; dataplane may also register and heartbeat tasks; clerk is read-only (assignments and job status)")
+	create.Flags().StringVar(&job, "job", "", "scope a dataplane or clerk key to one job, as name or namespace/name (default: every job)")
+	create.Flags().StringVar(&expires, "expires", "", "lifetime, e.g. 720h or 30d (default: never expires)")
+	_ = create.MarkFlagRequired("name")
+	_ = create.MarkFlagRequired("role")
+
+	list := &cobra.Command{
+		Use:   "list",
+		Short: "List API keys (never their secrets)",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return withStore(cmd, func(ctx context.Context, st store.Service) error {
+				keys, err := st.ListAPIKeys(ctx)
+				if err != nil {
+					return err
+				}
+				return renderAPIKeys(cmd.OutOrStdout(), keys, time.Now())
+			})
+		},
+	}
+
+	revoke := &cobra.Command{
+		Use:   "revoke <prefix>",
+		Short: "Revoke an API key by its prefix (shown by `apikey list`)",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return withStore(cmd, func(ctx context.Context, st store.Service) error {
+				if err := st.RevokeAPIKey(ctx, args[0]); err != nil {
+					return err
+				}
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "revoked %s\n", args[0])
+				return nil
+			})
+		},
+	}
+
+	// config.RegisterFlags registers local flags, so each leaf takes the typed
+	// config's flags (--config, --environment, ...) itself.
+	for _, c := range []*cobra.Command{create, list, revoke} {
+		config.RegisterFlags(c)
+	}
+	root.AddCommand(create, list, revoke)
+	return root
+}
+
+// joinRoles lists every role for flag help.
+func joinRoles() string {
+	names := make([]string, len(store.Roles))
+	for i, r := range store.Roles {
+		names[i] = string(r)
+	}
+	return strings.Join(names, ", ")
+}
+
+// renderAPIKeys writes the `apikey list` table. A key scoped to a job that has
+// since been deleted shows the job id with "(deleted)": it authorizes nothing,
+// but is still live until revoked.
+func renderAPIKeys(out io.Writer, keys []store.APIKey, now time.Time) error {
+	w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
+	_, _ = fmt.Fprintln(w, "PREFIX\tNAME\tROLE\tJOB\tCREATED\tEXPIRES\tLAST USED\tSTATUS")
+	for _, k := range keys {
+		scope, exp, lastUsed, status := "*", "never", "never", "active"
+		switch {
+		case k.JobID == "":
+		case k.JobName == "":
+			scope = k.JobID + " (deleted)"
+		default:
+			scope = k.JobNamespace + "/" + k.JobName
+		}
+		if !k.ExpiresAt.IsZero() {
+			exp = k.ExpiresAt.Format(time.RFC3339)
+			if !k.ExpiresAt.After(now) {
+				status = "expired"
+			}
+		}
+		if !k.LastUsedAt.IsZero() {
+			lastUsed = k.LastUsedAt.Format(time.RFC3339)
+		}
+		if !k.RevokedAt.IsZero() {
+			status = "revoked"
+		}
+		_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", k.Prefix, k.Name, k.Role, scope,
+			k.CreatedAt.Format(time.RFC3339), exp, lastUsed, status)
+	}
+	return w.Flush()
+}
+
+// withStore loads the typed config, opens the database it names and runs fn
+// against a store over it. The pool is closed on every path.
+func withStore(cmd *cobra.Command, fn func(ctx context.Context, st store.Service) error) error {
+	cfg, err := config.Load(cmd)
+	if err != nil {
+		return fmt.Errorf("load config: %w", err)
+	}
+	ctx, cancel := cmdkit.ContextWithTimeout(cmd.Context(), time.Minute, time.Minute)
+	defer cancel()
+	db, err := cmdkit.OpenDB(ctx, cmdkit.DBOptions{DSN: cfg.DatabaseUrl, MaxOpenConns: 2})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = db.Close() }()
+	client, err := orm.NewClientWithDBContext(ctx, db, "postgres")
+	if err != nil {
+		return err
+	}
+	st, err := store.NewInstrumented(store.Deps{DB: client})
+	if err != nil {
+		return err
+	}
+	return fn(ctx, st)
+}
+
+// parseExpiry parses a lifetime: a Go duration, or whole days as "<n>d".
+func parseExpiry(s string) (time.Duration, error) {
+	if s == "" {
+		return 0, nil
+	}
+	var (
+		d   time.Duration
+		err error
+	)
+	if days, ok := strings.CutSuffix(s, "d"); ok {
+		var n int
+		if n, err = strconv.Atoi(days); err == nil {
+			d = time.Duration(n) * 24 * time.Hour
+		}
+	} else {
+		d, err = time.ParseDuration(s)
+	}
+	if err != nil || d <= 0 {
+		return 0, fmt.Errorf("--expires %q: want a positive duration like 720h or 30d", s)
+	}
+	return d, nil
+}

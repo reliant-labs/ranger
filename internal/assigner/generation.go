@@ -1,0 +1,102 @@
+package assigner
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+
+	"github.com/reliant-labs/ranger/internal/store"
+	"github.com/reliant-labs/ranger/pkg/keyspace"
+)
+
+// nextGeneration is the generation the next publish takes: above the latest
+// this runner published or loaded, and above anything a task claims to have
+// applied. The store accepts any generation above the latest stored one, so
+// skipping ahead is always legal; going backwards never is.
+func (r *runner) nextGeneration() uint64 {
+	g := r.highWater
+	if r.prev != nil {
+		g = max(g, r.prev.Generation)
+	}
+	return g + 1
+}
+
+// observeApplied raises the generation floor to a generation tasks report
+// having applied. A task can only have applied a generation that was once
+// published, so one above everything stored means the history was lost (a
+// database restored to an older state), or the job was deleted and recreated
+// while the old incarnation's tasks kept heartbeating (which costs one
+// harmless skip-ahead). Either way the next publish must clear it, and a
+// leader whose own assignment is now below it republishes at once rather
+// than waiting for a balancer change that may never come.
+func (r *runner) observeApplied(applied uint64, log *slog.Logger) {
+	if applied <= r.highWater {
+		return
+	}
+	if r.prev != nil && applied > r.prev.Generation {
+		log.Warn("assigner: tasks report a generation above this job's latest; republishing above it",
+			"applied", applied, "latest", r.prev.Generation)
+		r.regressed = true
+	}
+	r.highWater = applied
+}
+
+// checkRegress is the poll-time backstop for a restore under a live leader:
+// when the store's latest generation is below the one this runner holds, the
+// store lost history this leader had published. Watchers on other replicas
+// serve whatever the store says, so republish above everything seen.
+func (r *runner) checkRegress(ctx context.Context, log *slog.Logger) {
+	if r.prev == nil {
+		return
+	}
+	latest, err := r.s.deps.Store.LatestGeneration(ctx, r.jobID)
+	if err != nil {
+		if ctx.Err() == nil {
+			log.WarnContext(ctx, "assigner: latest generation check failed", "error", err)
+		}
+		return
+	}
+	if latest >= r.prev.Generation {
+		return
+	}
+	log.WarnContext(ctx, "assigner: the store's latest generation is below this leader's; the history regressed",
+		"stored", latest, "held", r.prev.Generation)
+	r.highWater = max(r.highWater, r.prev.Generation)
+	r.regressed = true
+}
+
+// loadPrevious (re)loads the job's latest published assignment and computes
+// the generation floor: the highest of the stored latest generation and any
+// generation a task reports having applied. It runs on a fresh takeover, on
+// a generation conflict and on a lease epoch change.
+func (r *runner) loadPrevious(ctx context.Context) error {
+	pa, _, err := r.s.deps.Store.LatestAssignment(ctx, r.jobID)
+	var prev *keyspace.Assignment
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+	case err != nil:
+		return err
+	default:
+		if prev, err = keyspace.FromProto(pa); err != nil {
+			return fmt.Errorf("decode latest assignment: %w", err)
+		}
+	}
+	applied, err := r.s.deps.Store.MaxAppliedGeneration(ctx, r.jobID)
+	if err != nil {
+		return fmt.Errorf("max applied generation: %w", err)
+	}
+	r.prev = prev
+	floor := applied
+	if prev != nil {
+		floor = max(floor, prev.Generation)
+	}
+	// Never go below what this runner already published or saw: a store that
+	// momentarily answers with older data must not lower the floor.
+	r.highWater = max(r.highWater, floor)
+	// A held assignment older than the floor (tasks have applied beyond it)
+	// is a regress: republish it above the floor.
+	r.regressed = prev != nil && r.highWater > prev.Generation
+	r.prevLoaded = true
+	return nil
+}

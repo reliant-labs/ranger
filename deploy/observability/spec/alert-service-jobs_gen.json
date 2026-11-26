@@ -1,0 +1,7 @@
+{
+  "version": "forge.dashboard-parts/v2",
+  "alert": {
+    "name": "jobs",
+    "rpc_service": "services.jobs.v1.JobsService"
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "version": "forge.dashboard-parts/v2",
+  "alert": {
+    "name": "tasks",
+    "rpc_service": "services.tasks.v1.TasksService"
+  }
+}

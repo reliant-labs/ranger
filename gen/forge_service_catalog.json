@@ -1,0 +1,2059 @@
+{
+  "schema": "forge.dev/service-catalog/v1",
+  "module": "github.com/reliant-labs/ranger",
+  "processes": [
+    {
+      "id": "github.com/reliant-labs/ranger#server",
+      "root": "Server",
+      "command": [
+        "server"
+      ],
+      "components": [
+        "APIListener",
+        "Assigner",
+        "Assignments",
+        "DB",
+        "Distributor",
+        "HTTPClient",
+        "Jobs",
+        "ORM",
+        "Pprof",
+        "Sessions",
+        "Store",
+        "Tasks",
+        "UserAuth",
+        "UserChain",
+        "UserRoutes"
+      ],
+      "serves": [
+        {
+          "component": "Assignments",
+          "service": "services.assignments.v1.AssignmentsService",
+          "route_set": "UserRoutes",
+          "audience": "user",
+          "resolution": "declared_route_set"
+        },
+        {
+          "component": "Jobs",
+          "service": "services.jobs.v1.JobsService",
+          "route_set": "UserRoutes",
+          "audience": "user",
+          "resolution": "declared_route_set"
+        },
+        {
+          "component": "Tasks",
+          "service": "services.tasks.v1.TasksService",
+          "route_set": "UserRoutes",
+          "audience": "user",
+          "resolution": "declared_route_set"
+        }
+      ],
+      "clients": [],
+      "source": {
+        "path": "",
+        "line": 0
+      }
+    }
+  ],
+  "services": [
+    {
+      "name": "services.assignments.v1.AssignmentsService",
+      "proto_file": "services/assignments/v1/assignments.proto",
+      "methods": [
+        {
+          "id": "services.assignments.v1.AssignmentsService/GetAssignment",
+          "name": "GetAssignment",
+          "input": "services.assignments.v1.GetAssignmentRequest",
+          "output": "services.assignments.v1.GetAssignmentResponse",
+          "client_streaming": false,
+          "server_streaming": false,
+          "idempotency": "UNKNOWN",
+          "auth_required": true
+        },
+        {
+          "id": "services.assignments.v1.AssignmentsService/ListGenerations",
+          "name": "ListGenerations",
+          "input": "services.assignments.v1.ListGenerationsRequest",
+          "output": "services.assignments.v1.ListGenerationsResponse",
+          "client_streaming": false,
+          "server_streaming": false,
+          "idempotency": "UNKNOWN",
+          "auth_required": true
+        },
+        {
+          "id": "services.assignments.v1.AssignmentsService/RequestRebalance",
+          "name": "RequestRebalance",
+          "input": "services.assignments.v1.RequestRebalanceRequest",
+          "output": "services.assignments.v1.RequestRebalanceResponse",
+          "client_streaming": false,
+          "server_streaming": false,
+          "idempotency": "UNKNOWN",
+          "auth_required": true
+        },
+        {
+          "id": "services.assignments.v1.AssignmentsService/WatchAssignment",
+          "name": "WatchAssignment",
+          "input": "services.assignments.v1.WatchAssignmentRequest",
+          "output": "services.assignments.v1.WatchAssignmentResponse",
+          "client_streaming": false,
+          "server_streaming": true,
+          "idempotency": "UNKNOWN",
+          "auth_required": true
+        }
+      ],
+      "descriptor": {
+        "Name": "AssignmentsService",
+        "Package": "services.assignments.v1",
+        "GoPackage": "github.com/reliant-labs/ranger/gen/services/assignments/v1",
+        "PkgName": "assignmentsv1",
+        "Methods": [
+          {
+            "Name": "GetAssignment",
+            "InputType": "GetAssignmentRequest",
+            "OutputType": "GetAssignmentResponse",
+            "ClientStreaming": false,
+            "ServerStreaming": false,
+            "AuthRequired": true,
+            "Errors": null,
+            "Idempotency": "IDEMPOTENCY_UNKNOWN",
+            "InputTypeFQ": "services.assignments.v1.GetAssignmentRequest",
+            "OutputTypeFQ": "services.assignments.v1.GetAssignmentResponse",
+            "InputProtoFile": "services/assignments/v1/assignments.proto",
+            "OutputProtoFile": "services/assignments/v1/assignments.proto",
+            "Activity": {
+              "Mutating": false
+            }
+          },
+          {
+            "Name": "WatchAssignment",
+            "InputType": "WatchAssignmentRequest",
+            "OutputType": "WatchAssignmentResponse",
+            "ClientStreaming": false,
+            "ServerStreaming": true,
+            "AuthRequired": true,
+            "Errors": null,
+            "Idempotency": "IDEMPOTENCY_UNKNOWN",
+            "InputTypeFQ": "services.assignments.v1.WatchAssignmentRequest",
+            "OutputTypeFQ": "services.assignments.v1.WatchAssignmentResponse",
+            "InputProtoFile": "services/assignments/v1/assignments.proto",
+            "OutputProtoFile": "services/assignments/v1/assignments.proto",
+            "Activity": {
+              "Mutating": false
+            }
+          },
+          {
+            "Name": "ListGenerations",
+            "InputType": "ListGenerationsRequest",
+            "OutputType": "ListGenerationsResponse",
+            "ClientStreaming": false,
+            "ServerStreaming": false,
+            "AuthRequired": true,
+            "Errors": null,
+            "Idempotency": "IDEMPOTENCY_UNKNOWN",
+            "InputTypeFQ": "services.assignments.v1.ListGenerationsRequest",
+            "OutputTypeFQ": "services.assignments.v1.ListGenerationsResponse",
+            "InputProtoFile": "services/assignments/v1/assignments.proto",
+            "OutputProtoFile": "services/assignments/v1/assignments.proto",
+            "Activity": {
+              "Mutating": false
+            }
+          },
+          {
+            "Name": "RequestRebalance",
+            "InputType": "RequestRebalanceRequest",
+            "OutputType": "RequestRebalanceResponse",
+            "ClientStreaming": false,
+            "ServerStreaming": false,
+            "AuthRequired": true,
+            "Errors": null,
+            "Idempotency": "IDEMPOTENCY_UNKNOWN",
+            "InputTypeFQ": "services.assignments.v1.RequestRebalanceRequest",
+            "OutputTypeFQ": "services.assignments.v1.RequestRebalanceResponse",
+            "InputProtoFile": "services/assignments/v1/assignments.proto",
+            "OutputProtoFile": "services/assignments/v1/assignments.proto",
+            "Activity": {
+              "Mutating": true,
+              "Declared": true,
+              "None": "the outcome is recorded as an assignment generation with reason requested"
+            }
+          }
+        ],
+        "ProtoFile": "services/assignments/v1/assignments.proto",
+        "ModulePath": "github.com/reliant-labs/ranger",
+        "Messages": {
+          "GetAssignmentRequest": [
+            {
+              "Name": "job",
+              "ProtoType": "message",
+              "IsOptional": false,
+              "MessageType": "shared.v1.JobRef"
+            }
+          ],
+          "GetAssignmentResponse": [
+            {
+              "Name": "assignment",
+              "ProtoType": "message",
+              "IsOptional": false,
+              "MessageType": "shared.v1.Assignment"
+            }
+          ],
+          "ListGenerationsRequest": [
+            {
+              "Name": "job",
+              "ProtoType": "message",
+              "IsOptional": false,
+              "MessageType": "shared.v1.JobRef"
+            },
+            {
+              "Name": "limit",
+              "ProtoType": "uint32",
+              "IsOptional": false
+            },
+            {
+              "Name": "page_token",
+              "ProtoType": "string",
+              "IsOptional": false
+            }
+          ],
+          "ListGenerationsResponse": [
+            {
+              "Name": "generations",
+              "ProtoType": "[]message",
+              "IsOptional": false,
+              "MessageType": "services.assignments.v1.GenerationSummary"
+            },
+            {
+              "Name": "next_page_token",
+              "ProtoType": "string",
+              "IsOptional": false
+            }
+          ],
+          "RequestRebalanceRequest": [
+            {
+              "Name": "job",
+              "ProtoType": "message",
+              "IsOptional": false,
+              "MessageType": "shared.v1.JobRef"
+            }
+          ],
+          "RequestRebalanceResponse": null,
+          "WatchAssignmentRequest": [
+            {
+              "Name": "job",
+              "ProtoType": "message",
+              "IsOptional": false,
+              "MessageType": "shared.v1.JobRef"
+            },
+            {
+              "Name": "known_generation",
+              "ProtoType": "uint64",
+              "IsOptional": false
+            },
+            {
+              "Name": "known_job_id",
+              "ProtoType": "string",
+              "IsOptional": false
+            }
+          ],
+          "WatchAssignmentResponse": [
+            {
+              "Name": "assignment",
+              "ProtoType": "message",
+              "IsOptional": false,
+              "MessageType": "shared.v1.Assignment"
+            },
+            {
+              "Name": "keepalive",
+              "ProtoType": "message",
+              "IsOptional": false,
+              "MessageType": "services.assignments.v1.Keepalive"
+            }
+          ]
+        },
+        "Audience": "user",
+        "Schemas": {
+          "services.assignments.v1.GenerationSummary": [
+            {
+              "name": "generation",
+              "kind": "uint64"
+            },
+            {
+              "name": "stats",
+              "kind": "message",
+              "type_name": "shared.v1.AssignmentStats"
+            },
+            {
+              "name": "leader",
+              "kind": "string"
+            },
+            {
+              "name": "created_at",
+              "kind": "message",
+              "type_name": "google.protobuf.Timestamp"
+            }
+          ],
+          "services.assignments.v1.GetAssignmentRequest": [
+            {
+              "name": "job",
+              "kind": "message",
+              "type_name": "shared.v1.JobRef"
+            }
+          ],
+          "services.assignments.v1.GetAssignmentResponse": [
+            {
+              "name": "assignment",
+              "kind": "message",
+              "type_name": "shared.v1.Assignment"
+            }
+          ],
+          "services.assignments.v1.Keepalive": [
+            {
+              "name": "latest_generation",
+              "kind": "uint64"
+            },
+            {
+              "name": "interval",
+              "kind": "message",
+              "type_name": "google.protobuf.Duration"
+            }
+          ],
+          "services.assignments.v1.ListGenerationsRequest": [
+            {
+              "name": "job",
+              "kind": "message",
+              "type_name": "shared.v1.JobRef"
+            },
+            {
+              "name": "limit",
+              "kind": "uint32"
+            },
+            {
+              "name": "page_token",
+              "kind": "string"
+            }
+          ],
+          "services.assignments.v1.ListGenerationsResponse": [
+            {
+              "name": "generations",
+              "kind": "message",
+              "type_name": "services.assignments.v1.GenerationSummary",
+              "repeated": true
+            },
+            {
+              "name": "next_page_token",
+              "kind": "string"
+            }
+          ],
+          "services.assignments.v1.RequestRebalanceRequest": [
+            {
+              "name": "job",
+              "kind": "message",
+              "type_name": "shared.v1.JobRef"
+            }
+          ],
+          "services.assignments.v1.RequestRebalanceResponse": [],
+          "services.assignments.v1.WatchAssignmentRequest": [
+            {
+              "name": "job",
+              "kind": "message",
+              "type_name": "shared.v1.JobRef"
+            },
+            {
+              "name": "known_generation",
+              "kind": "uint64"
+            },
+            {
+              "name": "known_job_id",
+              "kind": "string"
+            }
+          ],
+          "services.assignments.v1.WatchAssignmentResponse": [
+            {
+              "name": "assignment",
+              "kind": "message",
+              "type_name": "shared.v1.Assignment",
+              "oneof": "event"
+            },
+            {
+              "name": "keepalive",
+              "kind": "message",
+              "type_name": "services.assignments.v1.Keepalive",
+              "oneof": "event"
+            }
+          ],
+          "shared.v1.AssignedTask": [
+            {
+              "name": "task_id",
+              "kind": "string"
+            },
+            {
+              "name": "incarnation",
+              "kind": "string"
+            },
+            {
+              "name": "address",
+              "kind": "string"
+            },
+            {
+              "name": "zone",
+              "kind": "string"
+            }
+          ],
+          "shared.v1.Assignment": [
+            {
+              "name": "job_id",
+              "kind": "string"
+            },
+            {
+              "name": "job",
+              "kind": "message",
+              "type_name": "shared.v1.JobRef"
+            },
+            {
+              "name": "generation",
+              "kind": "uint64"
+            },
+            {
+              "name": "created_at",
+              "kind": "message",
+              "type_name": "google.protobuf.Timestamp"
+            },
+            {
+              "name": "tasks",
+              "kind": "message",
+              "type_name": "shared.v1.AssignedTask",
+              "repeated": true
+            },
+            {
+              "name": "stats",
+              "kind": "message",
+              "type_name": "shared.v1.AssignmentStats"
+            },
+            {
+              "name": "slices",
+              "kind": "message",
+              "type_name": "shared.v1.SliceTable"
+            }
+          ],
+          "shared.v1.AssignmentStats": [
+            {
+              "name": "imbalance",
+              "kind": "double"
+            },
+            {
+              "name": "key_churn",
+              "kind": "double"
+            },
+            {
+              "name": "total_load",
+              "kind": "double"
+            },
+            {
+              "name": "slice_count",
+              "kind": "uint32"
+            },
+            {
+              "name": "task_count",
+              "kind": "uint32"
+            },
+            {
+              "name": "balancer",
+              "kind": "string"
+            },
+            {
+              "name": "reason",
+              "kind": "string"
+            }
+          ],
+          "shared.v1.JobRef": [
+            {
+              "name": "namespace",
+              "kind": "string"
+            },
+            {
+              "name": "name",
+              "kind": "string"
+            }
+          ],
+          "shared.v1.SliceTable": [
+            {
+              "name": "start_deltas",
+              "kind": "uint64",
+              "repeated": true
+            },
+            {
+              "name": "replica_counts",
+              "kind": "uint32",
+              "repeated": true
+            },
+            {
+              "name": "replica_tasks",
+              "kind": "uint32",
+              "repeated": true
+            },
+            {
+              "name": "replica_since",
+              "kind": "uint64",
+              "repeated": true
+            },
+            {
+              "name": "replica_states",
+              "kind": "enum",
+              "type_name": "shared.v1.ReplicaState",
+              "repeated": true
+            }
+          ]
+        },
+        "SchemaFiles": {
+          "services.assignments.v1.GenerationSummary": "services/assignments/v1/assignments.proto",
+          "services.assignments.v1.GetAssignmentRequest": "services/assignments/v1/assignments.proto",
+          "services.assignments.v1.GetAssignmentResponse": "services/assignments/v1/assignments.proto",
+          "services.assignments.v1.Keepalive": "services/assignments/v1/assignments.proto",
+          "services.assignments.v1.ListGenerationsRequest": "services/assignments/v1/assignments.proto",
+          "services.assignments.v1.ListGenerationsResponse": "services/assignments/v1/assignments.proto",
+          "services.assignments.v1.RequestRebalanceRequest": "services/assignments/v1/assignments.proto",
+          "services.assignments.v1.RequestRebalanceResponse": "services/assignments/v1/assignments.proto",
+          "services.assignments.v1.WatchAssignmentRequest": "services/assignments/v1/assignments.proto",
+          "services.assignments.v1.WatchAssignmentResponse": "services/assignments/v1/assignments.proto",
+          "shared.v1.AssignedTask": "shared/v1/types.proto",
+          "shared.v1.Assignment": "shared/v1/types.proto",
+          "shared.v1.AssignmentStats": "shared/v1/types.proto",
+          "shared.v1.JobRef": "shared/v1/types.proto",
+          "shared.v1.SliceTable": "shared/v1/types.proto"
+        },
+        "Enums": {
+          "shared.v1.ReplicaState": [
+            "REPLICA_STATE_UNSPECIFIED",
+            "REPLICA_STATE_ACTIVE",
+            "REPLICA_STATE_PENDING",
+            "REPLICA_STATE_REVOKING"
+          ]
+        },
+        "EnumNumbers": {
+          "shared.v1.ReplicaState": [
+            0,
+            1,
+            2,
+            3
+          ]
+        },
+        "EnumGoRefs": {
+          "shared.v1.ReplicaState": {
+            "ImportPath": "github.com/reliant-labs/ranger/gen/shared/v1",
+            "GoName": "ReplicaState"
+          }
+        }
+      }
+    },
+    {
+      "name": "services.jobs.v1.JobsService",
+      "proto_file": "services/jobs/v1/jobs.proto",
+      "methods": [
+        {
+          "id": "services.jobs.v1.JobsService/CreateJob",
+          "name": "CreateJob",
+          "input": "services.jobs.v1.CreateJobRequest",
+          "output": "services.jobs.v1.CreateJobResponse",
+          "client_streaming": false,
+          "server_streaming": false,
+          "idempotency": "UNKNOWN",
+          "auth_required": true
+        },
+        {
+          "id": "services.jobs.v1.JobsService/DeleteJob",
+          "name": "DeleteJob",
+          "input": "services.jobs.v1.DeleteJobRequest",
+          "output": "services.jobs.v1.DeleteJobResponse",
+          "client_streaming": false,
+          "server_streaming": false,
+          "idempotency": "UNKNOWN",
+          "auth_required": true
+        },
+        {
+          "id": "services.jobs.v1.JobsService/GetJob",
+          "name": "GetJob",
+          "input": "services.jobs.v1.GetJobRequest",
+          "output": "services.jobs.v1.GetJobResponse",
+          "client_streaming": false,
+          "server_streaming": false,
+          "idempotency": "UNKNOWN",
+          "auth_required": true
+        },
+        {
+          "id": "services.jobs.v1.JobsService/GetJobStatus",
+          "name": "GetJobStatus",
+          "input": "services.jobs.v1.GetJobStatusRequest",
+          "output": "services.jobs.v1.GetJobStatusResponse",
+          "client_streaming": false,
+          "server_streaming": false,
+          "idempotency": "UNKNOWN",
+          "auth_required": true
+        },
+        {
+          "id": "services.jobs.v1.JobsService/ListJobs",
+          "name": "ListJobs",
+          "input": "services.jobs.v1.ListJobsRequest",
+          "output": "services.jobs.v1.ListJobsResponse",
+          "client_streaming": false,
+          "server_streaming": false,
+          "idempotency": "UNKNOWN",
+          "auth_required": true
+        },
+        {
+          "id": "services.jobs.v1.JobsService/UpdateJob",
+          "name": "UpdateJob",
+          "input": "services.jobs.v1.UpdateJobRequest",
+          "output": "services.jobs.v1.UpdateJobResponse",
+          "client_streaming": false,
+          "server_streaming": false,
+          "idempotency": "UNKNOWN",
+          "auth_required": true
+        }
+      ],
+      "descriptor": {
+        "Name": "JobsService",
+        "Package": "services.jobs.v1",
+        "GoPackage": "github.com/reliant-labs/ranger/gen/services/jobs/v1",
+        "PkgName": "jobsv1",
+        "Methods": [
+          {
+            "Name": "GetJobStatus",
+            "InputType": "GetJobStatusRequest",
+            "OutputType": "GetJobStatusResponse",
+            "ClientStreaming": false,
+            "ServerStreaming": false,
+            "AuthRequired": true,
+            "Errors": null,
+            "Idempotency": "IDEMPOTENCY_UNKNOWN",
+            "InputTypeFQ": "services.jobs.v1.GetJobStatusRequest",
+            "OutputTypeFQ": "services.jobs.v1.GetJobStatusResponse",
+            "InputProtoFile": "services/jobs/v1/jobs.proto",
+            "OutputProtoFile": "services/jobs/v1/jobs.proto",
+            "Activity": {
+              "Mutating": false
+            }
+          },
+          {
+            "Name": "CreateJob",
+            "InputType": "CreateJobRequest",
+            "OutputType": "CreateJobResponse",
+            "ClientStreaming": false,
+            "ServerStreaming": false,
+            "AuthRequired": true,
+            "Errors": null,
+            "Idempotency": "IDEMPOTENCY_UNKNOWN",
+            "InputTypeFQ": "services.jobs.v1.CreateJobRequest",
+            "OutputTypeFQ": "services.jobs.v1.CreateJobResponse",
+            "InputProtoFile": "services/jobs/v1/jobs.proto",
+            "OutputProtoFile": "services/jobs/v1/jobs.proto",
+            "Activity": {
+              "Mutating": true,
+              "Declared": true,
+              "Verb": "create",
+              "TargetKind": "job",
+              "Implied": true,
+              "Writer": "INTERCEPTOR"
+            }
+          },
+          {
+            "Name": "GetJob",
+            "InputType": "GetJobRequest",
+            "OutputType": "GetJobResponse",
+            "ClientStreaming": false,
+            "ServerStreaming": false,
+            "AuthRequired": true,
+            "Errors": null,
+            "Idempotency": "IDEMPOTENCY_UNKNOWN",
+            "InputTypeFQ": "services.jobs.v1.GetJobRequest",
+            "OutputTypeFQ": "services.jobs.v1.GetJobResponse",
+            "InputProtoFile": "services/jobs/v1/jobs.proto",
+            "OutputProtoFile": "services/jobs/v1/jobs.proto",
+            "Activity": {
+              "Mutating": false
+            }
+          },
+          {
+            "Name": "UpdateJob",
+            "InputType": "UpdateJobRequest",
+            "OutputType": "UpdateJobResponse",
+            "ClientStreaming": false,
+            "ServerStreaming": false,
+            "AuthRequired": true,
+            "Errors": null,
+            "Idempotency": "IDEMPOTENCY_UNKNOWN",
+            "InputTypeFQ": "services.jobs.v1.UpdateJobRequest",
+            "OutputTypeFQ": "services.jobs.v1.UpdateJobResponse",
+            "InputProtoFile": "services/jobs/v1/jobs.proto",
+            "OutputProtoFile": "services/jobs/v1/jobs.proto",
+            "Activity": {
+              "Mutating": true,
+              "Declared": true,
+              "Verb": "update",
+              "TargetKind": "job",
+              "Implied": true,
+              "Writer": "INTERCEPTOR"
+            }
+          },
+          {
+            "Name": "DeleteJob",
+            "InputType": "DeleteJobRequest",
+            "OutputType": "DeleteJobResponse",
+            "ClientStreaming": false,
+            "ServerStreaming": false,
+            "AuthRequired": true,
+            "Errors": null,
+            "Idempotency": "IDEMPOTENCY_UNKNOWN",
+            "InputTypeFQ": "services.jobs.v1.DeleteJobRequest",
+            "OutputTypeFQ": "services.jobs.v1.DeleteJobResponse",
+            "InputProtoFile": "services/jobs/v1/jobs.proto",
+            "OutputProtoFile": "services/jobs/v1/jobs.proto",
+            "Activity": {
+              "Mutating": true,
+              "Declared": true,
+              "Verb": "delete",
+              "TargetKind": "job",
+              "Implied": true,
+              "Writer": "INTERCEPTOR"
+            }
+          },
+          {
+            "Name": "ListJobs",
+            "InputType": "ListJobsRequest",
+            "OutputType": "ListJobsResponse",
+            "ClientStreaming": false,
+            "ServerStreaming": false,
+            "AuthRequired": true,
+            "Errors": null,
+            "Idempotency": "IDEMPOTENCY_UNKNOWN",
+            "InputTypeFQ": "services.jobs.v1.ListJobsRequest",
+            "OutputTypeFQ": "services.jobs.v1.ListJobsResponse",
+            "InputProtoFile": "services/jobs/v1/jobs.proto",
+            "OutputProtoFile": "services/jobs/v1/jobs.proto",
+            "Activity": {
+              "Mutating": false
+            }
+          }
+        ],
+        "ProtoFile": "services/jobs/v1/jobs.proto",
+        "ModulePath": "github.com/reliant-labs/ranger",
+        "Messages": {
+          "CreateJobRequest": [
+            {
+              "Name": "namespace",
+              "ProtoType": "string",
+              "IsOptional": false
+            },
+            {
+              "Name": "name",
+              "ProtoType": "string",
+              "IsOptional": false
+            },
+            {
+              "Name": "description",
+              "ProtoType": "string",
+              "IsOptional": false
+            },
+            {
+              "Name": "spec",
+              "ProtoType": "message",
+              "IsOptional": false,
+              "MessageType": "services.jobs.v1.JobSpec"
+            }
+          ],
+          "CreateJobResponse": [
+            {
+              "Name": "job",
+              "ProtoType": "message",
+              "IsOptional": false,
+              "MessageType": "services.jobs.v1.Job"
+            }
+          ],
+          "DeleteJobRequest": [
+            {
+              "Name": "id",
+              "ProtoType": "string",
+              "IsOptional": false
+            }
+          ],
+          "DeleteJobResponse": null,
+          "GetJobRequest": [
+            {
+              "Name": "id",
+              "ProtoType": "string",
+              "IsOptional": false
+            }
+          ],
+          "GetJobResponse": [
+            {
+              "Name": "job",
+              "ProtoType": "message",
+              "IsOptional": false,
+              "MessageType": "services.jobs.v1.Job"
+            }
+          ],
+          "GetJobStatusRequest": [
+            {
+              "Name": "job",
+              "ProtoType": "message",
+              "IsOptional": false,
+              "MessageType": "shared.v1.JobRef"
+            }
+          ],
+          "GetJobStatusResponse": [
+            {
+              "Name": "job",
+              "ProtoType": "message",
+              "IsOptional": false,
+              "MessageType": "services.jobs.v1.Job"
+            },
+            {
+              "Name": "leader",
+              "ProtoType": "string",
+              "IsOptional": false
+            },
+            {
+              "Name": "generation",
+              "ProtoType": "uint64",
+              "IsOptional": false
+            },
+            {
+              "Name": "generation_created_at",
+              "ProtoType": "message",
+              "IsOptional": false,
+              "MessageType": "google.protobuf.Timestamp"
+            },
+            {
+              "Name": "stats",
+              "ProtoType": "message",
+              "IsOptional": false,
+              "MessageType": "shared.v1.AssignmentStats"
+            },
+            {
+              "Name": "tasks",
+              "ProtoType": "[]message",
+              "IsOptional": false,
+              "MessageType": "services.jobs.v1.TaskStatus"
+            }
+          ],
+          "ListJobsRequest": [
+            {
+              "Name": "page_size",
+              "ProtoType": "int32",
+              "IsOptional": false
+            },
+            {
+              "Name": "page_token",
+              "ProtoType": "string",
+              "IsOptional": false
+            },
+            {
+              "Name": "search",
+              "ProtoType": "string",
+              "IsOptional": true
+            },
+            {
+              "Name": "order_by",
+              "ProtoType": "string",
+              "IsOptional": false
+            },
+            {
+              "Name": "descending",
+              "ProtoType": "bool",
+              "IsOptional": false
+            }
+          ],
+          "ListJobsResponse": [
+            {
+              "Name": "jobs",
+              "ProtoType": "[]message",
+              "IsOptional": false,
+              "MessageType": "services.jobs.v1.Job"
+            },
+            {
+              "Name": "next_page_token",
+              "ProtoType": "string",
+              "IsOptional": false
+            },
+            {
+              "Name": "total_count",
+              "ProtoType": "int32",
+              "IsOptional": false
+            }
+          ],
+          "UpdateJobRequest": [
+            {
+              "Name": "job",
+              "ProtoType": "message",
+              "IsOptional": false,
+              "MessageType": "services.jobs.v1.Job"
+            },
+            {
+              "Name": "update_mask",
+              "ProtoType": "message",
+              "IsOptional": false,
+              "MessageType": "google.protobuf.FieldMask"
+            }
+          ],
+          "UpdateJobResponse": [
+            {
+              "Name": "job",
+              "ProtoType": "message",
+              "IsOptional": false,
+              "MessageType": "services.jobs.v1.Job"
+            }
+          ]
+        },
+        "Audience": "user",
+        "Schemas": {
+          "services.jobs.v1.CreateJobRequest": [
+            {
+              "name": "namespace",
+              "kind": "string",
+              "validate": {
+                "max_len": 63
+              }
+            },
+            {
+              "name": "name",
+              "kind": "string",
+              "validate": {
+                "min_len": 1,
+                "max_len": 63,
+                "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$"
+              }
+            },
+            {
+              "name": "description",
+              "kind": "string"
+            },
+            {
+              "name": "spec",
+              "kind": "message",
+              "type_name": "services.jobs.v1.JobSpec"
+            }
+          ],
+          "services.jobs.v1.CreateJobResponse": [
+            {
+              "name": "job",
+              "kind": "message",
+              "type_name": "services.jobs.v1.Job"
+            }
+          ],
+          "services.jobs.v1.DeleteJobRequest": [
+            {
+              "name": "id",
+              "kind": "string"
+            }
+          ],
+          "services.jobs.v1.DeleteJobResponse": [],
+          "services.jobs.v1.GetJobRequest": [
+            {
+              "name": "id",
+              "kind": "string"
+            }
+          ],
+          "services.jobs.v1.GetJobResponse": [
+            {
+              "name": "job",
+              "kind": "message",
+              "type_name": "services.jobs.v1.Job"
+            }
+          ],
+          "services.jobs.v1.GetJobStatusRequest": [
+            {
+              "name": "job",
+              "kind": "message",
+              "type_name": "shared.v1.JobRef"
+            }
+          ],
+          "services.jobs.v1.GetJobStatusResponse": [
+            {
+              "name": "job",
+              "kind": "message",
+              "type_name": "services.jobs.v1.Job"
+            },
+            {
+              "name": "leader",
+              "kind": "string"
+            },
+            {
+              "name": "generation",
+              "kind": "uint64"
+            },
+            {
+              "name": "generation_created_at",
+              "kind": "message",
+              "type_name": "google.protobuf.Timestamp"
+            },
+            {
+              "name": "stats",
+              "kind": "message",
+              "type_name": "shared.v1.AssignmentStats"
+            },
+            {
+              "name": "tasks",
+              "kind": "message",
+              "type_name": "services.jobs.v1.TaskStatus",
+              "repeated": true
+            }
+          ],
+          "services.jobs.v1.Job": [
+            {
+              "name": "namespace",
+              "kind": "string",
+              "validate": {
+                "max_len": 63
+              }
+            },
+            {
+              "name": "name",
+              "kind": "string",
+              "validate": {
+                "min_len": 1,
+                "max_len": 63,
+                "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$"
+              }
+            },
+            {
+              "name": "description",
+              "kind": "string"
+            },
+            {
+              "name": "spec",
+              "kind": "message",
+              "type_name": "services.jobs.v1.JobSpec"
+            },
+            {
+              "name": "id",
+              "kind": "string"
+            },
+            {
+              "name": "created_at",
+              "kind": "message",
+              "type_name": "google.protobuf.Timestamp"
+            },
+            {
+              "name": "updated_at",
+              "kind": "message",
+              "type_name": "google.protobuf.Timestamp"
+            }
+          ],
+          "services.jobs.v1.JobSpec": [
+            {
+              "name": "balancer",
+              "kind": "string"
+            },
+            {
+              "name": "balancer_params",
+              "kind": "message",
+              "type_name": "google.protobuf.Struct"
+            },
+            {
+              "name": "hash",
+              "kind": "enum",
+              "type_name": "shared.v1.HashFunction"
+            },
+            {
+              "name": "min_replicas",
+              "kind": "uint32"
+            },
+            {
+              "name": "max_replicas",
+              "kind": "uint32"
+            },
+            {
+              "name": "rebalance_interval",
+              "kind": "message",
+              "type_name": "google.protobuf.Duration"
+            },
+            {
+              "name": "task_ttl",
+              "kind": "message",
+              "type_name": "google.protobuf.Duration"
+            },
+            {
+              "name": "membership_source",
+              "kind": "string"
+            },
+            {
+              "name": "membership_source_params",
+              "kind": "message",
+              "type_name": "google.protobuf.Struct"
+            },
+            {
+              "name": "load_source",
+              "kind": "string"
+            },
+            {
+              "name": "load_source_params",
+              "kind": "message",
+              "type_name": "google.protobuf.Struct"
+            },
+            {
+              "name": "consistency",
+              "kind": "enum",
+              "type_name": "shared.v1.ConsistencyMode"
+            },
+            {
+              "name": "history_limit",
+              "kind": "uint32"
+            }
+          ],
+          "services.jobs.v1.ListJobsRequest": [
+            {
+              "name": "page_size",
+              "kind": "int32"
+            },
+            {
+              "name": "page_token",
+              "kind": "string"
+            },
+            {
+              "name": "search",
+              "kind": "string",
+              "optional": true
+            },
+            {
+              "name": "order_by",
+              "kind": "string"
+            },
+            {
+              "name": "descending",
+              "kind": "bool"
+            }
+          ],
+          "services.jobs.v1.ListJobsResponse": [
+            {
+              "name": "jobs",
+              "kind": "message",
+              "type_name": "services.jobs.v1.Job",
+              "repeated": true
+            },
+            {
+              "name": "next_page_token",
+              "kind": "string"
+            },
+            {
+              "name": "total_count",
+              "kind": "int32"
+            }
+          ],
+          "services.jobs.v1.TaskStatus": [
+            {
+              "name": "task_id",
+              "kind": "string"
+            },
+            {
+              "name": "incarnation",
+              "kind": "string"
+            },
+            {
+              "name": "address",
+              "kind": "string"
+            },
+            {
+              "name": "zone",
+              "kind": "string"
+            },
+            {
+              "name": "capacity",
+              "kind": "double"
+            },
+            {
+              "name": "live",
+              "kind": "bool"
+            },
+            {
+              "name": "draining",
+              "kind": "bool"
+            },
+            {
+              "name": "last_heartbeat_at",
+              "kind": "message",
+              "type_name": "google.protobuf.Timestamp"
+            },
+            {
+              "name": "slice_count",
+              "kind": "uint32"
+            },
+            {
+              "name": "load",
+              "kind": "double"
+            }
+          ],
+          "services.jobs.v1.UpdateJobRequest": [
+            {
+              "name": "job",
+              "kind": "message",
+              "type_name": "services.jobs.v1.Job"
+            },
+            {
+              "name": "update_mask",
+              "kind": "message",
+              "type_name": "google.protobuf.FieldMask"
+            }
+          ],
+          "services.jobs.v1.UpdateJobResponse": [
+            {
+              "name": "job",
+              "kind": "message",
+              "type_name": "services.jobs.v1.Job"
+            }
+          ],
+          "shared.v1.AssignmentStats": [
+            {
+              "name": "imbalance",
+              "kind": "double"
+            },
+            {
+              "name": "key_churn",
+              "kind": "double"
+            },
+            {
+              "name": "total_load",
+              "kind": "double"
+            },
+            {
+              "name": "slice_count",
+              "kind": "uint32"
+            },
+            {
+              "name": "task_count",
+              "kind": "uint32"
+            },
+            {
+              "name": "balancer",
+              "kind": "string"
+            },
+            {
+              "name": "reason",
+              "kind": "string"
+            }
+          ],
+          "shared.v1.JobRef": [
+            {
+              "name": "namespace",
+              "kind": "string"
+            },
+            {
+              "name": "name",
+              "kind": "string"
+            }
+          ]
+        },
+        "SchemaFiles": {
+          "services.jobs.v1.CreateJobRequest": "services/jobs/v1/jobs.proto",
+          "services.jobs.v1.CreateJobResponse": "services/jobs/v1/jobs.proto",
+          "services.jobs.v1.DeleteJobRequest": "services/jobs/v1/jobs.proto",
+          "services.jobs.v1.DeleteJobResponse": "services/jobs/v1/jobs.proto",
+          "services.jobs.v1.GetJobRequest": "services/jobs/v1/jobs.proto",
+          "services.jobs.v1.GetJobResponse": "services/jobs/v1/jobs.proto",
+          "services.jobs.v1.GetJobStatusRequest": "services/jobs/v1/jobs.proto",
+          "services.jobs.v1.GetJobStatusResponse": "services/jobs/v1/jobs.proto",
+          "services.jobs.v1.Job": "services/jobs/v1/jobs.proto",
+          "services.jobs.v1.JobSpec": "services/jobs/v1/jobs.proto",
+          "services.jobs.v1.ListJobsRequest": "services/jobs/v1/jobs.proto",
+          "services.jobs.v1.ListJobsResponse": "services/jobs/v1/jobs.proto",
+          "services.jobs.v1.TaskStatus": "services/jobs/v1/jobs.proto",
+          "services.jobs.v1.UpdateJobRequest": "services/jobs/v1/jobs.proto",
+          "services.jobs.v1.UpdateJobResponse": "services/jobs/v1/jobs.proto",
+          "shared.v1.AssignmentStats": "shared/v1/types.proto",
+          "shared.v1.JobRef": "shared/v1/types.proto"
+        },
+        "Enums": {
+          "shared.v1.ConsistencyMode": [
+            "CONSISTENCY_MODE_UNSPECIFIED",
+            "CONSISTENCY_MODE_EVENTUAL",
+            "CONSISTENCY_MODE_LEASED"
+          ],
+          "shared.v1.HashFunction": [
+            "HASH_FUNCTION_UNSPECIFIED",
+            "HASH_FUNCTION_XXH64_63",
+            "HASH_FUNCTION_PREHASHED"
+          ]
+        },
+        "EnumNumbers": {
+          "shared.v1.ConsistencyMode": [
+            0,
+            1,
+            2
+          ],
+          "shared.v1.HashFunction": [
+            0,
+            1,
+            2
+          ]
+        },
+        "EnumGoRefs": {
+          "shared.v1.ConsistencyMode": {
+            "ImportPath": "github.com/reliant-labs/ranger/gen/shared/v1",
+            "GoName": "ConsistencyMode"
+          },
+          "shared.v1.HashFunction": {
+            "ImportPath": "github.com/reliant-labs/ranger/gen/shared/v1",
+            "GoName": "HashFunction"
+          }
+        }
+      }
+    },
+    {
+      "name": "services.tasks.v1.TasksService",
+      "proto_file": "services/tasks/v1/tasks.proto",
+      "methods": [
+        {
+          "id": "services.tasks.v1.TasksService/Deregister",
+          "name": "Deregister",
+          "input": "services.tasks.v1.DeregisterRequest",
+          "output": "services.tasks.v1.DeregisterResponse",
+          "client_streaming": false,
+          "server_streaming": false,
+          "idempotency": "UNKNOWN",
+          "auth_required": true
+        },
+        {
+          "id": "services.tasks.v1.TasksService/Heartbeat",
+          "name": "Heartbeat",
+          "input": "services.tasks.v1.HeartbeatRequest",
+          "output": "services.tasks.v1.HeartbeatResponse",
+          "client_streaming": false,
+          "server_streaming": false,
+          "idempotency": "UNKNOWN",
+          "auth_required": true
+        }
+      ],
+      "descriptor": {
+        "Name": "TasksService",
+        "Package": "services.tasks.v1",
+        "GoPackage": "github.com/reliant-labs/ranger/gen/services/tasks/v1",
+        "PkgName": "tasksv1",
+        "Methods": [
+          {
+            "Name": "Heartbeat",
+            "InputType": "HeartbeatRequest",
+            "OutputType": "HeartbeatResponse",
+            "ClientStreaming": false,
+            "ServerStreaming": false,
+            "AuthRequired": true,
+            "Errors": null,
+            "Idempotency": "IDEMPOTENCY_UNKNOWN",
+            "InputTypeFQ": "services.tasks.v1.HeartbeatRequest",
+            "OutputTypeFQ": "services.tasks.v1.HeartbeatResponse",
+            "InputProtoFile": "services/tasks/v1/tasks.proto",
+            "OutputProtoFile": "services/tasks/v1/tasks.proto",
+            "Activity": {
+              "Mutating": true,
+              "Declared": true,
+              "None": "liveness and load telemetry sent every few seconds by every task; membership changes surface as assignment generations"
+            }
+          },
+          {
+            "Name": "Deregister",
+            "InputType": "DeregisterRequest",
+            "OutputType": "DeregisterResponse",
+            "ClientStreaming": false,
+            "ServerStreaming": false,
+            "AuthRequired": true,
+            "Errors": null,
+            "Idempotency": "IDEMPOTENCY_UNKNOWN",
+            "InputTypeFQ": "services.tasks.v1.DeregisterRequest",
+            "OutputTypeFQ": "services.tasks.v1.DeregisterResponse",
+            "InputProtoFile": "services/tasks/v1/tasks.proto",
+            "OutputProtoFile": "services/tasks/v1/tasks.proto",
+            "Activity": {
+              "Mutating": true,
+              "Declared": true,
+              "None": "a task leaving is recorded as the next assignment generation (reason membership)"
+            }
+          }
+        ],
+        "ProtoFile": "services/tasks/v1/tasks.proto",
+        "ModulePath": "github.com/reliant-labs/ranger",
+        "Messages": {
+          "DeregisterRequest": [
+            {
+              "Name": "job",
+              "ProtoType": "message",
+              "IsOptional": false,
+              "MessageType": "shared.v1.JobRef"
+            },
+            {
+              "Name": "task_id",
+              "ProtoType": "string",
+              "IsOptional": false
+            },
+            {
+              "Name": "incarnation",
+              "ProtoType": "string",
+              "IsOptional": false
+            }
+          ],
+          "DeregisterResponse": null,
+          "HeartbeatRequest": [
+            {
+              "Name": "job",
+              "ProtoType": "message",
+              "IsOptional": false,
+              "MessageType": "shared.v1.JobRef"
+            },
+            {
+              "Name": "task_id",
+              "ProtoType": "string",
+              "IsOptional": false
+            },
+            {
+              "Name": "incarnation",
+              "ProtoType": "string",
+              "IsOptional": false
+            },
+            {
+              "Name": "address",
+              "ProtoType": "string",
+              "IsOptional": false
+            },
+            {
+              "Name": "capacity",
+              "ProtoType": "double",
+              "IsOptional": false
+            },
+            {
+              "Name": "zone",
+              "ProtoType": "string",
+              "IsOptional": false
+            },
+            {
+              "Name": "labels",
+              "ProtoType": "message",
+              "IsOptional": false
+            },
+            {
+              "Name": "state",
+              "ProtoType": "enum",
+              "IsOptional": false
+            },
+            {
+              "Name": "applied_generation",
+              "ProtoType": "uint64",
+              "IsOptional": false
+            },
+            {
+              "Name": "load",
+              "ProtoType": "message",
+              "IsOptional": false,
+              "MessageType": "shared.v1.LoadReport"
+            },
+            {
+              "Name": "started_at",
+              "ProtoType": "message",
+              "IsOptional": false,
+              "MessageType": "google.protobuf.Timestamp"
+            }
+          ],
+          "HeartbeatResponse": [
+            {
+              "Name": "heartbeat_interval",
+              "ProtoType": "message",
+              "IsOptional": false,
+              "MessageType": "google.protobuf.Duration"
+            },
+            {
+              "Name": "task_ttl",
+              "ProtoType": "message",
+              "IsOptional": false,
+              "MessageType": "google.protobuf.Duration"
+            },
+            {
+              "Name": "latest_generation",
+              "ProtoType": "uint64",
+              "IsOptional": false
+            },
+            {
+              "Name": "superseded",
+              "ProtoType": "bool",
+              "IsOptional": false
+            }
+          ]
+        },
+        "Audience": "user",
+        "Schemas": {
+          "services.tasks.v1.DeregisterRequest": [
+            {
+              "name": "job",
+              "kind": "message",
+              "type_name": "shared.v1.JobRef"
+            },
+            {
+              "name": "task_id",
+              "kind": "string"
+            },
+            {
+              "name": "incarnation",
+              "kind": "string"
+            }
+          ],
+          "services.tasks.v1.DeregisterResponse": [],
+          "services.tasks.v1.HeartbeatRequest": [
+            {
+              "name": "job",
+              "kind": "message",
+              "type_name": "shared.v1.JobRef"
+            },
+            {
+              "name": "task_id",
+              "kind": "string"
+            },
+            {
+              "name": "incarnation",
+              "kind": "string"
+            },
+            {
+              "name": "address",
+              "kind": "string"
+            },
+            {
+              "name": "capacity",
+              "kind": "double"
+            },
+            {
+              "name": "zone",
+              "kind": "string"
+            },
+            {
+              "name": "labels",
+              "kind": "map",
+              "map_key_kind": "string",
+              "map_value_kind": "string"
+            },
+            {
+              "name": "state",
+              "kind": "enum",
+              "type_name": "services.tasks.v1.TaskState"
+            },
+            {
+              "name": "applied_generation",
+              "kind": "uint64"
+            },
+            {
+              "name": "load",
+              "kind": "message",
+              "type_name": "shared.v1.LoadReport"
+            },
+            {
+              "name": "started_at",
+              "kind": "message",
+              "type_name": "google.protobuf.Timestamp"
+            }
+          ],
+          "services.tasks.v1.HeartbeatResponse": [
+            {
+              "name": "heartbeat_interval",
+              "kind": "message",
+              "type_name": "google.protobuf.Duration"
+            },
+            {
+              "name": "task_ttl",
+              "kind": "message",
+              "type_name": "google.protobuf.Duration"
+            },
+            {
+              "name": "latest_generation",
+              "kind": "uint64"
+            },
+            {
+              "name": "superseded",
+              "kind": "bool"
+            }
+          ],
+          "shared.v1.JobRef": [
+            {
+              "name": "namespace",
+              "kind": "string"
+            },
+            {
+              "name": "name",
+              "kind": "string"
+            }
+          ],
+          "shared.v1.LoadReport": [
+            {
+              "name": "generation",
+              "kind": "uint64"
+            },
+            {
+              "name": "window_start",
+              "kind": "message",
+              "type_name": "google.protobuf.Timestamp"
+            },
+            {
+              "name": "window_end",
+              "kind": "message",
+              "type_name": "google.protobuf.Timestamp"
+            },
+            {
+              "name": "slices",
+              "kind": "message",
+              "type_name": "shared.v1.SliceLoad",
+              "repeated": true
+            }
+          ],
+          "shared.v1.SliceLoad": [
+            {
+              "name": "start",
+              "kind": "uint64"
+            },
+            {
+              "name": "end",
+              "kind": "uint64"
+            },
+            {
+              "name": "load",
+              "kind": "double"
+            }
+          ]
+        },
+        "SchemaFiles": {
+          "services.tasks.v1.DeregisterRequest": "services/tasks/v1/tasks.proto",
+          "services.tasks.v1.DeregisterResponse": "services/tasks/v1/tasks.proto",
+          "services.tasks.v1.HeartbeatRequest": "services/tasks/v1/tasks.proto",
+          "services.tasks.v1.HeartbeatResponse": "services/tasks/v1/tasks.proto",
+          "shared.v1.JobRef": "shared/v1/types.proto",
+          "shared.v1.LoadReport": "shared/v1/types.proto",
+          "shared.v1.SliceLoad": "shared/v1/types.proto"
+        },
+        "Enums": {
+          "services.tasks.v1.TaskState": [
+            "TASK_STATE_UNSPECIFIED",
+            "TASK_STATE_ACTIVE",
+            "TASK_STATE_DRAINING"
+          ]
+        },
+        "EnumNumbers": {
+          "services.tasks.v1.TaskState": [
+            0,
+            1,
+            2
+          ]
+        },
+        "EnumGoRefs": {
+          "services.tasks.v1.TaskState": {
+            "ImportPath": "github.com/reliant-labs/ranger/gen/services/tasks/v1",
+            "GoName": "TaskState"
+          }
+        }
+      }
+    }
+  ],
+  "components": [
+    {
+      "id": "APIListener",
+      "name": "APIListener",
+      "kind": "provider",
+      "type": "*github.com/reliant-labs/ranger/internal/app.APIListener",
+      "source": {
+        "path": "internal/app/providers.go",
+        "symbol": "NewAPIListener"
+      },
+      "methods": [],
+      "implementation_candidates": []
+    },
+    {
+      "id": "Assigner",
+      "name": "Assigner",
+      "kind": "component",
+      "type": "github.com/reliant-labs/ranger/internal/assigner.Service",
+      "source": {
+        "path": "internal/assigner/service.go",
+        "symbol": "New"
+      },
+      "methods": [],
+      "implementation_candidates": [
+        {
+          "type": "*github.com/reliant-labs/ranger/internal/assigner.MockService",
+          "source": {
+            "path": "internal/assigner/mock_gen.go",
+            "symbol": "MockService"
+          },
+          "methods": []
+        },
+        {
+          "type": "*github.com/reliant-labs/ranger/internal/assigner.forgeMiddlewareService",
+          "source": {
+            "path": "internal/assigner/middleware_gen.go",
+            "symbol": "forgeMiddlewareService"
+          },
+          "methods": []
+        },
+        {
+          "type": "*github.com/reliant-labs/ranger/internal/assigner.service",
+          "source": {
+            "path": "internal/assigner/service.go",
+            "symbol": "service"
+          },
+          "methods": []
+        }
+      ]
+    },
+    {
+      "id": "Assignments",
+      "name": "Assignments",
+      "kind": "component",
+      "type": "*github.com/reliant-labs/ranger/internal/handlers/assignments.Service",
+      "source": {
+        "path": "internal/handlers/assignments/service.go",
+        "symbol": "New"
+      },
+      "methods": [],
+      "implementation_candidates": []
+    },
+    {
+      "id": "DB",
+      "name": "DB",
+      "kind": "provider",
+      "type": "*github.com/reliant-labs/ranger/internal/app.DB",
+      "source": {
+        "path": "internal/app/providers.go",
+        "symbol": "NewDB"
+      },
+      "methods": [],
+      "implementation_candidates": []
+    },
+    {
+      "id": "Distributor",
+      "name": "Distributor",
+      "kind": "component",
+      "type": "github.com/reliant-labs/ranger/internal/distributor.Service",
+      "source": {
+        "path": "internal/distributor/service.go",
+        "symbol": "New"
+      },
+      "methods": [],
+      "implementation_candidates": [
+        {
+          "type": "*github.com/reliant-labs/ranger/internal/distributor.MockService",
+          "source": {
+            "path": "internal/distributor/mock_gen.go",
+            "symbol": "MockService"
+          },
+          "methods": []
+        },
+        {
+          "type": "*github.com/reliant-labs/ranger/internal/distributor.forgeMiddlewareService",
+          "source": {
+            "path": "internal/distributor/middleware_gen.go",
+            "symbol": "forgeMiddlewareService"
+          },
+          "methods": []
+        },
+        {
+          "type": "*github.com/reliant-labs/ranger/internal/distributor.service",
+          "source": {
+            "path": "internal/distributor/service.go",
+            "symbol": "service"
+          },
+          "methods": []
+        }
+      ]
+    },
+    {
+      "id": "HTTPClient",
+      "name": "HTTPClient",
+      "kind": "provider",
+      "type": "*net/http.Client",
+      "source": {
+        "path": "internal/app/providers.go",
+        "symbol": "NewHTTPClient"
+      },
+      "methods": [],
+      "implementation_candidates": []
+    },
+    {
+      "id": "Jobs",
+      "name": "Jobs",
+      "kind": "component",
+      "type": "*github.com/reliant-labs/ranger/internal/handlers/jobs.Service",
+      "source": {
+        "path": "internal/handlers/jobs/service.go",
+        "symbol": "New"
+      },
+      "methods": [],
+      "implementation_candidates": []
+    },
+    {
+      "id": "ORM",
+      "name": "ORM",
+      "kind": "provider",
+      "type": "*github.com/reliant-labs/forge/pkg/orm.Client",
+      "source": {
+        "path": "internal/app/providers.go",
+        "symbol": "NewORM"
+      },
+      "methods": [],
+      "implementation_candidates": []
+    },
+    {
+      "id": "Pprof",
+      "name": "Pprof",
+      "kind": "provider",
+      "type": "*github.com/reliant-labs/forge/pkg/serverkit.Pprof",
+      "source": {
+        "path": "internal/app/providers.go",
+        "symbol": "NewPprof"
+      },
+      "methods": [],
+      "implementation_candidates": []
+    },
+    {
+      "id": "Sessions",
+      "name": "Sessions",
+      "kind": "provider",
+      "type": "*github.com/reliant-labs/ranger/internal/app.Sessions",
+      "source": {
+        "path": "internal/app/providers.go",
+        "symbol": "NewSessions"
+      },
+      "methods": [],
+      "implementation_candidates": []
+    },
+    {
+      "id": "Store",
+      "name": "Store",
+      "kind": "component",
+      "type": "github.com/reliant-labs/ranger/internal/store.Service",
+      "source": {
+        "path": "internal/store/service.go",
+        "symbol": "New"
+      },
+      "methods": [],
+      "implementation_candidates": [
+        {
+          "type": "*github.com/reliant-labs/ranger/internal/store.MockService",
+          "source": {
+            "path": "internal/store/mock_gen.go",
+            "symbol": "MockService"
+          },
+          "methods": []
+        },
+        {
+          "type": "*github.com/reliant-labs/ranger/internal/store.forgeMiddlewareService",
+          "source": {
+            "path": "internal/store/middleware_gen.go",
+            "symbol": "forgeMiddlewareService"
+          },
+          "methods": []
+        },
+        {
+          "type": "*github.com/reliant-labs/ranger/internal/store.service",
+          "source": {
+            "path": "internal/store/service.go",
+            "symbol": "service"
+          },
+          "methods": []
+        }
+      ]
+    },
+    {
+      "id": "Tasks",
+      "name": "Tasks",
+      "kind": "component",
+      "type": "*github.com/reliant-labs/ranger/internal/handlers/tasks.Service",
+      "source": {
+        "path": "internal/handlers/tasks/service.go",
+        "symbol": "New"
+      },
+      "methods": [],
+      "implementation_candidates": []
+    },
+    {
+      "id": "UserAuth",
+      "name": "UserAuth",
+      "kind": "provider",
+      "type": "*github.com/reliant-labs/ranger/internal/app.UserAuth",
+      "source": {
+        "path": "internal/app/providers.go",
+        "symbol": "NewUserAuth"
+      },
+      "methods": [],
+      "implementation_candidates": []
+    },
+    {
+      "id": "UserChain",
+      "name": "UserChain",
+      "kind": "provider",
+      "type": "*github.com/reliant-labs/ranger/internal/app.UserChain",
+      "source": {
+        "path": "internal/app/providers.go",
+        "symbol": "NewUserChain"
+      },
+      "methods": [],
+      "implementation_candidates": []
+    },
+    {
+      "id": "UserRoutes",
+      "name": "UserRoutes",
+      "kind": "route_set",
+      "type": "",
+      "source": {
+        "path": "",
+        "line": 0
+      },
+      "methods": [],
+      "implementation_candidates": []
+    }
+  ],
+  "bindings": [
+    {
+      "consumer": "Assigner",
+      "field": "Store",
+      "interface": "github.com/reliant-labs/ranger/internal/assigner.Store",
+      "methods": [],
+      "candidates": [
+        "Store"
+      ],
+      "providers": [
+        "Store"
+      ],
+      "resolution": "composition_expression"
+    },
+    {
+      "consumer": "Assignments",
+      "field": "Distributor",
+      "interface": "github.com/reliant-labs/ranger/internal/distributor.Service",
+      "methods": [],
+      "candidates": [
+        "Distributor"
+      ],
+      "providers": [
+        "Distributor"
+      ],
+      "resolution": "composition_expression"
+    },
+    {
+      "consumer": "Assignments",
+      "field": "Store",
+      "interface": "github.com/reliant-labs/ranger/internal/store.Service",
+      "methods": [],
+      "candidates": [
+        "Store"
+      ],
+      "providers": [
+        "Store"
+      ],
+      "resolution": "composition_expression"
+    },
+    {
+      "consumer": "DB",
+      "field": "Ctx",
+      "interface": "context.Context",
+      "methods": [],
+      "candidates": [],
+      "providers": [],
+      "resolution": "unresolved"
+    },
+    {
+      "consumer": "Distributor",
+      "field": "Store",
+      "interface": "github.com/reliant-labs/ranger/internal/distributor.Store",
+      "methods": [],
+      "candidates": [
+        "Store"
+      ],
+      "providers": [
+        "Store"
+      ],
+      "resolution": "composition_expression"
+    },
+    {
+      "consumer": "Jobs",
+      "field": "DB",
+      "interface": "github.com/reliant-labs/forge/pkg/orm.Context",
+      "methods": [],
+      "candidates": [
+        "ORM"
+      ],
+      "providers": [
+        "ORM"
+      ],
+      "resolution": "composition_expression"
+    },
+    {
+      "consumer": "Jobs",
+      "field": "Store",
+      "interface": "github.com/reliant-labs/ranger/internal/store.Service",
+      "methods": [],
+      "candidates": [
+        "Store"
+      ],
+      "providers": [
+        "Store"
+      ],
+      "resolution": "composition_expression"
+    },
+    {
+      "consumer": "Store",
+      "field": "DB",
+      "interface": "github.com/reliant-labs/ranger/internal/store.Database",
+      "methods": [],
+      "candidates": [
+        "ORM"
+      ],
+      "providers": [
+        "ORM"
+      ],
+      "resolution": "composition_expression"
+    },
+    {
+      "consumer": "Tasks",
+      "field": "Store",
+      "interface": "github.com/reliant-labs/ranger/internal/store.Service",
+      "methods": [],
+      "candidates": [
+        "Store"
+      ],
+      "providers": [
+        "Store"
+      ],
+      "resolution": "composition_expression"
+    },
+    {
+      "consumer": "UserAuth",
+      "field": "Enrich",
+      "interface": "github.com/reliant-labs/ranger/pkg/middleware.ClaimsEnricher",
+      "methods": [],
+      "candidates": [],
+      "providers": [],
+      "resolution": "unresolved"
+    }
+  ],
+  "clients": [],
+  "diagnostics": [
+    {
+      "code": "binding_unresolved",
+      "component": "DB.Ctx",
+      "source": {
+        "path": "internal/app/providers.go",
+        "symbol": "NewDB"
+      }
+    },
+    {
+      "code": "binding_unresolved",
+      "component": "UserAuth.Enrich",
+      "source": {
+        "path": "internal/app/providers.go",
+        "symbol": "NewUserAuth"
+      }
+    },
+    {
+      "code": "bundle_method_sets_omitted",
+      "source": {
+        "path": "",
+        "line": 0
+      }
+    },
+    {
+      "code": "coverage_generated_routes_and_registered_clients_only",
+      "source": {
+        "path": "",
+        "line": 0
+      }
+    }
+  ]
+}

@@ -1,0 +1,21 @@
+Ranger
+Copyright 2026 The Ranger Authors
+
+Ranger is an independent, open-source implementation of an auto-sharding
+service, inspired by Slicer:
+
+  Atul Adya, Daniel Myers, Jon Howell, Jeremy Elson, Colin Meek,
+  Vishesh Khemani, Stefan Fulger, Pan Gu, Lakshminath Bhuvanagiri,
+  Jason Hunter, Roberto Peon, Larry Kai, Alexander Shraer, Arif Merchant,
+  and Kfir Lev-Ari.
+  "Slicer: Auto-Sharding for Datacenter Applications."
+  12th USENIX Symposium on Operating Systems Design and Implementation
+  (OSDI '16), 2016, pp. 739-753.
+  https://www.usenix.org/conference/osdi16/technical-sessions/presentation/adya
+
+Ranger's design and its weighted-move balancing algorithm follow the paper's
+published description. Ranger contains no Google source code and is not
+affiliated with or endorsed by Google. "Slicer" is a name used by Google for
+its internal system.
+
+Licensed under the Apache License, Version 2.0; see LICENSE.

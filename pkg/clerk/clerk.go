@@ -1,0 +1,232 @@
+// Package clerk is Ranger's client-side router (the paper's Clerk): given an
+// application key it says which server task, and which replicas, currently
+// serve it.
+//
+//	ck, err := clerk.New(clerk.Config{Config: rangerclient.Config{
+//		Target: "https://ranger.example.com",
+//		APIKey: key,
+//		Job:    rangerclient.Job{Namespace: "prod", Name: "kvcache"},
+//	}})
+//	if err != nil { ... }
+//	if err := ck.Start(ctx); err != nil { ... }
+//	defer ck.Close()
+//	if err := ck.Ready(ctx); err != nil { ... } // first assignment received
+//	route, ok := ck.RouteString("user:42")
+//	// send the request to route.Address
+//
+// The lifecycle is New (validate, no network), Start (follow the assignment in
+// the background), Close; the Slicelet has the same shape.
+//
+// A Clerk follows the job's assignment in the background and routes from a
+// local copy, so Route never touches the network. It fails static: if Ranger
+// is unreachable, routing continues on the last assignment received, for as
+// long as the process lives. Routing is advisory — a stale route at worst
+// reaches a task that no longer owns the key, which the task (via
+// slicelet.Owns) can bounce. A Clerk is safe for concurrent use.
+package clerk
+
+import (
+	"context"
+	"math/rand/v2"
+	"sync/atomic"
+
+	"github.com/reliant-labs/ranger/pkg/keyspace"
+	"github.com/reliant-labs/ranger/pkg/rangerclient"
+)
+
+// Replica is one task serving a slice.
+type Replica struct {
+	TaskID  keyspace.TaskID
+	Address string
+	Zone    string
+	// Since is the generation from which the task has continuously held the
+	// slice.
+	Since uint64
+}
+
+// Route is where a key should be sent.
+type Route struct {
+	// Key is the slice key the route is for.
+	Key keyspace.Key
+	// TaskID and Address identify the replica chosen by the Picker.
+	TaskID  keyspace.TaskID
+	Address string
+	// Replicas lists every replica serving the key's slice, in assignment
+	// order, including the chosen one, so callers can fail over. The slice is
+	// shared and must not be modified.
+	Replicas []Replica
+	// Generation is the assignment generation the route was computed from.
+	Generation uint64
+}
+
+// Picker chooses which of a slice's replicas serves key. It returns an index
+// into replicas (never empty; a one-replica slice does not call the Picker).
+// It must be safe for concurrent use and fast, as it runs on every Route.
+// An out-of-range result falls back to a random replica. replicas is shared
+// and must not be modified or retained.
+//
+// A power-of-two-choices picker, for example, samples two replicas and
+// returns the one with fewer outstanding requests from counters the
+// application keeps.
+type Picker func(key keyspace.Key, replicas []Replica) int
+
+// UniformRandom is the default Picker: every replica is equally likely.
+func UniformRandom(_ keyspace.Key, replicas []Replica) int { return rand.IntN(len(replicas)) }
+
+// Config configures a Clerk. The embedded rangerclient.Config supplies the
+// connection settings; set Prehashed there if the job uses PREHASHED keys.
+type Config struct {
+	rangerclient.Config
+	// Picker chooses among a slice's replicas. Nil means UniformRandom.
+	Picker Picker
+}
+
+// Clerk routes keys to tasks. Create one with New, Start it and share it.
+type Clerk struct {
+	watcher *rangerclient.Watcher
+	picker  Picker
+	table   atomic.Pointer[table]
+}
+
+// table is the routing view of one assignment, built once when it arrives so
+// that Route allocates nothing.
+type table struct {
+	gen      uint64
+	assign   *keyspace.Assignment
+	starts   []uint64
+	replicas [][]Replica
+}
+
+func buildTable(a *keyspace.Assignment) *table {
+	t := &table{
+		gen:      a.Generation,
+		assign:   a,
+		starts:   make([]uint64, len(a.Slices)),
+		replicas: make([][]Replica, len(a.Slices)),
+	}
+	for i, s := range a.Slices {
+		t.starts[i] = s.Start
+		reps := make([]Replica, len(s.Replicas))
+		for j, r := range s.Replicas {
+			task := a.Tasks[r.Task]
+			reps[j] = Replica{TaskID: r.Task, Address: task.Address, Zone: task.Zone, Since: r.Since}
+		}
+		t.replicas[i] = reps
+	}
+	return t
+}
+
+// find returns the index of the slice containing k.
+func (t *table) find(k uint64) int {
+	lo, hi := 0, len(t.starts) // first start > k
+	for lo < hi {
+		m := int(uint(lo+hi) >> 1)
+		if t.starts[m] > k {
+			hi = m
+		} else {
+			lo = m + 1
+		}
+	}
+	return lo - 1
+}
+
+// New validates cfg and returns a Clerk. It does not touch the network; call
+// Start. Until the first assignment arrives (see Ready) Route reports
+// ok == false.
+func New(cfg Config) (*Clerk, error) {
+	w, err := rangerclient.NewWatcher(cfg.Config)
+	if err != nil {
+		return nil, err
+	}
+	c := &Clerk{watcher: w, picker: cfg.Picker}
+	if c.picker == nil {
+		c.picker = UniformRandom
+	}
+	w.OnApply(func(_, cur *keyspace.Assignment) { c.table.Store(buildTable(cur)) })
+	return c, nil
+}
+
+// Start begins following the job's assignment in the background and returns
+// at once; it does not wait for the first assignment (see Ready) and does not
+// fail if the server is unreachable. The Clerk stops when ctx is done or
+// Close is called. Start may be called once.
+//
+// ctx MUST outlive the Clerk. It is the lifetime of the background watch, not
+// a timeout for Start: do not pass a request-scoped or short-lived context.
+// Cancelling it before Close does not break routing (the last assignment keeps
+// being served) but the assignment silently stops updating, so a warning is
+// logged once when it happens.
+func (c *Clerk) Start(ctx context.Context) error { return c.watcher.Start(ctx) }
+
+// WaitGeneration blocks until the Clerk's assignment is at least generation
+// gen, without polling; use it to wait for a route change you know is coming.
+// It returns nil at once if the Clerk is already there, ctx.Err() if ctx ends
+// first, and rangerclient.ErrClosed if the Clerk stops updating (Close, or a
+// cancelled Start context) before reaching gen.
+func (c *Clerk) WaitGeneration(ctx context.Context, gen uint64) error {
+	return c.watcher.WaitGeneration(ctx, gen)
+}
+
+// Close stops following the assignment and waits for the background watch to
+// end. Routing keeps working on the last assignment received. Close is
+// idempotent, and valid without Start.
+func (c *Clerk) Close() { c.watcher.Close() }
+
+// Ready blocks until the first assignment has been received, ctx is done, or
+// the Clerk is closed first (rangerclient.ErrClosed). Until then Route
+// reports ok == false.
+func (c *Clerk) Ready(ctx context.Context) error { return c.watcher.Ready(ctx) }
+
+// Route returns where to send the application key key. The key is hashed
+// with the job's hash function; it panics on a Prehashed Clerk, where only
+// RouteKey is valid. ok is false until the first assignment arrives.
+func (c *Clerk) Route(key []byte) (Route, bool) { return c.route(c.watcher.Hash(key)) }
+
+// RouteString is Route for a string key, without copying it.
+func (c *Clerk) RouteString(key string) (Route, bool) { return c.route(c.watcher.HashString(key)) }
+
+// RouteKey is Route for a ready-made slice key: the result of keyspace.Hash,
+// or an application-computed hash on a Prehashed job.
+func (c *Clerk) RouteKey(key keyspace.Key) (Route, bool) { return c.route(key) }
+
+func (c *Clerk) route(k keyspace.Key) (Route, bool) {
+	t := c.table.Load()
+	if t == nil {
+		return Route{}, false
+	}
+	reps := t.replicas[t.find(uint64(k))]
+	i := 0
+	if len(reps) > 1 {
+		if i = c.picker(k, reps); i < 0 || i >= len(reps) {
+			i = rand.IntN(len(reps))
+		}
+	}
+	return Route{Key: k, TaskID: reps[i].TaskID, Address: reps[i].Address, Replicas: reps, Generation: t.gen}, true
+}
+
+// Assignment returns the assignment routes are computed from, or nil before
+// the first. It is immutable.
+func (c *Clerk) Assignment() *keyspace.Assignment {
+	if t := c.table.Load(); t != nil {
+		return t.assign
+	}
+	return nil
+}
+
+// Generation returns the generation of Assignment, 0 before the first.
+func (c *Clerk) Generation() uint64 {
+	if t := c.table.Load(); t != nil {
+		return t.gen
+	}
+	return 0
+}
+
+// OnChange calls fn whenever the assignment changes, as (old, new); old is
+// nil for the first assignment, and fn is called at once if one is already
+// held. Calls are ordered and never concurrent with each other. If fn is
+// slower than assignments arrive, intermediate generations are skipped but
+// each call's old is the previous call's new. fn does not delay routing.
+// The returned function unsubscribes.
+func (c *Clerk) OnChange(fn func(old, new *keyspace.Assignment)) (cancel func()) {
+	return c.watcher.Subscribe(fn)
+}

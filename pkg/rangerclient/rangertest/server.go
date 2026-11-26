@@ -1,0 +1,635 @@
+// Package rangertest is an in-process fake Ranger server for testing code
+// that uses pkg/clerk, pkg/slicelet or pkg/rangerclient.
+//
+// A test pushes assignments with Publish, and can then watch what the SDK did:
+// which heartbeats and load reports arrived, who deregistered. It can also
+// end watch streams (KillStreams) or take the server down and bring it back
+// (Stop, Restart) to exercise the SDK's fail-static behaviour.
+//
+// The fake implements the real wire API over HTTP (Connect), so the code
+// under test uses its production transport.
+package rangertest
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"sync"
+	"time"
+
+	connect "connectrpc.com/connect/v2"
+	"connectrpc.com/connect/v2/connecthttp"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/durationpb"
+
+	assignmentsv1 "github.com/reliant-labs/ranger/gen/services/assignments/v1"
+	"github.com/reliant-labs/ranger/gen/services/assignments/v1/assignmentsv1connect"
+	tasksv1 "github.com/reliant-labs/ranger/gen/services/tasks/v1"
+	"github.com/reliant-labs/ranger/gen/services/tasks/v1/tasksv1connect"
+	"github.com/reliant-labs/ranger/pkg/keyspace"
+	"github.com/reliant-labs/ranger/pkg/rangerclient"
+)
+
+// TB is the part of testing.TB the fake needs; *testing.T and *testing.B
+// satisfy it. Passing nil is allowed: Close is then the caller's job.
+type TB interface {
+	Helper()
+	Cleanup(func())
+}
+
+// Option configures New.
+type Option func(*Server)
+
+// WithAPIKey makes the server reject calls that do not carry key in the
+// X-API-Key header.
+func WithAPIKey(key string) Option { return func(s *Server) { s.apiKey = key } }
+
+// WithHeartbeatInterval sets the interval returned in every
+// HeartbeatResponse (default 50ms, so tests run fast).
+func WithHeartbeatInterval(d time.Duration) Option {
+	return func(s *Server) { s.hbInterval = d }
+}
+
+// WithKeepaliveInterval makes every watch stream send a keepalive (carrying
+// the latest generation and announcing d as the interval) whenever it has
+// been idle for d, like the real server. The default is no keepalives, so
+// tests of a stalled stream (SetLatest) are not redialed by one.
+func WithKeepaliveInterval(d time.Duration) Option {
+	return func(s *Server) { s.kaInterval = d }
+}
+
+// WithManualKeepalives makes watch streams announce d as the keepalive
+// interval but send keepalives only when the test calls SendKeepalive, so a
+// test controls exactly when a client hears one. It overrides
+// WithKeepaliveInterval's automatic sending.
+func WithManualKeepalives(d time.Duration) Option {
+	return func(s *Server) { s.kaInterval, s.kaManual = d, true }
+}
+
+// Server is a fake Ranger server. All methods are safe for concurrent use.
+type Server struct {
+	apiKey     string
+	hbInterval time.Duration
+	kaInterval time.Duration
+	kaManual   bool
+
+	mu      sync.Mutex
+	srv     *httptest.Server
+	addr    string
+	latest  *keyspace.Assignment
+	streams map[*stream]struct{}
+
+	hbErr      error
+	keepalives int
+	superseded bool
+	muted      bool
+	hangHB     bool
+	hangDereg  bool
+	released   chan struct{} // closed and replaced by ReleaseHangs
+	heartbeats []Heartbeat
+	deregs     []*tasksv1.DeregisterRequest
+	watches    []*assignmentsv1.WatchAssignmentRequest
+	notify     chan struct{} // closed and replaced on every recorded event
+}
+
+// Heartbeat is one heartbeat the server received.
+type Heartbeat struct {
+	Request    *tasksv1.HeartbeatRequest
+	ReceivedAt time.Time
+}
+
+// event is one assignment queued for a stream.
+type event struct{ a *keyspace.Assignment }
+
+type stream struct {
+	ka   chan struct{} // manual keepalive requests
+	out  chan event
+	kill chan struct{}
+	once sync.Once
+}
+
+func (st *stream) end() { st.once.Do(func() { close(st.kill) }) }
+
+// New starts a fake server listening on a loopback port. It is closed when
+// tb finishes.
+func New(tb TB, opts ...Option) *Server {
+	s := &Server{
+		hbInterval: 50 * time.Millisecond,
+		streams:    make(map[*stream]struct{}),
+		notify:     make(chan struct{}),
+		released:   make(chan struct{}),
+	}
+	for _, o := range opts {
+		o(s)
+	}
+	l, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		panic(fmt.Sprintf("rangertest: listen: %v", err))
+	}
+	s.addr = l.Addr().String()
+	s.serve(l)
+	if tb != nil {
+		tb.Helper()
+		tb.Cleanup(s.Close)
+	}
+	return s
+}
+
+func (s *Server) serve(l net.Listener) {
+	srv := connect.NewServer(s.authInterceptor)
+	assignmentsv1connect.RegisterAssignmentsServiceHandler(srv, assignmentsHandler{s})
+	tasksv1connect.RegisterTasksServiceHandler(srv, tasksHandler{s})
+	mux := http.NewServeMux()
+	connecthttp.Mount(mux, srv)
+	hs := httptest.NewUnstartedServer(mux)
+	hs.Listener = l
+	hs.Start()
+	s.mu.Lock()
+	s.srv = hs
+	s.mu.Unlock()
+}
+
+func (s *Server) authInterceptor(next connect.ServerFunc) connect.ServerFunc {
+	return func(ctx context.Context, spec connect.Spec, st connect.ServerStream) error {
+		if s.apiKey != "" {
+			info, ok := connect.CallInfoForServerContext(ctx)
+			if !ok || info.RequestHeader().Get(rangerclient.APIKeyHeader) != s.apiKey {
+				return connect.NewError(connect.CodeUnauthenticated, "bad or missing API key")
+			}
+		}
+		return next(ctx, spec, st)
+	}
+}
+
+// URL is the server's base URL, valid across Stop/Restart.
+func (s *Server) URL() string { return "http://" + s.addr }
+
+// Config returns a rangerclient.Config pointed at the server, for job
+// "test/job", with a short backoff so redials are quick and logs discarded.
+// Adjust the result as needed.
+func (s *Server) Config() rangerclient.Config {
+	return rangerclient.Config{
+		Target:  s.URL(),
+		APIKey:  s.apiKey,
+		Job:     rangerclient.Job{Namespace: "test", Name: "job"},
+		Logger:  slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Backoff: rangerclient.Backoff{Initial: 5 * time.Millisecond, Max: 20 * time.Millisecond},
+	}
+}
+
+// Close stops the server for good: no further calls are served and open
+// streams end.
+func (s *Server) Close() { s.Stop() }
+
+// Stop makes the server unreachable (connections refused) and aborts open
+// streams, like a crashed server. Restart brings it back on the same
+// address with its state intact. Stop on a stopped server is a no-op.
+func (s *Server) Stop() {
+	s.mu.Lock()
+	hs := s.srv
+	s.srv = nil
+	s.mu.Unlock()
+	if hs == nil {
+		return
+	}
+	s.KillStreams()
+	hs.CloseClientConnections()
+	hs.Close()
+}
+
+// Restart brings a Stopped server back on its original address. It fails
+// if the port was taken meanwhile.
+func (s *Server) Restart() error {
+	s.mu.Lock()
+	running := s.srv != nil
+	s.mu.Unlock()
+	if running {
+		return nil
+	}
+	l, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", s.addr)
+	if err != nil {
+		return fmt.Errorf("rangertest: restart on %s: %w", s.addr, err)
+	}
+	s.serve(l)
+	return nil
+}
+
+// Publish makes a the server's latest assignment and sends it to every open
+// watch stream. New watchers whose known generation is older receive it on
+// connect.
+func (s *Server) Publish(a *keyspace.Assignment) {
+	s.mu.Lock()
+	s.latest = a
+	s.mu.Unlock()
+	s.Push(a)
+}
+
+// SetLatest makes a the server's latest assignment, which new watch streams
+// and heartbeat responses report, without sending it to open streams. It
+// simulates a watch stream that has stalled.
+func (s *Server) SetLatest(a *keyspace.Assignment) {
+	s.mu.Lock()
+	s.latest = a
+	s.mu.Unlock()
+}
+
+// Push sends a to every open watch stream as-is, without making it the
+// latest assignment. Use it to deliver stale or out-of-order generations.
+func (s *Server) Push(a *keyspace.Assignment) {
+	s.mu.Lock()
+	targets := make([]*stream, 0, len(s.streams))
+	for st := range s.streams {
+		targets = append(targets, st)
+	}
+	s.mu.Unlock()
+	s.mu.Lock()
+	muted := s.muted
+	s.mu.Unlock()
+	if muted {
+		return
+	}
+	for _, st := range targets {
+		select {
+		case st.out <- event{a: a}:
+		case <-st.kill:
+		}
+	}
+}
+
+// MuteStreams makes open and future watch streams send nothing at all (no
+// assignments, no keepalives) while muted, though they stay open: a stream
+// that has silently died. Unmute resumes it; assignments published while
+// muted are not replayed to streams that were open.
+func (s *Server) MuteStreams(muted bool) {
+	s.mu.Lock()
+	s.muted = muted
+	s.mu.Unlock()
+}
+
+// SupersedeHeartbeats makes every Heartbeat answer superseded=true without
+// applying it, as the real server does for an incarnation that a newer one
+// replaced (false restores normal service). The heartbeats are still
+// recorded.
+func (s *Server) SupersedeHeartbeats(superseded bool) {
+	s.mu.Lock()
+	s.superseded = superseded
+	s.mu.Unlock()
+}
+
+// HangHeartbeats makes Heartbeat block, after recording the request, until
+// the caller gives up or ReleaseHangs is called (false stops hanging new
+// calls), like a replica that accepted the call and then stalled.
+func (s *Server) HangHeartbeats(hang bool) {
+	s.mu.Lock()
+	s.hangHB = hang
+	s.mu.Unlock()
+}
+
+// HangDeregistrations is HangHeartbeats for Deregister.
+func (s *Server) HangDeregistrations(hang bool) {
+	s.mu.Lock()
+	s.hangDereg = hang
+	s.mu.Unlock()
+}
+
+// ReleaseHangs unblocks every call currently held by HangHeartbeats or
+// HangDeregistrations.
+func (s *Server) ReleaseHangs() {
+	s.mu.Lock()
+	close(s.released)
+	s.released = make(chan struct{})
+	s.mu.Unlock()
+}
+
+// Latest returns the most recently Published assignment, or nil.
+func (s *Server) Latest() *keyspace.Assignment {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.latest
+}
+
+// KillStreams ends every open watch stream cleanly, as a draining server
+// does. Clients are expected to redial.
+func (s *Server) KillStreams() {
+	s.mu.Lock()
+	for st := range s.streams {
+		st.end()
+	}
+	s.mu.Unlock()
+}
+
+// FailHeartbeats makes Heartbeat return err (nil restores normal service).
+// Failed heartbeats are still recorded.
+func (s *Server) FailHeartbeats(err error) {
+	s.mu.Lock()
+	s.hbErr = err
+	s.mu.Unlock()
+}
+
+// SetHeartbeatInterval changes the interval returned from now on.
+func (s *Server) SetHeartbeatInterval(d time.Duration) {
+	s.mu.Lock()
+	s.hbInterval = d
+	s.mu.Unlock()
+}
+
+// Heartbeats returns every heartbeat received so far, oldest first.
+func (s *Server) Heartbeats() []Heartbeat {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]Heartbeat(nil), s.heartbeats...)
+}
+
+// Deregistrations returns every Deregister request received so far.
+func (s *Server) Deregistrations() []*tasksv1.DeregisterRequest {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]*tasksv1.DeregisterRequest(nil), s.deregs...)
+}
+
+// WatchRequests returns every WatchAssignment request received so far; the
+// KnownGeneration and KnownJobId of each show what the client resumed from.
+func (s *Server) WatchRequests() []*assignmentsv1.WatchAssignmentRequest {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]*assignmentsv1.WatchAssignmentRequest(nil), s.watches...)
+}
+
+// KeepalivesSent is how many keepalives the server has sent across all watch
+// streams (see WithKeepaliveInterval).
+func (s *Server) KeepalivesSent() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.keepalives
+}
+
+// OpenStreams is the number of watch streams currently open.
+func (s *Server) OpenStreams() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.streams)
+}
+
+// WaitFor blocks until cond, evaluated whenever the server records an event
+// (heartbeat, deregistration, watch request, stream open or close), reports
+// true, or ctx ends. It is how tests wait without sleeping.
+func (s *Server) WaitFor(ctx context.Context, cond func() bool) error {
+	for {
+		s.mu.Lock()
+		ch := s.notify
+		s.mu.Unlock()
+		if cond() {
+			return nil
+		}
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			return fmt.Errorf("rangertest: condition not met: %w", ctx.Err())
+		}
+	}
+}
+
+// WaitHeartbeats blocks until at least n heartbeats have been received.
+func (s *Server) WaitHeartbeats(ctx context.Context, n int) ([]Heartbeat, error) {
+	err := s.WaitFor(ctx, func() bool { return len(s.Heartbeats()) >= n })
+	return s.Heartbeats(), err
+}
+
+// WaitStreams blocks until exactly n watch streams are open.
+func (s *Server) WaitStreams(ctx context.Context, n int) error {
+	return s.WaitFor(ctx, func() bool { return s.OpenStreams() == n })
+}
+
+// WaitWatchRequests blocks until at least n watch requests were received.
+func (s *Server) WaitWatchRequests(ctx context.Context, n int) error {
+	return s.WaitFor(ctx, func() bool { return len(s.WatchRequests()) >= n })
+}
+
+// WaitDeregistrations blocks until at least n Deregister calls arrived.
+func (s *Server) WaitDeregistrations(ctx context.Context, n int) error {
+	return s.WaitFor(ctx, func() bool { return len(s.Deregistrations()) >= n })
+}
+
+// signal wakes WaitFor callers; s.mu must be held.
+func (s *Server) signal() {
+	close(s.notify)
+	s.notify = make(chan struct{})
+}
+
+type assignmentsHandler struct{ s *Server }
+
+func (h assignmentsHandler) GetAssignment(context.Context, *assignmentsv1.GetAssignmentRequest) (*assignmentsv1.GetAssignmentResponse, error) {
+	a := h.s.Latest()
+	if a == nil {
+		return nil, connect.NewError(connect.CodeNotFound, "no assignment yet")
+	}
+	p, err := a.ToProto()
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInternal, err.Error())
+	}
+	return &assignmentsv1.GetAssignmentResponse{Assignment: p}, nil
+}
+
+func (h assignmentsHandler) WatchAssignment(ctx context.Context, req *assignmentsv1.WatchAssignmentRequest, out assignmentsv1connect.AssignmentsServiceWatchAssignmentServerStream) error {
+	s := h.s
+	st := &stream{ka: make(chan struct{}, 64), out: make(chan event, 1024), kill: make(chan struct{})}
+	s.mu.Lock()
+	s.streams[st] = struct{}{}
+	s.watches = append(s.watches, proto.Clone(req).(*assignmentsv1.WatchAssignmentRequest))
+	latest, interval, manual := s.latest, s.kaInterval, s.kaManual
+	s.signal()
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		delete(s.streams, st)
+		s.signal()
+		s.mu.Unlock()
+	}()
+
+	if err := out.SendHeaders(); err != nil {
+		return err
+	}
+	// Same rule as the real server: send the current assignment when the
+	// caller holds another job's, or an older generation.
+	if latest != nil && ((req.GetKnownJobId() != "" && req.GetKnownJobId() != latest.JobID) || latest.Generation > req.GetKnownGeneration()) {
+		if err := s.sendAssignment(out, latest); err != nil {
+			return err
+		}
+	}
+	// A keepalive is due one interval after the last message of any kind, so
+	// the timer is re-armed after every send: a ticker plus an elapsed-time
+	// check would skip a tick that lands a hair early and double the gap.
+	var tick <-chan time.Time
+	var idle *time.Timer
+	if interval > 0 && !manual {
+		idle = time.NewTimer(interval)
+		defer idle.Stop()
+		tick = idle.C
+	}
+	rearm := func() {
+		if idle != nil {
+			idle.Reset(interval)
+		}
+	}
+	for {
+		select {
+		case ev := <-st.out:
+			if err := s.sendAssignment(out, ev.a); err != nil {
+				return err
+			}
+			if idle != nil && !idle.Stop() {
+				select {
+				case <-idle.C:
+				default:
+				}
+			}
+			rearm()
+		case <-st.ka:
+			s.mu.Lock()
+			muted := s.muted
+			s.mu.Unlock()
+			if muted {
+				continue
+			}
+			if err := s.sendKeepalive(out, interval); err != nil {
+				return err
+			}
+			if idle != nil && !idle.Stop() {
+				select {
+				case <-idle.C:
+				default:
+				}
+			}
+			rearm()
+		case <-tick:
+			s.mu.Lock()
+			muted := s.muted
+			s.mu.Unlock()
+			if muted {
+				rearm()
+				continue
+			}
+			if err := s.sendKeepalive(out, interval); err != nil {
+				return err
+			}
+			rearm()
+		case <-st.kill:
+			return nil
+		case <-ctx.Done():
+			return nil
+		}
+	}
+}
+
+// sendKeepalive sends one keepalive carrying the latest generation, and
+// counts it once it is on the wire.
+func (s *Server) sendKeepalive(out assignmentsv1connect.AssignmentsServiceWatchAssignmentServerStream, interval time.Duration) error {
+	s.mu.Lock()
+	latest := s.latest
+	s.mu.Unlock()
+	ka := &assignmentsv1.Keepalive{Interval: durationpb.New(interval)}
+	if latest != nil {
+		ka.LatestGeneration = latest.Generation
+	}
+	if err := out.Send(&assignmentsv1.WatchAssignmentResponse{Event: &assignmentsv1.WatchAssignmentResponse_Keepalive{Keepalive: ka}}); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.keepalives++
+	s.signal()
+	s.mu.Unlock()
+	return nil
+}
+
+// SendKeepalive makes every open watch stream send one keepalive now. It
+// works on any server; WithManualKeepalives makes it the only source. Wait for
+// KeepalivesSent to see it delivered.
+func (s *Server) SendKeepalive() {
+	s.mu.Lock()
+	targets := make([]*stream, 0, len(s.streams))
+	for st := range s.streams {
+		targets = append(targets, st)
+	}
+	s.mu.Unlock()
+	for _, st := range targets {
+		select {
+		case st.ka <- struct{}{}:
+		default:
+		}
+	}
+}
+
+func (s *Server) sendAssignment(out assignmentsv1connect.AssignmentsServiceWatchAssignmentServerStream, a *keyspace.Assignment) error {
+	s.mu.Lock()
+	muted := s.muted
+	s.mu.Unlock()
+	if muted {
+		return nil
+	}
+	p, err := a.ToProto()
+	if err != nil {
+		return connect.NewError(connect.CodeInternal, err.Error())
+	}
+	return out.Send(&assignmentsv1.WatchAssignmentResponse{Event: &assignmentsv1.WatchAssignmentResponse_Assignment{Assignment: p}})
+}
+
+func (assignmentsHandler) ListGenerations(context.Context, *assignmentsv1.ListGenerationsRequest) (*assignmentsv1.ListGenerationsResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "not implemented by rangertest")
+}
+
+func (assignmentsHandler) RequestRebalance(context.Context, *assignmentsv1.RequestRebalanceRequest) (*assignmentsv1.RequestRebalanceResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "not implemented by rangertest")
+}
+
+type tasksHandler struct{ s *Server }
+
+func (h tasksHandler) Heartbeat(ctx context.Context, req *tasksv1.HeartbeatRequest) (*tasksv1.HeartbeatResponse, error) {
+	s := h.s
+	s.mu.Lock()
+	s.heartbeats = append(s.heartbeats, Heartbeat{Request: proto.Clone(req).(*tasksv1.HeartbeatRequest), ReceivedAt: time.Now()})
+	s.signal()
+	hang, released := s.hangHB, s.released
+	s.mu.Unlock()
+	if hang {
+		select {
+		case <-released:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.hbErr != nil {
+		return nil, s.hbErr
+	}
+	resp := &tasksv1.HeartbeatResponse{
+		HeartbeatInterval: durationpb.New(s.hbInterval),
+		TaskTtl:           durationpb.New(3 * s.hbInterval),
+		Superseded:        s.superseded,
+	}
+	if s.latest != nil {
+		resp.LatestGeneration = s.latest.Generation
+	}
+	return resp, nil
+}
+
+func (h tasksHandler) Deregister(ctx context.Context, req *tasksv1.DeregisterRequest) (*tasksv1.DeregisterResponse, error) {
+	s := h.s
+	s.mu.Lock()
+	s.deregs = append(s.deregs, proto.Clone(req).(*tasksv1.DeregisterRequest))
+	s.signal()
+	hang, released := s.hangDereg, s.released
+	s.mu.Unlock()
+	if hang {
+		select {
+		case <-released:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	return &tasksv1.DeregisterResponse{}, nil
+}

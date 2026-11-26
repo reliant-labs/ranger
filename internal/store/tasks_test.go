@@ -1,0 +1,230 @@
+package store_test
+
+import (
+	"errors"
+	"testing"
+	"time"
+
+	"google.golang.org/protobuf/types/known/timestamppb"
+
+	sharedv1 "github.com/reliant-labs/ranger/gen/shared/v1"
+	"github.com/reliant-labs/ranger/internal/store"
+)
+
+func load(gen uint64, start, end uint64, v float64) *sharedv1.LoadReport {
+	now := time.Now()
+	return &sharedv1.LoadReport{
+		Generation:  gen,
+		WindowStart: timestamppb.New(now.Add(-10 * time.Second)),
+		WindowEnd:   timestamppb.New(now),
+		Slices:      []*sharedv1.SliceLoad{{Start: start, End: end, Load: v}},
+	}
+}
+
+func TestHeartbeatUpsertAndChange(t *testing.T) {
+	h := newHarness(t)
+	job := h.seedJob(t, "", "kv", "")
+	in := store.HeartbeatInput{TaskID: "pod-0", Incarnation: "a", Address: "10.0.0.1:80", Capacity: 2, Zone: "z1",
+		Labels: map[string]string{"app": "kv"}, AppliedGeneration: 0}
+
+	res, err := h.st.Heartbeat(h.ctx, job, in, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Joined || !res.Changed || res.IncarnationChanged {
+		t.Errorf("first heartbeat = %+v, want Joined+Changed", res)
+	}
+	if res.Task.State != store.TaskStateActive || res.Task.Capacity != 2 || res.Task.Labels["app"] != "kv" {
+		t.Errorf("stored task = %+v", res.Task)
+	}
+	registered := res.Task.RegisteredAt
+
+	// A plain refresh (and an applied-generation / label change) is not a change.
+	in.AppliedGeneration = 7
+	in.Labels = map[string]string{"app": "kv", "extra": "1"}
+	res, err = h.st.Heartbeat(h.ctx, job, in, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Changed || res.Joined {
+		t.Errorf("refresh = %+v, want no change", res)
+	}
+	if res.Task.AppliedGeneration != 7 || res.Task.Labels["extra"] != "1" || !res.Task.RegisteredAt.Equal(registered) {
+		t.Errorf("refresh stored = %+v (registered_at must not move)", res.Task)
+	}
+
+	for _, tt := range []struct {
+		name   string
+		mutate func(*store.HeartbeatInput)
+	}{
+		{"address", func(i *store.HeartbeatInput) { i.Address = "10.0.0.9:80" }},
+		{"capacity", func(i *store.HeartbeatInput) { i.Capacity = 4 }},
+		{"zone", func(i *store.HeartbeatInput) { i.Zone = "z2" }},
+		{"state", func(i *store.HeartbeatInput) { i.State = store.TaskStateDraining }},
+	} {
+		in2 := in
+		tt.mutate(&in2)
+		res, err := h.st.Heartbeat(h.ctx, job, in2, nil)
+		if err != nil || !res.Changed || res.Joined || res.IncarnationChanged {
+			t.Errorf("%s change = %+v, %v; want Changed only", tt.name, res, err)
+		}
+		in = in2
+	}
+}
+
+func TestHeartbeatIncarnationReplacement(t *testing.T) {
+	h := newHarness(t)
+	job := h.seedJob(t, "", "kv", "")
+	in := store.HeartbeatInput{TaskID: "pod-0", Incarnation: "a", Address: "x:1"}
+	if _, err := h.st.Heartbeat(h.ctx, job, in, load(1, 0, 100, 5)); err != nil {
+		t.Fatal(err)
+	}
+	// Age the row so a reset of registered_at is observable.
+	h.exec(t, `UPDATE tasks SET registered_at = now() - interval '1 hour', last_heartbeat_at = now() - interval '30 seconds'`)
+
+	in.Incarnation = "b"
+	res, err := h.st.Heartbeat(h.ctx, job, in, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Changed || !res.IncarnationChanged || res.Joined {
+		t.Errorf("restart = %+v", res)
+	}
+	if res.PreviousHeartbeatAge < 25*time.Second {
+		t.Errorf("PreviousHeartbeatAge = %v, want ~30s", res.PreviousHeartbeatAge)
+	}
+	if res.Task.Incarnation != "b" || res.Task.RegisteredAt.Before(time.Now().Add(-time.Minute)) {
+		t.Errorf("registered_at not reset: %+v", res.Task)
+	}
+	reports, err := h.st.ListLoadReports(h.ctx, job)
+	if err != nil || len(reports) != 0 {
+		t.Errorf("old incarnation's load report survived: %v, %v", reports, err)
+	}
+
+	tasks, err := h.st.ListTasks(h.ctx, job)
+	if err != nil || len(tasks) != 1 || tasks[0].Incarnation != "b" {
+		t.Errorf("ListTasks = %+v, %v", tasks, err)
+	}
+}
+
+func TestHeartbeatLoadUpsert(t *testing.T) {
+	h := newHarness(t)
+	job := h.seedJob(t, "", "kv", "")
+	in := store.HeartbeatInput{TaskID: "pod-0", Incarnation: "a"}
+
+	if _, err := h.st.Heartbeat(h.ctx, job, in, load(3, 0, 1<<62, 10)); err != nil {
+		t.Fatal(err)
+	}
+	// A heartbeat without a report keeps the previous one.
+	if _, err := h.st.Heartbeat(h.ctx, job, in, nil); err != nil {
+		t.Fatal(err)
+	}
+	reports, err := h.st.ListLoadReports(h.ctx, job)
+	if err != nil || len(reports) != 1 {
+		t.Fatalf("reports = %v, %v", reports, err)
+	}
+	r := reports[0]
+	if r.TaskID != "pod-0" || r.Generation != 3 || len(r.Report.GetSlices()) != 1 || r.Report.GetSlices()[0].GetLoad() != 10 {
+		t.Errorf("report = %+v", r)
+	}
+	if r.WindowEnd.Before(r.WindowStart) || r.Age < 0 || r.Age > time.Minute {
+		t.Errorf("window/age = %v..%v age %v", r.WindowStart, r.WindowEnd, r.Age)
+	}
+
+	// A newer report replaces it: one row per task.
+	if _, err := h.st.Heartbeat(h.ctx, job, in, load(4, 0, 1<<62, 99)); err != nil {
+		t.Fatal(err)
+	}
+	reports, _ = h.st.ListLoadReports(h.ctx, job)
+	if len(reports) != 1 || reports[0].Generation != 4 || reports[0].Report.GetSlices()[0].GetLoad() != 99 {
+		t.Errorf("after replace = %+v", reports)
+	}
+}
+
+func TestHeartbeatValidation(t *testing.T) {
+	h := newHarness(t)
+	job := h.seedJob(t, "", "kv", "")
+	ok := store.HeartbeatInput{TaskID: "t", Incarnation: "i"}
+	for name, tt := range map[string]struct {
+		job string
+		in  store.HeartbeatInput
+		err error
+	}{
+		"unknown job":    {"nope", ok, store.ErrNotFound},
+		"no task":        {job, store.HeartbeatInput{Incarnation: "i"}, store.ErrInvalid},
+		"no incarnation": {job, store.HeartbeatInput{TaskID: "t"}, store.ErrInvalid},
+		"bad state":      {job, store.HeartbeatInput{TaskID: "t", Incarnation: "i", State: "WAT"}, store.ErrInvalid},
+		"neg capacity":   {job, store.HeartbeatInput{TaskID: "t", Incarnation: "i", Capacity: -1}, store.ErrInvalid},
+	} {
+		if _, err := h.st.Heartbeat(h.ctx, tt.job, tt.in, nil); !errors.Is(err, tt.err) {
+			t.Errorf("%s: err = %v, want %v", name, err, tt.err)
+		}
+	}
+	res, err := h.st.Heartbeat(h.ctx, job, ok, nil)
+	if err != nil || res.Task.Capacity != 1 {
+		t.Errorf("default capacity = %+v, %v; want 1", res.Task, err)
+	}
+}
+
+func TestDeregisterIncarnationGuard(t *testing.T) {
+	h := newHarness(t)
+	job := h.seedJob(t, "", "kv", "")
+	in := store.HeartbeatInput{TaskID: "pod-0", Incarnation: "old"}
+	if _, err := h.st.Heartbeat(h.ctx, job, in, load(1, 0, 10, 1)); err != nil {
+		t.Fatal(err)
+	}
+	in.Incarnation = "new"
+	if _, err := h.st.Heartbeat(h.ctx, job, in, load(1, 0, 10, 1)); err != nil {
+		t.Fatal(err)
+	}
+
+	// The dying old process deregisters late: the replacement must survive.
+	if removed, err := h.st.Deregister(h.ctx, job, "pod-0", "old"); err != nil || removed {
+		t.Fatalf("stale deregister = %v, %v; want not removed", removed, err)
+	}
+	if tasks, _ := h.st.ListTasks(h.ctx, job); len(tasks) != 1 {
+		t.Fatalf("replacement was evicted: %v", tasks)
+	}
+	if removed, err := h.st.Deregister(h.ctx, job, "pod-0", "new"); err != nil || !removed {
+		t.Fatalf("deregister = %v, %v; want removed", removed, err)
+	}
+	if removed, _ := h.st.Deregister(h.ctx, job, "pod-0", "new"); removed {
+		t.Error("second deregister reported removed")
+	}
+	if reports, _ := h.st.ListLoadReports(h.ctx, job); len(reports) != 0 {
+		t.Errorf("load report outlived its task: %v", reports)
+	}
+}
+
+func TestDeleteStaleTasks(t *testing.T) {
+	h := newHarness(t)
+	job := h.seedJob(t, "", "kv", "")
+	other := h.seedJob(t, "", "other", "")
+	for _, id := range []string{"dead", "alive"} {
+		if _, err := h.st.Heartbeat(h.ctx, job, store.HeartbeatInput{TaskID: id, Incarnation: "i"}, load(1, 0, 10, 1)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := h.st.Heartbeat(h.ctx, other, store.HeartbeatInput{TaskID: "dead", Incarnation: "i"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	h.exec(t, `UPDATE tasks SET last_heartbeat_at = now() - interval '2 hours' WHERE task_id = 'dead'`)
+
+	n, err := h.st.DeleteStaleTasks(h.ctx, job, time.Now().Add(-time.Hour))
+	if err != nil || n != 1 {
+		t.Fatalf("DeleteStaleTasks = %d, %v; want 1", n, err)
+	}
+	tasks, _ := h.st.ListTasks(h.ctx, job)
+	if len(tasks) != 1 || tasks[0].TaskID != "alive" {
+		t.Errorf("remaining = %+v", tasks)
+	}
+	if reports, _ := h.st.ListLoadReports(h.ctx, job); len(reports) != 1 {
+		t.Errorf("dead task's report not collected: %v", reports)
+	}
+	if others, _ := h.st.ListTasks(h.ctx, other); len(others) != 1 {
+		t.Error("another job's task was deleted")
+	}
+	if tasks[0].HeartbeatAge < 0 || tasks[0].HeartbeatAge > time.Minute {
+		t.Errorf("HeartbeatAge = %v", tasks[0].HeartbeatAge)
+	}
+}
