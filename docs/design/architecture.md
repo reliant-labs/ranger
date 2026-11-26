@@ -113,7 +113,8 @@ tokens (cannot express load-driven split/merge).
   load for a job. `slicelet` (default): the per-slice reports tasks send with
   every heartbeat (table `task_load_reports`, a short history), summed over a
   window — the job's `rebalance_interval`, or `load_source_params.window` —
-  with each task's window anchored at its newest report and one common
+  with one window anchor common to all tasks (the oldest of their newest
+  reports, so no task is compared over a different time span) and one common
   divisor, so keys that moved mid-window add up. Rejected: measuring one
   heartbeat (5s) of load, as v0.1 did — at modest request rates its sampling
   noise exceeds `min_imbalance` and weighted-move chases it forever

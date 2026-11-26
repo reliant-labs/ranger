@@ -222,6 +222,23 @@ func TestProfileDensityPrecisionNextToHotKey(t *testing.T) {
 	}
 }
 
+func TestSampleProfileRequiresCoverage(t *testing.T) {
+	first := keyspace.RangeLoad{Range: keyspace.Range{Start: 0, End: half}, Load: 10}
+	second := keyspace.RangeLoad{Range: keyspace.Range{Start: half, End: keyspace.Size}, Load: 1}
+	if p := NewSampleProfile([]keyspace.RangeLoad{first, second}); p != nil {
+		t.Fatal("legacy reports enabled noise detection")
+	}
+	first.Samples = 100
+	if p := NewSampleProfile([]keyspace.RangeLoad{first, second}); p != nil {
+		t.Fatal("a material part of the load has no counts")
+	}
+	second.Load = 0.01 // a small rounded-to-zero count must not disable it
+	p := NewSampleProfile([]keyspace.RangeLoad{first, second})
+	if p == nil || !near(p.Total(), 100) || p.Load(second.Range) != 0 {
+		t.Fatalf("sample profile = %+v; want only the 100 known samples", p)
+	}
+}
+
 func TestProjectLoadMisalignedSlices(t *testing.T) {
 	// Load was measured against 2 slices; the assignment now has 4.
 	slices := make([]keyspace.Slice, 4)

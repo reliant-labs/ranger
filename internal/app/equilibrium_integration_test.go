@@ -27,7 +27,6 @@ import (
 	"time"
 
 	"google.golang.org/protobuf/types/known/durationpb"
-	"google.golang.org/protobuf/types/known/structpb"
 
 	"github.com/reliant-labs/forge/pkg/testkit"
 
@@ -48,11 +47,11 @@ const (
 	// bound on imbalance is 1.
 	eqKeys  = 100_000
 	eqZipfS = 1.0
-	// eqBatch requests every eqTick: 160,000 requests per second of wall
-	// time, so a task receives ~16,000 requests per one-second round and
-	// sampling noise on the measured imbalance (max over ten tasks,
-	// sqrt(2 ln 10 / 16,000)) is under 2%.
-	eqBatch = 1600
+	// 80,000 requests per wall-clock second. At about 8,000 samples per
+	// task the expected maximum sampling fluctuation is ~2.4%. Keep the
+	// batch small enough that the workload doesn't starve heartbeats on a
+	// two-core runner with the race detector enabled.
+	eqBatch = 800
 	eqTick  = 10 * time.Millisecond
 	// eqRoundTicks ticks make one round, one rebalance_interval (the 1s floor).
 	eqRoundTicks = 100
@@ -92,10 +91,10 @@ func (z *zipf) draw() int {
 // topShare is the probability of the hottest rank.
 func (z *zipf) topShare() float64 { return z.cdf[0] }
 
-func universe(prefix string, n int) []string {
-	keys := make([]string, n)
+func universe(prefix string, n int) []keyspace.Key {
+	keys := make([]keyspace.Key, n)
 	for i := range keys {
-		keys[i] = prefix + strconv.Itoa(i)
+		keys[i] = keyspace.HashString(prefix + strconv.Itoa(i))
 	}
 	return keys
 }
@@ -105,7 +104,7 @@ func universe(prefix string, n int) []string {
 type eqLoop struct {
 	ck   *clerk.Clerk
 	sls  map[string]*slicelet.Slicelet // live tasks only
-	keys []string                      // the current key universe
+	keys []keyspace.Key                // prehashed keys in the current universe
 	z    *zipf
 }
 
@@ -119,11 +118,17 @@ func (l *eqLoop) round(ticks int) (received map[string]int, dropped int) {
 	}
 	tick := time.NewTicker(eqTick)
 	defer tick.Stop()
-	for range ticks {
-		<-tick.C
+	// Measure one wall-clock window, not a fixed number of batches. A late
+	// tick drops a batch instead of silently stretching a "round" across
+	// several real rebalances under CPU contention.
+	deadline := time.Now().Add(time.Duration(ticks) * eqTick)
+	for {
+		if at := <-tick.C; !at.Before(deadline) {
+			break
+		}
 		for range eqBatch {
 			key := l.keys[l.z.draw()]
-			route, ok := l.ck.RouteString(key)
+			route, ok := l.ck.RouteKey(key)
 			if !ok {
 				dropped++
 				continue
@@ -134,7 +139,7 @@ func (l *eqLoop) round(ticks int) (received map[string]int, dropped int) {
 				dropped++
 				continue
 			}
-			sl.RecordLoadString(key, 1)
+			sl.RecordLoadKey(key, 1)
 			received[id]++
 		}
 	}
@@ -164,18 +169,20 @@ func TestEquilibriumClosedLoop(t *testing.T) {
 		t.Fatal(err)
 	}
 	jobs, _ := clients(fr.srv.URL, admin.Key)
-	// Default weighted-move constants (move_churn 9%, min_imbalance 1.05,
-	// 50 bootstrap slices per task), exclusive ownership, and the 1s floor of
-	// rebalance_interval. Nothing is tuned.
-	params, err := structpb.NewStruct(map[string]any{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	// Default weighted-move, exclusive ownership, and the 1s floor of
+	// rebalance_interval. Keep the balancer's defaults to exercise the
+	// noise-aware policy users actually get.
 	created, err := jobs.CreateJob(ctx, &jobsv1.CreateJobRequest{Name: "eq", Spec: &jobsv1.JobSpec{
-		BalancerParams:    params,
 		MinReplicas:       1,
 		MaxReplicas:       1,
 		RebalanceInterval: durationpb.New(time.Second),
+		// The harness's 1s task_ttl (five 200ms heartbeats) is meant for
+		// failover tests. Here a task leaves only by deregistering, and on
+		// a CPU-starved CI runner a 1s TTL let heartbeats that stalled
+		// behind the request generator expire live tasks: membership
+		// flapped and whole rounds moved 100% of the key space, which is
+		// the test harness failing, not the balancer.
+		TaskTtl: durationpb.New(10 * time.Second),
 	}})
 	if err != nil {
 		t.Fatalf("CreateJob: %v", err)
@@ -231,17 +238,11 @@ func TestEquilibriumClosedLoop(t *testing.T) {
 		eqTasks, eqKeys, eqZipfS, eqBatch*int(time.Second/eqTick), eqBatch*eqRoundTicks, 100*z.topShare(), 100.0/eqTasks, bound)
 	loop := &eqLoop{ck: ck, sls: sls, keys: universe("user:", eqKeys), z: z}
 
-	// The e2e target is 1.15, not DefaultCriteria's 1.10. The balancer stops
-	// at its own min_imbalance of 1.05, but what the tasks actually receive
-	// differs from what it projected: load is spread uniformly inside a slice
-	// and is a window old, and ~16,000 requests per task per round add ~1%
-	// of max-over-mean sampling noise. Measured over ten runs, the steady
-	// imbalance sits at 1.02-1.08 and single rounds reach 1.11-1.114, so 1.10
-	// would fail on noise alone while 1.15 leaves a margin and still fails a
-	// system that plateaus (the uniform bootstrap split measures 2.2-2.9).
-	// Steady state is judged at 0.5% churn per round, not the default 0.1%:
-	// near the hysteresis the sampled load flips single slices back and
-	// forth, which measured 0.1-0.75% churn per round.
+	// Keep the 1.15 empirical target: the balancer judges a projection from
+	// the previous observation window, while this test counts live requests
+	// and includes watch propagation. At ~8,000 requests/task, sampling
+	// alone adds ~2.4% to max/mean. The 0.5% steady criterion admits a few
+	// individual bootstrap slices (0.2% each), not another full merge pass.
 	crit := sim.DefaultCriteria()
 	crit.Target = 1.15
 	crit.ChurnEpsilon = 0.005
@@ -251,10 +252,10 @@ func TestEquilibriumClosedLoop(t *testing.T) {
 	// real see-saw, like the 1.3-1.7 swings of an unconverged system,
 	// clears 0.05 easily.
 	crit.SwingDelta = 0.05
-	// holdChurn is what a round after steady state may churn. A late merge or
-	// move round after a quiet stretch costs up to ~1.5% (measured); a system
-	// still reshuffling costs several times that.
-	const holdChurn = 0.03
+	// Even including the extra hold windows, at most 2% may move in any
+	// round and at most one round may exceed the steady threshold. This
+	// allows one residual correction, not recurring 1% merge passes.
+	const holdChurn = 0.02
 
 	var (
 		samples      []sim.Sample
@@ -323,13 +324,20 @@ func TestEquilibriumClosedLoop(t *testing.T) {
 		for range eqHold {
 			record(eqRoundTicks)
 		}
+		var lateCorrections int
 		for i := reached + 1; i < len(samples); i++ {
+			if samples[i].Churn > crit.ChurnEpsilon {
+				lateCorrections++
+			}
 			if samples[i].Imbalance > crit.Target {
 				t.Errorf("%s: imbalance %.3f at round %d, after reaching steady state (target %.2f)", name, samples[i].Imbalance, i, crit.Target)
 			}
 			if samples[i].Churn > holdChurn {
 				t.Errorf("%s: churn %.4f at round %d, after reaching steady state (limit %.4f)", name, samples[i].Churn, i, holdChurn)
 			}
+		}
+		if lateCorrections > 1 {
+			t.Errorf("%s: %d material corrections after steady state, want at most one", name, lateCorrections)
 		}
 		eq = sim.Analyze(samples, disturbances, crit)
 		r := phaseResult{name: name, rounds: len(samples) - first, secondsToReach: stamps[reached].Sub(phaseStart).Seconds()}
@@ -376,13 +384,9 @@ func TestEquilibriumClosedLoop(t *testing.T) {
 	}
 	t.Logf("slicelet-side misrouted records (stale view vs clerk): %d", misrouted)
 
-	// Bounds, from about twenty measured runs: rounds-to-target 1-3 at the 1.15 target
-	// (the first rebalances spend the 9% move budget); rounds-to-steady 3-31
-	// for the skew, 8-20 after the hotspot shift and 2-17 after a task leaves.
-	// Steady state waits out the merge phase, which spends 1% of the key
-	// space a round until slices fall to the 50 per task floor, and that
-	// depends on how many slices bootstrap left (300-700), so it is bounded
-	// by slice count rather than load. The bounds leave 1.5-2x headroom.
+	// Keep the existing convergence bounds. Target should take only a few
+	// rebalances; steady state can take longer because the newly hot
+	// ranges need to be split and measured again before they can move.
 	bounds := []struct{ target, steady int }{{8, 45}, {8, 30}, {8, 30}}
 	for i, r := range results {
 		if r.toTarget < 0 || r.toTarget > bounds[i].target {

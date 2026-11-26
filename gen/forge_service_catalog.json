@@ -1607,6 +1607,10 @@
             {
               "name": "load",
               "kind": "double"
+            },
+            {
+              "name": "samples",
+              "kind": "uint64"
             }
           ]
         },

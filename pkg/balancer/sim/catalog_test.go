@@ -31,18 +31,6 @@ const (
 	maxRecoveryRounds = 8
 )
 
-// noisyDefault reports whether s measures with noise above the default
-// min_imbalance's reach: there weighted-move chases noise (the documented
-// finding), so oscillation is expected and only the churn budget is checked.
-func noisyDefault(s sim.Scenario) bool {
-	if s.Noise == nil {
-		return false
-	}
-	lambda := s.Noise.RequestsPerRound / float64(s.Tasks)
-	return sim.NoiseFloor(s.Tasks, lambda) > weightedmove.DefaultConfig().MinImbalance &&
-		strings.HasPrefix(s.Name, "uniform")
-}
-
 func checkEquilibrium(t *testing.T, s sim.Scenario, res sim.Result, tr *sim.Trace) {
 	t.Helper()
 	cfg := weightedmove.DefaultConfig()
@@ -55,11 +43,6 @@ func checkEquilibrium(t *testing.T, s sim.Scenario, res sim.Result, tr *sim.Trac
 	// No run may beat the lower bound: it would mean the bound is wrong.
 	if res.FinalImbalance < res.LowerBound*(1-1e-9) {
 		t.Errorf("final imbalance %.4f beats the lower bound %.4f", res.FinalImbalance, res.LowerBound)
-	}
-	if noisyDefault(s) {
-		t.Logf("%s: noise above min_imbalance: steady=%d oscillating=%v final=%.3f cumulative churn=%.3f (expected: chases noise)",
-			s.Name, res.RoundsToSteady, res.Oscillating, res.FinalImbalance, res.TotalChurn)
-		return
 	}
 	if res.RoundsToSteady < 0 || res.RoundsToSteady > maxRoundsToSteady {
 		t.Errorf("rounds to steady state %d, want 0..%d", res.RoundsToSteady, maxRoundsToSteady)
@@ -107,7 +90,7 @@ func runCatalog(t *testing.T, scenarios []sim.Scenario) {
 			// weighted-move is never worse than the load-blind baseline,
 			// and clearly better wherever the baseline is skewed and the
 			// bound leaves room.
-			if w.FinalImbalance > u.FinalImbalance*(1+1e-9) && !noisyDefault(s) {
+			if w.FinalImbalance > u.FinalImbalance*(1+1e-9) {
 				t.Errorf("weighted-move %.3f worse than uniform %.3f", w.FinalImbalance, u.FinalImbalance)
 			}
 			if u.FinalImbalance > 1.3 && w.LowerBound < u.FinalImbalance/1.5 && w.FinalImbalance > 0.7*u.FinalImbalance {
@@ -208,37 +191,46 @@ func TestNoiseAboveFloorSettles(t *testing.T) {
 	}
 }
 
-// TestNoiseBelowFloorChases pins the documented finding: at the default
-// min_imbalance (1.05), noise above it keeps weighted-move moving keys every
-// round although the true load is perfectly even. Churn stays inside the
-// budget, but it never stops. If this starts failing, measurement noise is
-// handled (a longer load window, or noise-aware hysteresis): update
-// docs/simulation.md.
-func TestNoiseBelowFloorChases(t *testing.T) {
-	s := sim.Scenario{
-		Name: "uniform-noisy", Tasks: 50, MaxReplicas: 1, Rounds: 40, Workload: sim.Uniform(1e6),
-		Noise: &sim.Noise{RequestsPerRound: 1000 * 50, Seed: 3},
-	}
-	res, _, err := sim.RunScenario(s, wm(t, nil), sim.DefaultCriteria())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if res.RoundsToSteady >= 0 || res.TotalChurn < 0.02 {
-		t.Errorf("default min_imbalance no longer chases noise (steady %d, churn %.4f): update docs/simulation.md and this test",
-			res.RoundsToSteady, res.TotalChurn)
+// TestNoiseAwareIgnoresNoise is the regression test for noise chasing:
+// with measurements sampled at 1,000 and at 100 requests per task per
+// round, a perfectly even job used to be "rebalanced" every round, because
+// the max-of-N sampling noise (about 1.10 and 1.30 at 50 tasks) exceeds
+// min_imbalance 1.05. The default noise-aware balancer must leave it alone;
+// with noise_aware off it still chases, which pins the mechanism.
+func TestNoiseAwareIgnoresNoise(t *testing.T) {
+	for _, perTask := range []float64{1000, 100} {
+		s := sim.Scenario{
+			Name: "uniform-noisy", Tasks: 50, MaxReplicas: 1, Rounds: 40, Workload: sim.Uniform(1e6),
+			Noise: &sim.Noise{RequestsPerRound: perTask * 50, Seed: 3},
+		}
+		res, _, err := sim.RunScenario(s, wm(t, nil), sim.DefaultCriteria())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.RoundsToSteady != 0 || res.TotalChurn > 0.005 || res.Oscillating {
+			t.Errorf("%v req/task: noise-aware default: steady %d, churn %.4f, oscillating %v", perTask, res.RoundsToSteady, res.TotalChurn, res.Oscillating)
+		}
+		blind, _, err := sim.RunScenario(s, wm(t, map[string]any{weightedmove.ParamNoiseAware: false}), sim.DefaultCriteria())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if blind.TotalChurn < 0.02 {
+			t.Errorf("%v req/task: noise_aware=false no longer chases noise (churn %.4f); this test no longer proves the mechanism", perTask, blind.TotalChurn)
+		}
 	}
 }
 
-// TestLongerWindowAveragesNoise: summing more rounds of measurements (the
-// slicelet source's window over rebalance_interval) cuts the churn spent
-// chasing noise, and delays the reaction to a real shift.
+// TestLongerWindowAveragesNoise checks the trade-off: longer observation
+// suppresses noise even without the sample-aware policy, but costs reaction
+// time to a real workload shift.
 func TestLongerWindowAveragesNoise(t *testing.T) {
 	noisy := sim.Scenario{Name: "noisy", Tasks: 20, MaxReplicas: 1, Rounds: 30, Workload: sim.Uniform(1e6),
 		Noise: &sim.Noise{RequestsPerRound: 100 * 20, Seed: 5}}
 	shift := sim.Scenario{Name: "shift", Tasks: 20, MaxReplicas: 1, Rounds: 30, Workload: sim.ShiftingHotspot(9, 15, 0.001, 0.5, 1e6)}
+	legacy := wm(t, map[string]any{weightedmove.ParamNoiseAware: false, weightedmove.ParamMinImprovement: 0.0})
 	run := func(s sim.Scenario, window int) sim.Result {
 		s.WindowRounds = window
-		res, _, err := sim.RunScenario(s, wm(t, nil), sim.DefaultCriteria())
+		res, _, err := sim.RunScenario(s, legacy, sim.DefaultCriteria())
 		if err != nil {
 			t.Fatal(err)
 		}

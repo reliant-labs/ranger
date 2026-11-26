@@ -1,0 +1,67 @@
+package slicelet
+
+import (
+	"math"
+	"testing"
+	"time"
+	"unsafe"
+
+	"github.com/reliant-labs/ranger/pkg/keyspace"
+)
+
+func TestCellIsOneCacheLine(t *testing.T) {
+	if n := unsafe.Sizeof(cell{}); n != 64 {
+		t.Fatalf("cell is %d bytes, want one 64-byte cache line", n)
+	}
+}
+
+func TestCellCountsAdditions(t *testing.T) {
+	var c cell
+	c.add(1.5)
+	c.add(2)
+	if l, n := c.take(); l != 3.5 || n != 2 {
+		t.Fatalf("take = (%v, %d), want (3.5, 2)", l, n)
+	}
+	if l, n := c.take(); l != 0 || n != 0 {
+		t.Fatalf("take after reset = (%v, %d), want zero", l, n)
+	}
+}
+
+func TestDisjointSplitsSamplesLikeLoad(t *testing.T) {
+	// [0,100) carries 10 load / 4 samples; [50,150) carries 6 / 2. The
+	// pieces are [0,50), [50,100), [100,150), each half of its source.
+	got := disjoint([]keyspace.RangeLoad{
+		{Range: keyspace.Range{Start: 0, End: 100}, Load: 10, Samples: 4},
+		{Range: keyspace.Range{Start: 50, End: 150}, Load: 6, Samples: 2},
+	})
+	want := []keyspace.RangeLoad{
+		{Range: keyspace.Range{Start: 0, End: 50}, Load: 5, Samples: 2},
+		{Range: keyspace.Range{Start: 50, End: 100}, Load: 8, Samples: 3},
+		{Range: keyspace.Range{Start: 100, End: 150}, Load: 3, Samples: 1},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	var load, samples float64
+	for i := range got {
+		if got[i].Range != want[i].Range || math.Abs(got[i].Load-want[i].Load) > 1e-9 || math.Abs(got[i].Samples-want[i].Samples) > 1e-9 {
+			t.Errorf("piece %d = %+v, want %+v", i, got[i], want[i])
+		}
+		load, samples = load+got[i].Load, samples+got[i].Samples
+	}
+	if math.Abs(load-16) > 1e-9 || math.Abs(samples-6) > 1e-9 {
+		t.Errorf("totals %v / %v not conserved, want 16 / 6", load, samples)
+	}
+}
+
+func TestLoadReportRoundsSamples(t *testing.T) {
+	r := loadReport(1, []keyspace.RangeLoad{
+		{Range: keyspace.Range{Start: 0, End: 10}, Load: 1, Samples: 2.4},
+		{Range: keyspace.Range{Start: 10, End: 20}, Load: 1, Samples: 2.6},
+		{Range: keyspace.Range{Start: 20, End: 30}, Load: 1},
+	}, time.Time{}, time.Time{})
+	got := []uint64{r.Slices[0].Samples, r.Slices[1].Samples, r.Slices[2].Samples}
+	if got[0] != 2 || got[1] != 3 || got[2] != 0 {
+		t.Fatalf("samples %v, want [2 3 0]", got)
+	}
+}

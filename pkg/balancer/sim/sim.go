@@ -62,7 +62,9 @@ type Config struct {
 // Noise models load measurement as counting requests in a window: each
 // replica of each slice reports a Poisson-distributed number of requests
 // whose mean is its true share of RequestsPerRound, rather than its exact
-// load. A round is one rebalance_interval, which is also the control plane's
+// load, and reports that count as the range's sample count
+// (keyspace.RangeLoad.Samples), as a Slicelet does. Without Noise samples are
+// unknown (0). A round is one rebalance_interval, which is also the control plane's
 // default load window, so RequestsPerRound is the job's request rate times
 // rebalance_interval. Low request rates make measurements noisy; a balancer with
 // hysteresis should not chase that noise.
@@ -282,11 +284,11 @@ func measure(a *keyspace.Assignment, live map[keyspace.TaskID]keyspace.Task, w W
 		share := w.Load(round, r) / float64(len(s.Replicas))
 		for _, rep := range s.Replicas {
 			if _, ok := live[rep.Task]; ok {
-				load := share
+				rl := keyspace.RangeLoad{Range: r, Load: share}
 				if smp != nil {
-					load = smp.measure(share, total)
+					rl.Load, rl.Samples = smp.measure(share, total)
 				}
-				out = append(out, keyspace.RangeLoad{Range: r, Load: load})
+				out = append(out, rl)
 			}
 		}
 	}
@@ -300,7 +302,9 @@ type measureWindow struct {
 }
 
 // add records one round's measurement and returns what the balancer sees:
-// every measurement in the window, divided by the number of rounds in it.
+// every measurement in the window, its load divided by the number of rounds
+// in it (a per-round rate) and its sample count not (counts over the whole
+// window, as the slicelet load source reports them).
 func (m *measureWindow) add(load []keyspace.RangeLoad) []keyspace.RangeLoad {
 	if m.rounds == 1 {
 		return load
@@ -313,7 +317,7 @@ func (m *measureWindow) add(load []keyspace.RangeLoad) []keyspace.RangeLoad {
 	var out []keyspace.RangeLoad
 	for _, p := range m.past {
 		for _, rl := range p {
-			out = append(out, keyspace.RangeLoad{Range: rl.Range, Load: rl.Load / n})
+			out = append(out, keyspace.RangeLoad{Range: rl.Range, Load: rl.Load / n, Samples: rl.Samples})
 		}
 	}
 	return out

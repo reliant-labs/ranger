@@ -14,6 +14,9 @@ type wslice struct {
 	lo, hi uint64
 	load   float64
 	reps   []int // indexes into state.tasks
+	// samp is how many measurements load sums (state.samples), 0 when
+	// unknown; like load it sums over merges and is re-read on a split.
+	samp float64
 }
 
 func (w *wslice) width() uint64 { return w.hi - w.lo }
@@ -28,11 +31,14 @@ func frac(width uint64) float64 { return float64(width) / float64(keyspace.Size)
 // by their position in the ID-sorted list, so every tie is broken by task ID
 // and a slice's position, never by map order.
 type state struct {
-	tasks  []keyspace.Task
-	capv   []float64
-	prof   *balancer.LoadProfile
-	slices []wslice
-	load   []float64 // raw load per task, equal split among a slice's replicas
+	tasks []keyspace.Task
+	capv  []float64
+	prof  *balancer.LoadProfile
+	// samples is the profile of measurement counts, nil when the reports
+	// carry none (or noise awareness is off): see noise.go.
+	samples *balancer.LoadProfile
+	slices  []wslice
+	load    []float64 // raw load per task, equal split among a slice's replicas
 
 	minReps, maxReps int
 }
@@ -108,8 +114,64 @@ func (s *state) fromPrevious(prev *keyspace.Assignment) (orphaned int) {
 	for i := range s.slices {
 		s.slices[i].load = loads[i]
 	}
+	if s.samples != nil {
+		for i, n := range s.samples.Project(ranges) {
+			s.slices[i].samp = n
+		}
+	}
 	s.recompute()
 	return orphaned
+}
+
+// snapshot is a copy of the working assignment that restore brings back.
+// Replica lists are shared, not copied: every phase replaces a slice's list
+// rather than editing it in place.
+type snapshot struct {
+	slices []wslice
+	load   []float64
+}
+
+func (s *state) snapshot() snapshot {
+	return snapshot{slices: append([]wslice(nil), s.slices...), load: append([]float64(nil), s.load...)}
+}
+
+func (s *state) restore(snap snapshot) {
+	s.slices = snap.slices
+	s.load = snap.load
+}
+
+// materialProgress also accepts a smaller (or equally high) peak with a
+// materially smaller aggregate squared deviation, when phase 4 made moves.
+// A tight churn budget can relieve only some of several tied hot tasks;
+// discarding that round would make staged recovery impossible. In a plateau
+// dominated by one unsplittable key, shuffling its cold tail does not change
+// this normalized spread materially either.
+func (s *state) materialProgress(snap snapshot, before, after, minImprovement float64, moves int) bool {
+	if minImprovement == 0 || before-after >= minImprovement*before {
+		return true
+	}
+	if moves == 0 || after > before+epsilon {
+		return false
+	}
+	oldSpread, newSpread := s.spread(snap.load), s.spread(s.load)
+	return oldSpread > 0 && oldSpread-newSpread >= minImprovement*oldSpread
+}
+
+func (s *state) spread(load []float64) float64 {
+	var sum float64
+	for i, l := range load {
+		sum += l / s.capv[i]
+	}
+	mean := sum / float64(len(load))
+	if mean <= 0 {
+		return 0
+	}
+	var spread float64
+	for i, l := range load {
+		d := l/s.capv[i]/mean - 1
+		spread += d * d
+	}
+	return spread
 }
 
 // recompute rebuilds the per-task loads from scratch, shedding the rounding

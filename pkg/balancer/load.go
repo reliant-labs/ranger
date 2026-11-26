@@ -164,6 +164,37 @@ func (d *density) add(x float64) {
 
 func (d density) value() float64 { return d.sum + d.comp }
 
+// NewSampleProfile projects measurement counts with the same range rules as
+// NewLoadProfile. It returns nil unless counts cover virtually all measured
+// load. Tiny gaps are possible when an SDK rounds a fractional count to zero
+// or a measurement straddles two heartbeats; don't disable job-wide noise
+// detection for those gaps. No counts are inferred for those ranges.
+func NewSampleProfile(load []keyspace.RangeLoad) *LoadProfile {
+	const maxUnknownLoadFraction = 0.01
+	var known, unknown float64
+	counts := make([]keyspace.RangeLoad, 0, len(load))
+	for _, rl := range load {
+		if !rl.Range.Valid() || !(rl.Load >= 0) || math.IsInf(rl.Load, 0) {
+			continue // NewLoadProfile ignores it too
+		}
+		if !(rl.Samples > 0) || math.IsInf(rl.Samples, 0) {
+			unknown += min(rl.Load, MaxRangeLoad)
+			counts = append(counts, keyspace.RangeLoad{Range: rl.Range})
+			continue
+		}
+		known += min(rl.Load, MaxRangeLoad)
+		counts = append(counts, keyspace.RangeLoad{Range: rl.Range, Load: rl.Samples})
+	}
+	if known <= 0 || unknown > maxUnknownLoadFraction*known {
+		return nil
+	}
+	p := NewLoadProfile(counts)
+	if !p.Measured() {
+		return nil
+	}
+	return p
+}
+
 func widthProfile() *LoadProfile {
 	return &LoadProfile{
 		bounds: []uint64{0, keyspace.Size},

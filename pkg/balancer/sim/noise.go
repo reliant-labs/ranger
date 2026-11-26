@@ -20,11 +20,13 @@ func newSampler(n Noise) *sampler {
 // replica would count if total load were RequestsPerRound requests, scaled
 // back into the workload's units so noise-free and noisy runs are
 // comparable.
-func (s *sampler) measure(load, total float64) float64 {
+// It also returns the request count itself: the load report's sample count.
+func (s *sampler) measure(load, total float64) (measured, count float64) {
 	if !(total > 0) || !(load > 0) {
-		return 0
+		return 0, 0
 	}
-	return float64(s.poisson(load/total*s.rate)) * total / s.rate
+	n := float64(s.poisson(load / total * s.rate))
+	return n * total / s.rate, n
 }
 
 // poisson draws from Poisson(lambda): Knuth's method for small means, the

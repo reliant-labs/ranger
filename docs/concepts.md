@@ -226,16 +226,19 @@ tasks and measured load. It works in five phases:
 Parameters go in `JobSpec.balancer_params`; an unknown name is rejected when the
 job is created or updated, not silently ignored.
 
-| Parameter                   | Default | Meaning                                                                                                     |
-| --------------------------- | ------- | ----------------------------------------------------------------------------------------------------------- |
-| `merge_slices_per_task`     | 50      | phase 3 runs while slices/tasks exceeds this                                                                |
-| `split_slices_per_task`     | 150     | phase 5 runs while slices/tasks is below this                                                               |
-| `merge_churn`               | 0.01    | phase 3 budget, fraction of key space                                                                       |
-| `move_churn`                | 0.09    | phase 4 budget, fraction of key space                                                                       |
-| `split_hot_factor`          | 2.0     | split a slice this many times hotter than the mean slice                                                    |
-| `bootstrap_slices_per_task` | 50      | slices per task for a brand-new job                                                                         |
-| `min_imbalance`             | 1.05    | below this, skip phases 3-5 (hysteresis); phase 4 stops once reached                                        |
-| `max_total_slices`          | 300,000 | cap on the job's total slice count, whatever the per-task parameters say (at most `keyspace.MaxWireSlices`) |
+| Parameter                   | Default | Meaning                                                                                                                            |
+| --------------------------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `merge_slices_per_task`     | 50      | phase 3 runs while slices/tasks exceeds this                                                                                       |
+| `split_slices_per_task`     | 150     | phase 5 runs while slices/tasks is below this                                                                                      |
+| `merge_churn`               | 0.01    | phase 3 budget, fraction of key space                                                                                              |
+| `move_churn`                | 0.09    | phase 4 budget, fraction of key space                                                                                              |
+| `split_hot_factor`          | 2.0     | split a slice this many times hotter than the mean slice                                                                           |
+| `bootstrap_slices_per_task` | 50      | slices per task for a brand-new job                                                                                                |
+| `min_imbalance`             | 1.05    | minimum trigger for phases 3–5; with sample counts, phase 4 aims halfway from the effective trigger to 1                           |
+| `noise_aware`               | true    | when load reports carry sample counts, raise the trigger above what sampling noise alone produces, and skip moves decided on noise |
+| `noise_margin`              | 1.5     | how many times the expected noise excess the trigger sits above 1 (0 turns noise awareness off)                                    |
+| `min_improvement`           | 0.01    | minimum relative improvement to keep paid work above the trigger; a move can also reduce overall spread at an unchanged peak       |
+| `max_total_slices`          | 300,000 | cap on the job's total slice count, whatever the per-task parameters say (at most `keyspace.MaxWireSlices`)                        |
 
 The per-task slice parameters (`merge_`, `split_`, `bootstrap_slices_per_task`)
 are capped at 10,000 (`balancer.MaxSlicesPerTask`); a spec outside the bounds
@@ -243,6 +246,13 @@ is refused when it is written (`CreateJob`/`UpdateJob`), never discovered by the
 running balancer.
 
 The first five are the paper's constants; the rest are Ranger's additions.
+The trigger for load-driven work is `max(min_imbalance, 1 + noise_margin ×
+√(2 ln N) × σ)`, σ being the relative sampling noise of one task's load
+(1/√λ for λ requests per task per window). When sample counts are available,
+phase 4 works halfway from the trigger toward 1, so the next round's sampling
+wobble is less likely to trigger it again. A round whose churn-costing work would not improve
+the projected imbalance by `min_improvement` — a job held up by a hot key it
+cannot split — is undone, keeping only free merges and splits.
 The balancer is deterministic (ties break by task ID and key order, never map
 order), which is what makes it testable in the simulator.
 
@@ -285,11 +295,15 @@ price of reacting to a shift later.
 The window matters because a load measurement is a sample. With `RecordLoad(key,
 1)` per request, a task that serves λ requests in a window reports λ ± √λ, so
 even a perfectly even job measures an imbalance of about 1 + √(2 ln N / λ) over
-N tasks — 1.10 at λ = 1,000 for 100 tasks. Whenever that exceeds
-`min_imbalance` (1.05 by default), weighted-move keeps moving keys to chase the
-noise. Keep λ (requests per task per window) in the thousands, or raise
-`min_imbalance` above that floor. [`simulation.md`](simulation.md) has the
-measurements and tuning guidance.
+N tasks — 1.10 at λ = 1,000 for 100 tasks, above `min_imbalance`. Each report
+therefore carries, per range, how many `RecordLoad` calls its load sums
+(`SliceLoad.samples`), and the noise-aware balancer will not act on imbalance
+it cannot tell from that noise. The price is that a job measured from few
+requests is balanced less tightly: at λ = 100 the trigger is about 1.45 for
+100 tasks. A longer window (more requests per window) tightens it. Reports
+from SDKs older than the sample count, and the `prometheus` and `none` load
+sources, carry no counts; for them the trigger is `min_imbalance`.
+[`simulation.md`](simulation.md) has the measurements and tuning guidance.
 
 ## Fail static
 

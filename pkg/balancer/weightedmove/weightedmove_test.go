@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"math/rand"
+	"strings"
 	"testing"
 
 	"github.com/reliant-labs/forge/pkg/testkit"
@@ -74,11 +75,12 @@ func TestParams(t *testing.T) {
 	c, err = ConfigFromParams(balancer.Params{
 		"merge_slices_per_task": 10.0, "split_slices_per_task": 20.0, "merge_churn": 0.5, "move_churn": 0.25,
 		"split_hot_factor": 3.0, "bootstrap_slices_per_task": 7.0, "min_imbalance": 1.5,
+		"noise_aware": false, "noise_margin": 2.5, "min_improvement": 0.2,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c != (Config{10, 20, 0.5, 0.25, 3, 7, 1.5, DefaultMaxTotalSlices}) {
+	if c != (Config{10, 20, 0.5, 0.25, 3, 7, 1.5, false, 2.5, 0.2, DefaultMaxTotalSlices}) {
 		t.Errorf("overrides = %+v", c)
 	}
 	for name, p := range map[string]balancer.Params{
@@ -93,6 +95,10 @@ func TestParams(t *testing.T) {
 		"bootstrap above split": {"bootstrap_slices_per_task": 151.0},
 		"bootstrap zero":        {"bootstrap_slices_per_task": 0.0},
 		"min_imbalance < 1":     {"min_imbalance": 0.9},
+		"noise_aware not bool":  {"noise_aware": 1.0},
+		"negative noise margin": {"noise_margin": -1.0},
+		"huge noise margin":     {"noise_margin": 1000.0},
+		"improvement above 1":   {"min_improvement": 1.5},
 	} {
 		if _, err := New(p); err == nil {
 			t.Errorf("%s: accepted %v", name, p)
@@ -319,7 +325,9 @@ func TestPhase3BudgetAndBounds(t *testing.T) {
 			}
 			return 1
 		})}
-	b := mustNew(t, balancer.Params{"merge_slices_per_task": 10.0, "split_slices_per_task": 10.0, "bootstrap_slices_per_task": 10.0, "min_imbalance": 1.0, "move_churn": 0.0})
+	// min_improvement 0: phase 3 alone improves nothing, and this test is
+	// about its budget (TestImmaterialRoundIsHeld covers the hold).
+	b := mustNew(t, balancer.Params{"merge_slices_per_task": 10.0, "split_slices_per_task": 10.0, "bootstrap_slices_per_task": 10.0, "min_imbalance": 1.0, "move_churn": 0.0, "min_improvement": 0.0})
 	a := balance(t, b, in).Assignment
 	// One paid merge (0.01 of the key space), plus one free merge of the
 	// result with the next same-owner slice; a third would cost another 0.01.
@@ -330,10 +338,45 @@ func TestPhase3BudgetAndBounds(t *testing.T) {
 		t.Errorf("churn %v exceeds the merge budget", churn)
 	}
 	// The merge target is a floor: never merge below it.
-	b = mustNew(t, balancer.Params{"merge_slices_per_task": 49.0, "split_slices_per_task": 49.0, "bootstrap_slices_per_task": 10.0, "min_imbalance": 1.0, "move_churn": 0.0, "merge_churn": 1.0})
+	b = mustNew(t, balancer.Params{"merge_slices_per_task": 49.0, "split_slices_per_task": 49.0, "bootstrap_slices_per_task": 10.0, "min_imbalance": 1.0, "move_churn": 0.0, "merge_churn": 1.0, "min_improvement": 0.0})
 	a = balance(t, b, in).Assignment
 	if got := len(a.Slices); got < 49*2 {
 		t.Errorf("merged below the floor: %d slices", got)
+	}
+}
+
+// TestImmaterialRoundIsHeld: a round whose merges and moves cost churn but
+// do not improve the projected imbalance by min_improvement (and do not
+// reach the trigger) is undone; only free merges and splits remain.
+func TestImmaterialRoundIsHeld(t *testing.T) {
+	// The same layout as TestPhase3BudgetAndBounds: paid merges are
+	// available, nothing a move or merge can do lowers t001's load.
+	tasks := tasksN(2)
+	slices := make([]keyspace.Slice, 100)
+	for i, s := range balancer.EvenStarts(100) {
+		slices[i] = keyspace.Slice{Start: s, Replicas: []keyspace.Replica{{Task: tasks[i%2].ID}}}
+	}
+	prev, _ := balancer.NewAssignment(nil, tasks, slices)
+	in := balancer.Input{Previous: prev, Tasks: tasks, MinReplicas: 1, MaxReplicas: 1,
+		Load: loadOf(prev, func(i int, _ keyspace.Range) float64 {
+			if i >= 96 && i%2 == 1 {
+				return 500
+			}
+			return 1
+		})}
+	params := balancer.Params{"merge_slices_per_task": 10.0, "split_slices_per_task": 10.0, "bootstrap_slices_per_task": 10.0, "min_imbalance": 1.0, "move_churn": 0.0}
+	res := balance(t, mustNew(t, params), in)
+	if churn := keyspace.KeyChurn(prev, res.Assignment); churn != 0 {
+		t.Errorf("an immaterial round moved %v of the key space (%s)", churn, res.Assignment.Stats.Reason)
+	}
+	if !strings.Contains(res.Assignment.Stats.Reason, "held") {
+		t.Errorf("reason %q does not say the round was held", res.Assignment.Stats.Reason)
+	}
+	// With moves allowed the round improves materially and is kept.
+	params["move_churn"] = 0.5
+	res = balance(t, mustNew(t, params), in)
+	if keyspace.KeyChurn(prev, res.Assignment) == 0 || strings.Contains(res.Assignment.Stats.Reason, "held") {
+		t.Errorf("a material round was held (%s)", res.Assignment.Stats.Reason)
 	}
 }
 

@@ -256,7 +256,7 @@ func (c customScenario) build() (sim.Scenario, error) {
 }
 
 // parseParams turns key=value flags into balancer params: numbers become
-// float64 (as JobSpec.balancer_params decodes them), anything else a string.
+// float64, true/false become bool, and all other values stay strings.
 func parseParams(kvs []string) (balancer.Params, error) {
 	p := balancer.Params{}
 	for _, kv := range kvs {
@@ -264,10 +264,15 @@ func parseParams(kvs []string) (balancer.Params, error) {
 		if !ok || k == "" {
 			return nil, fmt.Errorf("--param %q: want key=value", kv)
 		}
-		if f, err := strconv.ParseFloat(v, 64); err == nil {
-			p[k] = f
-		} else {
-			p[k] = v
+		switch v {
+		case "true", "false":
+			p[k] = v == "true"
+		default:
+			if f, err := strconv.ParseFloat(v, 64); err == nil {
+				p[k] = f
+			} else {
+				p[k] = v
+			}
 		}
 	}
 	return p, nil
