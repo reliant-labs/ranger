@@ -146,12 +146,12 @@ control plane. The working example is [`examples/kvcache`](examples/README.md).
 
 ## Pluggable by design
 
-| Seam | Built in | Add your own |
-|---|---|---|
-| **Balancer** (`pkg/balancer`) | `weighted-move` (default), `uniform` | implement `balancer.Balancer`, `balancer.Register` from `init`; select by `JobSpec.balancer` |
-| **Load source** | `slicelet` (reported by servers; default). `prometheus` (per-task utilization, coarser) and `none` are named in `JobSpec` and the design | per job: `JobSpec.load_source` |
-| **Membership source** | `heartbeat` (default); `kubernetes` planned | per job: `JobSpec.membership_source` |
-| **Store** | Postgres, behind `internal/store` | the interface is the seam for etcd or Kubernetes objects |
+| Seam                          | Built in                                                                                                                                 | Add your own                                                                                 |
+| ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| **Balancer** (`pkg/balancer`) | `weighted-move` (default), `uniform`                                                                                                     | implement `balancer.Balancer`, `balancer.Register` from `init`; select by `JobSpec.balancer` |
+| **Load source**               | `slicelet` (reported by servers; default). `prometheus` (per-task utilization, coarser) and `none` are named in `JobSpec` and the design | per job: `JobSpec.load_source`                                                               |
+| **Membership source**         | `heartbeat` (default); `kubernetes` planned                                                                                              | per job: `JobSpec.membership_source`                                                         |
+| **Store**                     | Postgres, behind `internal/store`                                                                                                        | the interface is the seam for etcd or Kubernetes objects                                     |
 
 ## Built with Reliant Forge
 

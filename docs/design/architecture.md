@@ -13,19 +13,19 @@ that are hard to reverse carry their rejected alternatives inline.
 
 ## Vocabulary
 
-| Term | Meaning |
-|---|---|
-| **Job** | One sharded application (e.g. `kvcache`). Owns a config (`JobSpec`) and an assignment history. Scoped by `namespace` so a hosted, multi-tenant Ranger later is a column, not a migration. |
-| **Task** | One server process of a job, identified by `task_id` (stable, e.g. a pod name) plus an `incarnation` (random per process start, so a restart is distinguishable from a heartbeat). Has an `address` and a relative `capacity`. |
-| **SliceKey** | A 63-bit value in `[0, 2^63)`, carried as `uint64` — the hash of an application key. Default hash (`XXH64_63`, versioned) is the low 63 bits of XXH64 (seed 0) over the key bytes, specified with test vectors so non-Go SDKs compute identical values. 63 bits (as in Slicer) keeps every key a non-negative int64 for Postgres and lets `2^63` be a representable exclusive end. Apps may supply pre-hashed SliceKeys (`PREHASHED`). |
-| **Slice** | A contiguous range of the SliceKey space. |
-| **Assignment** | For one job, at one **generation**: a partition of the full key space into slices, each mapped to one or more task replicas. Generations increase by exactly 1 per published assignment. |
-| **Churn** | Fraction of key space (or of load) whose owner set changed between two consecutive generations. |
-| **Imbalance** | `max(task load / task capacity) / mean(task load / task capacity)` over live tasks. |
+| Term           | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Job**        | One sharded application (e.g. `kvcache`). Owns a config (`JobSpec`) and an assignment history. Scoped by `namespace` so a hosted, multi-tenant Ranger later is a column, not a migration.                                                                                                                                                                                                                                              |
+| **Task**       | One server process of a job, identified by `task_id` (stable, e.g. a pod name) plus an `incarnation` (random per process start, so a restart is distinguishable from a heartbeat). Has an `address` and a relative `capacity`.                                                                                                                                                                                                         |
+| **SliceKey**   | A 63-bit value in `[0, 2^63)`, carried as `uint64` — the hash of an application key. Default hash (`XXH64_63`, versioned) is the low 63 bits of XXH64 (seed 0) over the key bytes, specified with test vectors so non-Go SDKs compute identical values. 63 bits (as in Slicer) keeps every key a non-negative int64 for Postgres and lets `2^63` be a representable exclusive end. Apps may supply pre-hashed SliceKeys (`PREHASHED`). |
+| **Slice**      | A contiguous range of the SliceKey space.                                                                                                                                                                                                                                                                                                                                                                                              |
+| **Assignment** | For one job, at one **generation**: a partition of the full key space into slices, each mapped to one or more task replicas. Generations increase by exactly 1 per published assignment.                                                                                                                                                                                                                                               |
+| **Churn**      | Fraction of key space (or of load) whose owner set changed between two consecutive generations.                                                                                                                                                                                                                                                                                                                                        |
+| **Imbalance**  | `max(task load / task capacity) / mean(task load / task capacity)` over live tasks.                                                                                                                                                                                                                                                                                                                                                    |
 
 ### Wire representation of an assignment
 
-An assignment is a sorted list of slice **start** points; slice *i* covers
+An assignment is a sorted list of slice **start** points; slice _i_ covers
 `[start_i, start_{i+1})` and the last slice runs to `2^63` exclusive. The
 first start is always 0. Gaps and overlaps are therefore unrepresentable —
 an invariant held by construction rather than by validation (starts must be
@@ -56,7 +56,7 @@ tokens (cannot express load-driven split/merge).
                    jobs · tasks · task_load_reports · assignments · job_leases · api_keys
 ```
 
-* **Assigner** (`internal/assigner`). Paper: the Assigner. Every replica runs
+- **Assigner** (`internal/assigner`). Paper: the Assigner. Every replica runs
   one; per job, a replica that holds the job's lease drives it. Lease =
   row in `job_leases` with `holder`, `epoch`, `expires_at`; acquired/renewed
   with a conditional UPDATE. Writes of a new generation are fenced on the
@@ -82,7 +82,7 @@ tokens (cannot express load-driven split/merge).
   (`ranger.min_membership_publish_interval`), and an assignment whose encoding
   exceeds `ranger.max_assignment_bytes` is never published
   (`ranger_assignments_oversize`).
-* **Distributor** (`internal/distributor`). Paper: Distributors. Every
+- **Distributor** (`internal/distributor`). Paper: Distributors. Every
   replica serves watches from an in-memory cache of the latest assignment
   per job, refreshed by Postgres `LISTEN ranger_assignments` (payload: job id +
   generation) with a periodic poll as the correctness backstop (NOTIFY is
@@ -101,7 +101,7 @@ tokens (cannot express load-driven split/merge).
   sent gzip-compressed to clients that accept it, under the assignments
   service's own send cap (`ranger.assignments_send_max_bytes`, 64 MiB).
   Deltas are a later optimization; the message has room for them.
-* **Balancer** (`pkg/balancer`). A pure, deterministic function
+- **Balancer** (`pkg/balancer`). A pure, deterministic function
   `(previous assignment, tasks, load, params) → new assignment + stats`.
   Public so users can plug in their own. Built-ins: `weighted-move` (the
   paper's algorithm, default) and `uniform` (equal key-space split, no load —
@@ -109,7 +109,7 @@ tokens (cannot express load-driven split/merge).
   name in `JobSpec.balancer`, with free-form parameters in
   `JobSpec.balancer_params`. Pure functions make every balancer testable in
   a simulator (`ranger sim`, `pkg/balancer/sim`) without a database.
-* **Load sources** (`internal/loadsource`). Interface returning per-slice
+- **Load sources** (`internal/loadsource`). Interface returning per-slice
   load for a job. `slicelet` (default): the per-slice reports tasks send with
   every heartbeat (table `task_load_reports`, a short history), summed over a
   window — the job's `rebalance_interval`, or `load_source_params.window` —
@@ -124,34 +124,34 @@ tokens (cannot express load-driven split/merge).
   report. `none`: every slice weighs its key-space width.
   Rejected as the default: Prometheus — per-key-range load would require a
   label per slice, which is unbounded cardinality.
-* **Membership sources**. `heartbeat` (default): a task is live while its
+- **Membership sources**. `heartbeat` (default): a task is live while its
   Slicelet heartbeats within `task_ttl`; works anywhere. `kubernetes`
   (planned): watch EndpointSlices / pods by label selector so a deleted pod
   is evicted immediately rather than after a TTL.
-* **SDK** (`pkg/clerk`, `pkg/slicelet`, `pkg/keyspace`). Paper: Clerk and
+- **SDK** (`pkg/clerk`, `pkg/slicelet`, `pkg/keyspace`). Paper: Clerk and
   Slicelet. Both keep the last good assignment and keep serving from it when
   Ranger is unreachable (**fail static** — Ranger being down must never take
   the application down).
-  * `keyspace`: hash function, `SliceKey`, the immutable `Assignment` model
+  - `keyspace`: hash function, `SliceKey`, the immutable `Assignment` model
     with O(log n) lookup, diffing and churn computation. No network, no proto
     dependency beyond conversion helpers.
-  * `clerk`: `Lookup(key) → (task address, generation)`, `LookupAll(key)` for
+  - `clerk`: `Lookup(key) → (task address, generation)`, `LookupAll(key)` for
     replicas, change notifications. A clerk watches the job's assignment.
-  * `slicelet`: registers the task, heartbeats, receives the assignment,
+  - `slicelet`: registers the task, heartbeats, receives the assignment,
     exposes `Owns(key)`, `OwnedSlices()`, acquire/release callbacks, and
     `RecordLoad(key, cost)` which aggregates load per owned slice into the
     next heartbeat's report.
 
 ## Data model (Postgres)
 
-| Table | Purpose |
-|---|---|
-| `jobs` | forge entity. `namespace`, `name` (unique together), `spec JSONB` (`JobSpec`), managed timestamps. Deleting a job deletes it (no soft delete) and cascades to its tasks, load reports, assignments and lease; recreating the name makes a new job id whose generations restart. |
-| `tasks` | `(job_id, task_id)` PK, `incarnation`, `started_at` (orders incarnations: an older process heartbeating under a newer one's task id is refused as superseded), `address`, `capacity`, `zone`, `labels JSONB`, `state` (`ACTIVE`/`DRAINING`), `applied_generation`, `registered_at`, `last_heartbeat_at`. Liveness = `last_heartbeat_at > now() - task_ttl`. |
-| `task_load_reports` | `(job_id, task_id, window_end)` PK — one row per reported window, pruned by the task's next heartbeat after `ranger.load_report_max_age`; a report replaces earlier ones of its task whose window it overlaps. `generation` the report was measured against, `window_start`, `window_end`, `payload BYTEA` (proto `LoadReport`). |
-| `assignments` | `(job_id, generation)` PK, `payload BYTEA` (proto `Assignment`, slices encoded column-wise in a `SliceTable`), stats (`imbalance`, `key_churn`, `total_load`, `slice_count`, `task_count`, `balancer`, `reason`), `leader`, `epoch`, `created_at`. History is pruned to the last `history_limit` generations. |
-| `job_leases` | `job_id` PK, `holder`, `epoch BIGINT`, `expires_at`. |
-| `api_keys` | hashed keys with a role and an optional job scope, `last_used_at` (see Security). No foreign key to `jobs`: a scoped key outlives its job and then authorizes nothing. |
+| Table               | Purpose                                                                                                                                                                                                                                                                                                                                                     |
+| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `jobs`              | forge entity. `namespace`, `name` (unique together), `spec JSONB` (`JobSpec`), managed timestamps. Deleting a job deletes it (no soft delete) and cascades to its tasks, load reports, assignments and lease; recreating the name makes a new job id whose generations restart.                                                                             |
+| `tasks`             | `(job_id, task_id)` PK, `incarnation`, `started_at` (orders incarnations: an older process heartbeating under a newer one's task id is refused as superseded), `address`, `capacity`, `zone`, `labels JSONB`, `state` (`ACTIVE`/`DRAINING`), `applied_generation`, `registered_at`, `last_heartbeat_at`. Liveness = `last_heartbeat_at > now() - task_ttl`. |
+| `task_load_reports` | `(job_id, task_id, window_end)` PK — one row per reported window, pruned by the task's next heartbeat after `ranger.load_report_max_age`; a report replaces earlier ones of its task whose window it overlaps. `generation` the report was measured against, `window_start`, `window_end`, `payload BYTEA` (proto `LoadReport`).                            |
+| `assignments`       | `(job_id, generation)` PK, `payload BYTEA` (proto `Assignment`, slices encoded column-wise in a `SliceTable`), stats (`imbalance`, `key_churn`, `total_load`, `slice_count`, `task_count`, `balancer`, `reason`), `leader`, `epoch`, `created_at`. History is pruned to the last `history_limit` generations.                                               |
+| `job_leases`        | `job_id` PK, `holder`, `epoch BIGINT`, `expires_at`.                                                                                                                                                                                                                                                                                                        |
+| `api_keys`          | hashed keys with a role and an optional job scope, `last_used_at` (see Security). No foreign key to `jobs`: a scoped key outlives its job and then authorizes nothing.                                                                                                                                                                                      |
 
 Assignments are stored as one proto blob per generation because they are
 always read whole and their shape will evolve faster than a relational
@@ -164,16 +164,16 @@ outside `internal/store` writes SQL.
 
 ## Consistency
 
-* **v0.1 — eventual (paper's default).** A slice may briefly be believed
+- **v0.1 — eventual (paper's default).** A slice may briefly be believed
   owned by two tasks (old and new owner) during propagation. Applications
   that need more check `slicelet.Owns(key)` and reject/forward.
-* **Planned — leased (strong) mode.** `JobSpec.consistency = LEASED`: a task
+- **Planned — leased (strong) mode.** `JobSpec.consistency = LEASED`: a task
   may serve a slice only while holding a lease for `(slice, generation)`;
   Ranger moves a slice in two phases (revoke from the old owner and wait for
   its ack or lease expiry, then grant). Data-model hooks already present:
   every slice replica records `since_generation`, and `SliceReplica.state`
   (`ACTIVE` now; `PENDING`/`REVOKING` reserved) exists on the wire.
-* **Planned — server-ignorant mode.** Tasks never talk to Ranger; Ranger
+- **Planned — server-ignorant mode.** Tasks never talk to Ranger; Ranger
   derives membership from Kubernetes and load from Prometheus, and only
   clerks consume assignments.
 

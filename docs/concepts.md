@@ -45,16 +45,16 @@ written (`CreateJob`, `UpdateJob`; an out-of-range value is InvalidArgument),
 so a typo cannot become an outage. The server-wide defaults in the `ranger`
 config block are held to the same ceilings at startup.
 
-| Field | Bound | Why |
-|---|---|---|
-| `rebalance_interval` | 1s to 24h | below 1s the leader would rebalance (and fan out a full assignment) almost continuously |
-| `task_ttl` | above twice the server's heartbeat interval, at most 1h | a dead task must lose its slices within the hour |
-| `history_limit` | at most 10,000 | history is kept in Postgres, one full assignment per generation |
-| `min_replicas`, `max_replicas` | at most 16 | each replica multiplies the assignment's size and every task's work |
-| `balancer_params` slices per task (`merge_`, `split_`, `bootstrap_slices_per_task`) | at most 10,000; total slices at most `max_total_slices` | bounds the balancer's memory and the assignment's size |
-| `load_source_params.window` (slicelet) | 1s to the server's `ranger.load_report_max_age` (default 5m) | reports older than that are pruned, so a longer window would read nothing |
-| `load_source_params.timeout` (prometheus) | below half the server's `lease_ttl` (default 3s) | a slow load source must not cost the leader its lease |
-| `load_source_params.url` (prometheus) | the host of the server's `prometheus_url`, or one listed in `ranger.prometheus_allowed_hosts` | the control plane is not a proxy to arbitrary internal addresses |
+| Field                                                                               | Bound                                                                                         | Why                                                                                     |
+| ----------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| `rebalance_interval`                                                                | 1s to 24h                                                                                     | below 1s the leader would rebalance (and fan out a full assignment) almost continuously |
+| `task_ttl`                                                                          | above twice the server's heartbeat interval, at most 1h                                       | a dead task must lose its slices within the hour                                        |
+| `history_limit`                                                                     | at most 10,000                                                                                | history is kept in Postgres, one full assignment per generation                         |
+| `min_replicas`, `max_replicas`                                                      | at most 16                                                                                    | each replica multiplies the assignment's size and every task's work                     |
+| `balancer_params` slices per task (`merge_`, `split_`, `bootstrap_slices_per_task`) | at most 10,000; total slices at most `max_total_slices`                                       | bounds the balancer's memory and the assignment's size                                  |
+| `load_source_params.window` (slicelet)                                              | 1s to the server's `ranger.load_report_max_age` (default 5m)                                  | reports older than that are pruned, so a longer window would read nothing               |
+| `load_source_params.timeout` (prometheus)                                           | below half the server's `lease_ttl` (default 3s)                                              | a slow load source must not cost the leader its lease                                   |
+| `load_source_params.url` (prometheus)                                               | the host of the server's `prometheus_url`, or one listed in `ranger.prometheus_allowed_hosts` | the control plane is not a proxy to arbitrary internal addresses                        |
 
 An `UpdateJob` mask may name `spec` (replacing the whole spec, which is then
 validated) but not a path inside it such as `spec.task_ttl`: send the whole
@@ -78,17 +78,17 @@ identical values for identical bytes, or its clerk will route keys to tasks
 that do not own them. Verify an implementation against these vectors (from
 `pkg/keyspace/keyspace_test.go`, `TestHashGolden`):
 
-| Key (UTF-8 bytes) | SliceKey (hex) |
-|---|---|
-| `""` (empty) | `0x6f46db3751d8e999` |
-| `"a"` | `0x524ec4f1a98c6e5b` |
-| `"hello"` | `0x26c7827d889f6da3` |
-| `"user:42"` | `0x5c1fea7da8d2d1c2` |
+| Key (UTF-8 bytes)                               | SliceKey (hex)       |
+| ----------------------------------------------- | -------------------- |
+| `""` (empty)                                    | `0x6f46db3751d8e999` |
+| `"a"`                                           | `0x524ec4f1a98c6e5b` |
+| `"hello"`                                       | `0x26c7827d889f6da3` |
+| `"user:42"`                                     | `0x5c1fea7da8d2d1c2` |
 | `"The quick brown fox jumps over the lazy dog"` | `0x0b242d361fda71bc` |
 
 The first two are the published XXH64 (seed 0) values for `""` and `"a"`,
 `0xef46db3751d8e999` and `0xd24ec4f1a98c6e5b`, with the top bit cleared
-(`& 0x7fffffffffffffff`). Compare the *masked* value, not the raw 64-bit hash.
+(`& 0x7fffffffffffffff`). Compare the _masked_ value, not the raw 64-bit hash.
 
 Why 63 bits: every key is then a non-negative `int64` (Postgres `BIGINT`,
 proto `int64`), and `2^63` itself fits in a `uint64`, so the last slice's
@@ -108,7 +108,7 @@ A **slice** is a contiguous range of the key space. An **assignment** is, for
 one job at one **generation**, a partition of the whole space into slices, each
 mapped to one or more task replicas.
 
-On the wire an assignment is a sorted list of slice **start** points. Slice *i*
+On the wire an assignment is a sorted list of slice **start** points. Slice _i_
 covers `[start_i, start_{i+1})` and the last slice runs to `2^63` exclusive.
 The first start is always 0. Because only starts are stored, gaps and overlaps
 cannot be expressed. The one rule to check is that starts strictly increase and
@@ -120,7 +120,7 @@ Each replica of a slice is a `(task, since)` pair; see below.
 
 Every published assignment of a job has a **generation**. Generations start at
 1 and **strictly increase**, normally by exactly 1 per published assignment, so
-a client that holds generation *g* knows it is behind if it hears of any
+a client that holds generation _g_ knows it is behind if it hears of any
 larger one. They may skip ahead: a control-plane replica taking a job over, or
 finding that the stored history went backwards (the database was restored
 from a backup), publishes above both the latest stored generation and the
@@ -220,22 +220,22 @@ tasks and measured load. It works in five phases:
    key churn, until `move_churn` of the key space is spent.
 5. **Split** slices at least `split_hot_factor` times as hot as the mean slice,
    without changing owners, while there are fewer than `split_slices_per_task`
-   slices per task. Splitting is what lets the next round's phase 4 move *part*
+   slices per task. Splitting is what lets the next round's phase 4 move _part_
    of a hot slice.
 
 Parameters go in `JobSpec.balancer_params`; an unknown name is rejected when the
 job is created or updated, not silently ignored.
 
-| Parameter | Default | Meaning |
-|---|---|---|
-| `merge_slices_per_task` | 50 | phase 3 runs while slices/tasks exceeds this |
-| `split_slices_per_task` | 150 | phase 5 runs while slices/tasks is below this |
-| `merge_churn` | 0.01 | phase 3 budget, fraction of key space |
-| `move_churn` | 0.09 | phase 4 budget, fraction of key space |
-| `split_hot_factor` | 2.0 | split a slice this many times hotter than the mean slice |
-| `bootstrap_slices_per_task` | 50 | slices per task for a brand-new job |
-| `min_imbalance` | 1.05 | below this, skip phases 3-5 (hysteresis); phase 4 stops once reached |
-| `max_total_slices` | 300,000 | cap on the job's total slice count, whatever the per-task parameters say (at most `keyspace.MaxWireSlices`) |
+| Parameter                   | Default | Meaning                                                                                                     |
+| --------------------------- | ------- | ----------------------------------------------------------------------------------------------------------- |
+| `merge_slices_per_task`     | 50      | phase 3 runs while slices/tasks exceeds this                                                                |
+| `split_slices_per_task`     | 150     | phase 5 runs while slices/tasks is below this                                                               |
+| `merge_churn`               | 0.01    | phase 3 budget, fraction of key space                                                                       |
+| `move_churn`                | 0.09    | phase 4 budget, fraction of key space                                                                       |
+| `split_hot_factor`          | 2.0     | split a slice this many times hotter than the mean slice                                                    |
+| `bootstrap_slices_per_task` | 50      | slices per task for a brand-new job                                                                         |
+| `min_imbalance`             | 1.05    | below this, skip phases 3-5 (hysteresis); phase 4 stops once reached                                        |
+| `max_total_slices`          | 300,000 | cap on the job's total slice count, whatever the per-task parameters say (at most `keyspace.MaxWireSlices`) |
 
 The per-task slice parameters (`merge_`, `split_`, `bootstrap_slices_per_task`)
 are capped at 10,000 (`balancer.MaxSlicesPerTask`); a spec outside the bounds
@@ -307,7 +307,7 @@ assignment arrives.
 
 **v0.1 is eventually consistent**, as Slicer's production default. Assignments
 propagate asynchronously, so during a move the old and new owner may briefly
-*both* believe they own a slice, and a clerk may route to either. Ranger
+_both_ believe they own a slice, and a clerk may route to either. Ranger
 narrows the window and gives you tools (`Owns`, `Handle.Continuous`, the
 `OnChange` release callback), but cannot close it. Applications that need
 at-most-one ownership must tolerate or detect the overlap themselves.

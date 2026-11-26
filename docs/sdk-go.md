@@ -3,13 +3,13 @@
 Ranger's Go SDK is three public packages in the main module
 (`github.com/reliant-labs/ranger`):
 
-| Package | For |
-|---|---|
-| `pkg/clerk` | **Clients**: route an application key to the task that owns it. |
-| `pkg/slicelet` | **Servers**: join the job, learn which keys you own, report load. |
-| `pkg/keyspace` | The data model both use (`Key`, `Assignment`, `Range`, hashing, churn). |
-| `pkg/rangerclient` | Shared connection config (`Config`, `Job`) and the assignment `Watcher`. |
-| `pkg/rangerclient/rangertest` | An in-process fake Ranger for your tests. |
+| Package                       | For                                                                      |
+| ----------------------------- | ------------------------------------------------------------------------ |
+| `pkg/clerk`                   | **Clients**: route an application key to the task that owns it.          |
+| `pkg/slicelet`                | **Servers**: join the job, learn which keys you own, report load.        |
+| `pkg/keyspace`                | The data model both use (`Key`, `Assignment`, `Range`, hashing, churn).  |
+| `pkg/rangerclient`            | Shared connection config (`Config`, `Job`) and the assignment `Watcher`. |
+| `pkg/rangerclient/rangertest` | An in-process fake Ranger for your tests.                                |
 
 Both libraries have the same lifecycle: `New(cfg)` validates and builds (no
 network), `Start(ctx)` begins the background work, `Close` stops it. Both
@@ -108,7 +108,7 @@ defer sl.Close(shutdownCtx)
 `New` validates and does not touch the network. `Start` returns at once and registers and
 heartbeats in the background; it does not require Ranger to be reachable.
 **`Start`'s `ctx` must outlive the Slicelet**: it is the lifetime of the
-background loops, not a timeout. Cancelling it stops them *without*
+background loops, not a timeout. Cancelling it stops them _without_
 deregistering (Ranger drops the task after its TTL) and `Owns` freezes on the
 last assignment; a warning is logged once when that happens. Shut down with
 `Close`, not by cancelling `ctx`. `Ready(ctx)` waits for the first
@@ -168,8 +168,8 @@ combined, and each call describes the net difference since the previous one.
 - Register **before** `Start` to be certain of the initial call, which reports
   everything the task serves in the first assignment as `acquired` (even if
   that is nothing).
-- A range lost and regained between two generations is reported as *released
-  and acquired at once*, because its state may be stale. A cache should drop
+- A range lost and regained between two generations is reported as _released
+  and acquired at once_, because its state may be stale. A cache should drop
   released keys; the kvcache server does.
 - Release is the signal for handoff: flush, hand off or evict state for the
   `released` ranges.
@@ -180,7 +180,7 @@ combined, and each call describes the net difference since the previous one.
 sums per slice and sends the totals with the next heartbeat. Use `1` per
 request for request rate, or any unit you want balanced (bytes, CPU-seconds).
 Non-positive, NaN and infinite costs are ignored. A key this task does not own
-is *not* counted as load, but in `Misrouted()`: a steady misroute rate after
+is _not_ counted as load, but in `Misrouted()`: a steady misroute rate after
 assignments settle points at a routing problem. `Flush(ctx)` sends a heartbeat
 now, for shutdown paths and tests. Load recorded by a goroutine that read the
 assignment just before it was replaced is folded into the next two reports; a
@@ -205,7 +205,7 @@ publish(key, result)
 ```
 
 `Continuous` is true only if the task served the key when the handle was
-taken and still holds it in the newest assignment *without a gap* (see
+taken and still holds it in the newest assignment _without a gap_ (see
 [`Since`](concepts.md#since-and-continuity-handles)). The check is lock-free;
 handles are small comparable values, safe to copy and to cache across requests,
 for example in a session. The zero `Handle` is never continuous, and neither
@@ -218,7 +218,7 @@ after the range was released" impossible; the kvcache server's `put` is the
 pattern.
 
 This gives "exactly-once-ish" externalization, not exactly-once. In the default
-eventual mode, `Continuous` judges against the assignments *this task* has
+eventual mode, `Continuous` judges against the assignments _this task_ has
 received, so it cannot rule out that another task also believes it owns the key
 during a move. It rules out the stale-state hazard of your own task. See
 [consistency](concepts.md#consistency-mode).
@@ -239,7 +239,7 @@ would quit without waiting for its slices to move. Start with a context that
 lives until `Close`, as `examples/kvcache/server` does.
 
 `Drain` sends the DRAINING state at once and on every later heartbeat, so
-Ranger reassigns this task's slices elsewhere *while the task keeps serving*.
+Ranger reassigns this task's slices elsewhere _while the task keeps serving_.
 `WaitReleased(ctx)` blocks (no polling) until the newest assignment gives this
 task no slice at all; bound it with a deadline, since a Ranger outage means it
 never returns on its own. Then stop serving and `Close`. `Close` deregisters this incarnation so its slices are
