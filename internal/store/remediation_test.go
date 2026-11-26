@@ -108,19 +108,19 @@ func TestLeaseCandidates(t *testing.T) {
 	}
 }
 
-func TestClerkRole(t *testing.T) {
+func TestRouterRole(t *testing.T) {
 	h := newHarness(t)
 	job := h.seedJob(t, "", "kv", "")
-	clerk, err := h.st.CreateAPIKey(h.ctx, store.CreateAPIKeyInput{Name: "router", Role: store.RoleClerk, JobID: job})
+	routing, err := h.st.CreateAPIKey(h.ctx, store.CreateAPIKeyInput{Name: "router", Role: store.RoleRouter, JobID: job})
 	if err != nil {
 		t.Fatal(err)
 	}
-	p, err := h.st.ValidateAPIKey(h.ctx, clerk.Key)
-	if err != nil || p.Role != store.RoleClerk || p.JobID != job {
-		t.Fatalf("clerk principal = %+v, %v", p, err)
+	p, err := h.st.ValidateAPIKey(h.ctx, routing.Key)
+	if err != nil || p.Role != store.RoleRouter || p.JobID != job {
+		t.Fatalf("routing principal = %+v, %v", p, err)
 	}
 	if !p.CanAccessJob(job) || p.CanAccessJob("other") || p.CanActAsTask(job) || p.SeesIncarnations() {
-		t.Errorf("clerk permissions wrong: read=%v other=%v task=%v inc=%v",
+		t.Errorf("routing permissions wrong: read=%v other=%v task=%v inc=%v",
 			p.CanAccessJob(job), p.CanAccessJob("other"), p.CanActAsTask(job), p.SeesIncarnations())
 	}
 	dp := store.Principal{Role: store.RoleDataplane, JobID: job, KeyPrefix: "abcd1234"}
@@ -152,7 +152,7 @@ func TestAPIKeyOutlivesJob(t *testing.T) {
 		t.Errorf("ListAPIKeys = %+v, %v", keys, err)
 	}
 	// A job that never existed is still refused at creation.
-	if _, err := h.st.CreateAPIKey(h.ctx, store.CreateAPIKeyInput{Name: "x", Role: store.RoleClerk, JobID: job}); !errors.Is(err, store.ErrNotFound) {
+	if _, err := h.st.CreateAPIKey(h.ctx, store.CreateAPIKeyInput{Name: "x", Role: store.RoleRouter, JobID: job}); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("scope to deleted job = %v, want ErrNotFound", err)
 	}
 }

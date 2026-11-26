@@ -24,21 +24,21 @@ type Input struct {
 	// Previous is the job's latest published assignment; nil when the job
 	// has none yet (bootstrap).
 	Previous *keyspace.Assignment
-	// Tasks are the tasks eligible to hold slices: live and not draining.
+	// Tasks are the tasks eligible to hold ranges: live and not draining.
 	// Never empty — the caller does not invoke a balancer with no tasks.
-	// Any task in Previous that is not here must lose all its slices.
+	// Any task in Previous that is not here must lose all its ranges.
 	Tasks []keyspace.Task
 	// Load is measured load per key range, as reported by tasks (possibly
-	// against an older generation's slice boundaries). Ranges may overlap
+	// against an older generation's range boundaries). Ranges may overlap
 	// when replicas both report; loads over the same keys add. Empty means
 	// no measurements: treat load as proportional to key-space width.
 	Load []keyspace.RangeLoad
-	// MinReplicas and MaxReplicas bound tasks per slice; both >= 1 and
+	// MinReplicas and MaxReplicas bound tasks per range; both >= 1 and
 	// MinReplicas <= MaxReplicas. A balancer must not exceed the number of
 	// tasks available: effective min is min(MinReplicas, len(Tasks)).
 	MinReplicas int
 	MaxReplicas int
-	// MembershipOnly asks for the minimal change: repair slices whose
+	// MembershipOnly asks for the minimal change: repair ranges whose
 	// replicas left and the replica-count bounds, and nothing load-driven.
 	// The control plane sets it when reacting to a task joining or leaving
 	// between scheduled rebalances.
@@ -50,8 +50,8 @@ type Result struct {
 	// Assignment is the proposed next assignment. Its Generation, JobID and
 	// job name are set by the caller; a balancer leaves them as it found them
 	// (or zero). Its Tasks map must contain exactly the tasks referenced by
-	// its slices, taken from Input.Tasks. Stats.Imbalance, Stats.TotalLoad,
-	// Stats.Balancer and Stats.Reason should be filled; KeyChurn, SliceCount
+	// its ranges, taken from Input.Tasks. Stats.Imbalance, Stats.TotalLoad,
+	// Stats.Balancer and Stats.Reason should be filled; KeyChurn, RangeCount
 	// and TaskCount are recomputed by the caller.
 	Assignment *keyspace.Assignment
 	// Changed is false when the balancer decided the previous assignment

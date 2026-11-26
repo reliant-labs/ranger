@@ -29,7 +29,7 @@ func Admin(ctx context.Context) (store.Principal, error) {
 
 // Job authenticates the caller, resolves ref to a job and requires that the
 // caller may READ it (store.Principal.CanAccessJob): an admin, or a
-// data-plane or clerk key valid for the job. A job-scoped key learns nothing
+// data-plane or routing key valid for the job. A job-scoped key learns nothing
 // about other jobs: naming one that does not exist is refused exactly as
 // naming one that exists but is not its own.
 func Job(ctx context.Context, st store.Service, ref *sharedv1.JobRef) (store.Job, store.Principal, error) {
@@ -42,7 +42,7 @@ func Job(ctx context.Context, st store.Service, ref *sharedv1.JobRef) (store.Job
 
 // TaskJob is Job for the RPCs that act as a task of the job (Heartbeat,
 // Deregister): it requires store.Principal.CanActAsTask, so an admin or a
-// data-plane key valid for the job passes and a clerk key never does. A
+// data-plane key valid for the job passes and a routing key never does. A
 // caller without the role is refused before the job is looked up.
 func TaskJob(ctx context.Context, st store.Service, ref *sharedv1.JobRef) (store.Job, store.Principal, error) {
 	p, err := store.PrincipalFromContext(ctx)

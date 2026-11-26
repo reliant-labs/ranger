@@ -59,12 +59,12 @@ type plan struct {
 
 // decide picks the balancing mode. A brand-new job bootstraps. A membership
 // change in which a task joined runs a full balance — MembershipOnly never
-// gives a joiner slices, and waiting out rebalance_interval to put a new
+// gives a joiner ranges, and waiting out rebalance_interval to put a new
 // task to work is too slow — still bounded by the balancer's churn budget.
-// Departures and drains alone move only the orphaned slices.
+// Departures and drains alone move only the orphaned ranges.
 func decide(prev *keyspace.Assignment, eligible []store.Task, trig trigger) plan {
 	switch {
-	case prev == nil || len(prev.Slices) == 0:
+	case prev == nil || len(prev.Ranges) == 0:
 		return plan{reason: reasonBootstrap}
 	case trig == trigRequested:
 		return plan{reason: reasonRequested, needLoad: true}
@@ -101,17 +101,17 @@ func classify(tasks []store.Task, ttl time.Duration) (eligible, live []store.Tas
 
 // withTakeoverGrace caps the heartbeat age of every task serving the previous
 // assignment at how long this runner has led the job, so each gets one full
-// task_ttl after a takeover to heartbeat before its slices move.
+// task_ttl after a takeover to heartbeat before its ranges move.
 //
 // A heartbeat is recorded by whichever replica receives it, so the rows only
 // say a task is silent if some replica was there to hear it. When the whole
 // control plane was down (a restart, a deploy, a database outage) longer
 // than task_ttl, every row is stale while every task kept serving its last
 // assignment, and without the grace the first task to reconnect would be
-// handed every slice, only for the rest to be moved back as they reconnect.
+// handed every range, only for the rest to be moved back as they reconnect.
 // The cost is that a task which died just before a takeover is noticed up to
 // one task_ttl later. Tasks absent from the previous assignment get no grace:
-// a long-dead task must not be given slices because a new leader appeared.
+// a long-dead task must not be given ranges because a new leader appeared.
 func (r *runner) withTakeoverGrace(tasks []store.Task) []store.Task {
 	if r.prev == nil {
 		return tasks
@@ -257,7 +257,7 @@ func maxApplied(tasks []store.Task) uint64 {
 	return m
 }
 
-// hasIdle reports whether some eligible task serves no slice of a.
+// hasIdle reports whether some eligible task serves no range of a.
 func hasIdle(a *keyspace.Assignment, eligible []store.Task) bool {
 	for _, t := range eligible {
 		if _, ok := a.Tasks[keyspace.TaskID(t.TaskID)]; !ok {
@@ -367,7 +367,7 @@ func (r *runner) finish(a *keyspace.Assignment, balancerName, reason string) *ke
 	next.Generation = r.nextGeneration()
 	keyspace.StampSince(r.prev, next)
 	next.Stats.KeyChurn = keyspace.KeyChurn(r.prev, next)
-	next.Stats.SliceCount = len(next.Slices)
+	next.Stats.RangeCount = len(next.Ranges)
 	next.Stats.TaskCount = len(next.Tasks)
 	next.Stats.Reason = reason
 	if next.Stats.Balancer == "" {

@@ -1,0 +1,42 @@
+{{- if .Values.migration.enabled }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "ranger.fullname" . }}-migrate
+  labels:
+    app.kubernetes.io/name: ranger
+    app.kubernetes.io/instance: {{ .Release.Name | quote }}
+    app.kubernetes.io/component: migration
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 2
+  activeDeadlineSeconds: {{ .Values.migration.activeDeadlineSeconds }}
+  ttlSecondsAfterFinished: 3600
+  template:
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      securityContext: {{- include "ranger.podSecurityContext" . | nindent 8 }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: migrate
+          image: {{ include "ranger.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: [db, migrate, up]
+          securityContext: {{- include "ranger.securityContext" . | nindent 12 }}
+          env:
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  {{- if .Values.migration.existingSecret }}
+                  name: {{ .Values.migration.existingSecret | quote }}
+                  key: {{ .Values.migration.secretKey | quote }}
+                  {{- else }}
+                  name: {{ required "database.existingSecret is required" .Values.database.existingSecret | quote }}
+                  key: {{ .Values.database.secretKey | quote }}
+                  {{- end }}
+{{- end }}

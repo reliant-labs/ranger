@@ -433,7 +433,7 @@ func (x *ListGenerationsResponse) GetNextPageToken() string {
 	return ""
 }
 
-// GenerationSummary is one generation without its slices.
+// GenerationSummary is one generation without its ranges.
 type GenerationSummary struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Generation    uint64                 `protobuf:"varint,1,opt,name=generation,proto3" json:"generation,omitempty"`
@@ -631,7 +631,7 @@ const file_services_assignments_v1_assignments_proto_rawDesc = "" +
 	"\x0fWatchAssignment\x12/.services.assignments.v1.WatchAssignmentRequest\x1a0.services.assignments.v1.WatchAssignmentResponse0\x01\x12t\n" +
 	"\x0fListGenerations\x12/.services.assignments.v1.ListGenerationsRequest\x1a0.services.assignments.v1.ListGenerationsResponse\x12\xca\x01\n" +
 	"\x10RequestRebalance\x120.services.assignments.v1.RequestRebalanceRequest\x1a1.services.assignments.v1.RequestRebalanceResponse\"Q\xa2\xbb\x18M:K:Ithe outcome is recorded as an assignment generation with reason requested\x1aI\x82\xb5\x18E\n" +
-	"\x12AssignmentsService\x12\x051.0.0\x1a(Read and watch slice-to-task assignmentsBJZHgithub.com/reliant-labs/ranger/gen/services/assignments/v1;assignmentsv1b\x06proto3"
+	"\x12AssignmentsService\x12\x051.0.0\x1a(Read and watch range-to-task assignmentsBJZHgithub.com/reliant-labs/ranger/gen/services/assignments/v1;assignmentsv1b\x06proto3"
 
 var (
 	file_services_assignments_v1_assignments_proto_rawDescOnce sync.Once

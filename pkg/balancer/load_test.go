@@ -82,7 +82,7 @@ func TestProfileProjection(t *testing.T) {
 }
 
 func TestProfileOverlapAdds(t *testing.T) {
-	// Two replicas of one slice each report half its load; a third range
+	// Two replicas of one range each report half its load; a third range
 	// overlaps part of it.
 	p := NewLoadProfile([]keyspace.RangeLoad{rl(0, half, 10), rl(0, half, 10), rl(half/2, half, 20)})
 	if !near(p.Load(rng(0, half/2)), 10) { // 20 over [0,half) -> 10 in first half of it
@@ -182,9 +182,9 @@ func sortU(xs []uint64) {
 
 // TestProfileDensityPrecisionNextToHotKey is the regression test for a
 // cancellation bug: the profile's sweep kept one running density sum, so a
-// one-key slice carrying a hot key (density ~1e4 per key) left a rounding
+// one-key range carrying a hot key (density ~1e4 per key) left a rounding
 // residue of ~1e-12 per key behind it, swamping the true density of the wide
-// cold slices after it (~1e-13 per key). Every slice from there to the end
+// cold ranges after it (~1e-13 per key). Every range from there to the end
 // of the key space was then modelled as idle or as many times hotter than it
 // was; weighted-move merged real load onto one task for dozens of rounds
 // (sim scenario hotkey-10/t100/r3 went from imbalance 3.3 to 19).
@@ -200,8 +200,8 @@ func TestProfileDensityPrecisionNextToHotKey(t *testing.T) {
 		ranges = append(ranges, keyspace.Range{Start: lo, End: hi})
 		want = append(want, l)
 	}
-	// Cold slices of 1/1000 of the key space, the hot key alone in a slice of
-	// width 1 replicated three times, then cold slices to the end.
+	// Cold ranges of 1/1000 of the key space, the hot key alone in a range of
+	// width 1 replicated three times, then cold ranges to the end.
 	step := keyspace.Size / 1000
 	lo := uint64(0)
 	for lo+step <= hot {
@@ -239,21 +239,21 @@ func TestSampleProfileRequiresCoverage(t *testing.T) {
 	}
 }
 
-func TestProjectLoadMisalignedSlices(t *testing.T) {
-	// Load was measured against 2 slices; the assignment now has 4.
-	slices := make([]keyspace.Slice, 4)
-	for i := range slices {
-		slices[i].Start = uint64(i) * (keyspace.Size / 4)
+func TestProjectLoadMisalignedRanges(t *testing.T) {
+	// Load was measured against 2 ranges; the assignment now has 4.
+	ranges := make([]keyspace.RangeAssignment, 4)
+	for i := range ranges {
+		ranges[i].Start = uint64(i) * (keyspace.Size / 4)
 	}
-	got := ProjectLoad(slices, []keyspace.RangeLoad{rl(0, half, 8), rl(half, keyspace.Size, 2)})
+	got := ProjectLoad(ranges, []keyspace.RangeLoad{rl(0, half, 8), rl(half, keyspace.Size, 2)})
 	want := []float64{4, 4, 1, 1}
 	for i := range want {
 		if !near(got[i], want[i]) {
-			t.Errorf("slice %d: %v, want %v", i, got[i], want[i])
+			t.Errorf("range %d: %v, want %v", i, got[i], want[i])
 		}
 	}
-	if r := SliceRanges(slices); r[0] != rng(0, keyspace.Size/4) || r[3].End != keyspace.Size {
-		t.Errorf("SliceRanges = %v", r)
+	if r := RangeBounds(ranges); r[0] != rng(0, keyspace.Size/4) || r[3].End != keyspace.Size {
+		t.Errorf("RangeBounds = %v", r)
 	}
 }
 
@@ -266,12 +266,12 @@ func tasksN(n int) []keyspace.Task {
 }
 
 func TestTaskLoadsAndImbalance(t *testing.T) {
-	slices := []keyspace.Slice{
+	ranges := []keyspace.RangeAssignment{
 		{Start: 0, Replicas: []keyspace.Replica{{Task: "a"}, {Task: "b"}}},
 		{Start: 100, Replicas: []keyspace.Replica{{Task: "a"}}},
 		{Start: 200, Replicas: []keyspace.Replica{{Task: "c"}}},
 	}
-	loads := TaskLoads(slices, []float64{10, 20, 6})
+	loads := TaskLoads(ranges, []float64{10, 20, 6})
 	if loads["a"] != 25 || loads["b"] != 5 || loads["c"] != 6 || len(loads) != 3 {
 		t.Fatalf("loads = %v", loads)
 	}
@@ -328,10 +328,10 @@ func TestProfileHostileLoads(t *testing.T) {
 				t.Errorf("%s: non-finite or negative figure %v (total %v)", tt.name, v, p.Total())
 			}
 		}
-		slices := []keyspace.Slice{{Start: 0}, {Start: 5}, {Start: 6}, {Start: half}}
-		for i, v := range p.Project(SliceRanges(slices)) {
+		ranges := []keyspace.RangeAssignment{{Start: 0}, {Start: 5}, {Start: 6}, {Start: half}}
+		for i, v := range p.Project(RangeBounds(ranges)) {
 			if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
-				t.Errorf("%s: projected slice %d = %v", tt.name, i, v)
+				t.Errorf("%s: projected range %d = %v", tt.name, i, v)
 			}
 		}
 		if !p.Measured() && (!near(p.Total(), 1) || p.Reported() != 0) {

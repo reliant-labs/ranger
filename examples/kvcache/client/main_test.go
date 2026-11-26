@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/reliant-labs/ranger/pkg/clerk"
 	"github.com/reliant-labs/ranger/pkg/keyspace"
 	"github.com/reliant-labs/ranger/pkg/rangerclient/rangertest"
+	"github.com/reliant-labs/ranger/pkg/routing"
 )
 
 func TestKeyPickerRangeAndSkew(t *testing.T) {
@@ -59,7 +59,7 @@ func TestMisdirectedRequestRetriesOnNewerAssignment(t *testing.T) {
 
 	fake := rangertest.New(t)
 	fake.Publish(assignTo(1, strings.TrimPrefix(stale.URL, "http://")))
-	ck, err := clerk.New(clerk.Config{Config: fake.Config()})
+	ck, err := routing.New(routing.Config{Config: fake.Config()})
 	if err != nil {
 		t.Fatal(err)
 	}

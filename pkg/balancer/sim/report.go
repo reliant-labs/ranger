@@ -201,7 +201,7 @@ func WriteJSON(w io.Writer, results []Result) error {
 func WriteTraceCSV(w io.Writer, results []Result, traces []*Trace) error {
 	cw := csv.NewWriter(w)
 	if err := cw.Write([]string{
-		"scenario", "balancer", "round", "tasks", "slices", "generation", "changed", "membership_only",
+		"scenario", "balancer", "round", "tasks", "ranges", "generation", "changed", "membership_only",
 		"disturbance", "imbalance", "model_imbalance", "churn", "repair_churn",
 	}); err != nil {
 		return err
@@ -218,14 +218,14 @@ func WriteTraceCSV(w io.Writer, results []Result, traces []*Trace) error {
 		}
 		b := tr.Bootstrap
 		if err := cw.Write([]string{
-			r.Scenario, r.Balancer, "-1", strconv.Itoa(r.Tasks), strconv.Itoa(len(b.Slices)), strconv.FormatUint(b.Generation, 10),
+			r.Scenario, r.Balancer, "-1", strconv.Itoa(r.Tasks), strconv.Itoa(len(b.Ranges)), strconv.FormatUint(b.Generation, 10),
 			"true", "false", "false", f(tr.BootstrapImbalance), f(b.Stats.Imbalance), "1", "0",
 		}); err != nil {
 			return err
 		}
 		for _, rd := range tr.Rounds {
 			if err := cw.Write([]string{
-				r.Scenario, r.Balancer, strconv.Itoa(rd.Round), strconv.Itoa(rd.Tasks), strconv.Itoa(rd.Slices),
+				r.Scenario, r.Balancer, strconv.Itoa(rd.Round), strconv.Itoa(rd.Tasks), strconv.Itoa(rd.Ranges),
 				strconv.FormatUint(rd.Generation, 10), strconv.FormatBool(rd.Changed), strconv.FormatBool(rd.MembershipOnly),
 				strconv.FormatBool(dist[rd.Round]), f(rd.Imbalance), f(rd.ModelImbalance), f(rd.Churn), f(rd.RepairChurn),
 			}); err != nil {

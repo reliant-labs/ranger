@@ -9,19 +9,19 @@ IDs (C1, H1…, M1…, Low n) below refer to it.** Rules for agents:
 ## Wire and schema changes ALREADY MADE by the orchestrator (settled — implement against them, do not redesign)
 
 Already regenerated into `gen/` (`reliant forge generate --keep-on-build-failure`).
-`go build ./...` is currently RED until each agent fixes its slice; build
+`go build ./...` is currently RED until each agent finishes its changes; build
 your own packages explicitly (`go build ./pkg/... ` etc.). If you must run
 `reliant forge generate`, use `--keep-on-build-failure` until the tree is
 green again (another agent's half-fixed package otherwise rolls it back).
 
-1. **H1 — columnar assignment encoding.** `shared.v1.Assignment.slices` is
-   now a `SliceTable` (field 8; old field 6 reserved): `start_deltas`,
+1. **H1 — columnar assignment encoding.** `shared.v1.Assignment.ranges` is
+   now a `RangeTable` (field 8; old field 6 reserved): `start_deltas`,
    `replica_counts`, `replica_tasks` (indexes into `tasks`),
    `replica_since` (AGE = generation − since), optional `replica_states`.
    Fields 9–10 reserved for deltas. `pkg/keyspace/proto.go` is already
    rewritten: `(*Assignment).ToProto() (*sharedv1.Assignment, error)` (now
    returns an error) and `FromProto` (validates lengths, duplicate/empty
-   task ids, delta ranges, `MaxWireSlices`). `LoadFromProto` now drops ±Inf.
+   task ids, delta ranges, `MaxWireRanges`). `LoadFromProto` now drops ±Inf.
 2. **H2 — generation identity.** `Assignment.generation` doc: strictly
    increasing, may skip ahead; a different `job_id` = a different job.
    `WatchAssignmentRequest.known_job_id` (3) added. Semantics: the server
@@ -46,14 +46,14 @@ green again (another agent's half-fixed package otherwise rolls it back).
    request = treat as now? NO: treat a request without started_at as older
    than any stored non-NULL started_at, so old SDKs can't flap new ones).
    Otherwise respond `superseded=true` and change nothing. SDK: send
-   started_at (process/Slicelet creation time); on superseded, stop serving
+   started_at (process/Rangelet creation time); on superseded, stop serving
    (Owns → false, OnChange releases everything), log Error, surface via an
    error from a `Superseded()`/`Err()` accessor and stop heartbeating.
 5. **M11 — ListGenerations.** `page_token`/`next_page_token`; `GenerationSummary.created_at`
    (5, Timestamp), field 4 reserved. Token = opaque (e.g. base64 of the
    last generation returned).
 6. **M2 — roles.** New migration `20261126001219_ranger_v01_hardening.up.sql`:
-   role `clerk` allowed (read-only: GetAssignment, WatchAssignment;
+   database role `clerk` allowed (now exposed as `routing`; read-only: GetAssignment, WatchAssignment;
    GetJobStatus too but WITHOUT incarnations — also omit incarnation for
    `dataplane` callers, admins only see it); `dataplane` = tasks
    (Heartbeat/Deregister + reads). `api_keys.job_id` FK dropped (keys no
@@ -61,12 +61,12 @@ green again (another agent's half-fixed package otherwise rolls it back).
    simply authorizes nothing). `api_keys.last_used_at` added (update it at
    most once per minute per key, best-effort, never on the request's
    critical path failing the call). CLI `ranger apikey create --role` accepts
-   `clerk`.
+   `routing`.
 
 ## Ownership for this wave (disjoint — touch nothing else)
 
 - **Agent A (core libs):** `pkg/keyspace/**`, `pkg/balancer/**`.
-- **Agent B (SDK + example):** `pkg/rangerclient/**` (incl. rangertest), `pkg/clerk/**`, `pkg/slicelet/**`, `examples/**`, `docs/sdk-go.md`.
+- **Agent B (SDK + example):** `pkg/rangerclient/**` (incl. rangertest), `pkg/routing/**`, `pkg/rangelet/**`, `examples/**`, `docs/sdk-go.md`.
 - **Agent C (control plane):** `internal/**`, `cmd/**`, `proto/ranger/config/**`, `deploy/kcl/**`, new migrations if needed, `docs/getting-started.md`/`docs/concepts.md` only where control-plane behaviour changed.
 - Orchestrator owns protos under `proto/shared` and `proto/services`, and this file. Need a wire change? Message the parent (spawn_send agent "parent") — don't edit.
 

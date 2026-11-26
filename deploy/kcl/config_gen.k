@@ -9,12 +9,12 @@ schema ConfigSecretRef:
     key: str
 
 # forge:section schema AppConfigRanger
-# forge:hash=594f42eb911a29babd6633c1fe6adda3c5d4a5c384534cc07e8632e3c5eb7c0e
+# forge:hash=4f4f129a42088d8e21ce628b061d7f345a8f4161a82fd195f5be5daa35948e08
 # AppConfigRanger is the ranger block (RangerConfig) — author its values in config.k as `ranger.<field> = ...`.
 schema AppConfigRanger:
     # Default interval between load-driven rebalances of a job (JobSpec.rebalance_interval overrides it). Membership changes are handled immediately regardless.
     rebalance_interval: str = "60s"
-    # Default time a task may go without heartbeating before it leaves its job and its slices move (JobSpec.task_ttl overrides it). Must exceed twice heartbeat_interval.
+    # Default time a task may go without heartbeating before it leaves its job and its ranges move (JobSpec.task_ttl overrides it). Must exceed twice heartbeat_interval.
     task_ttl: str = "15s"
     # How often tasks are told to heartbeat. A job whose task_ttl is not more than twice this is rejected; at run time it is clamped to a third of the job's task_ttl.
     heartbeat_interval: str = "5s"
@@ -26,7 +26,7 @@ schema AppConfigRanger:
     replica_id: str = ""
     # How often each replica lists jobs, tries to take the leases of unled ones and stops driving deleted ones.
     sweep_interval: str = "2s"
-    # How long tasks' load reports are kept: the slicelet load source ignores older ones, the heartbeat prunes them, and no job's load window may be longer.
+    # How long tasks' load reports are kept: the rangelet load source ignores older ones, the heartbeat prunes them, and no job's load window may be longer.
     load_report_max_age: str = "5m"
     # Base URL of the Prometheus HTTP API the prometheus load source queries when a job's load_source_params name no url, e.g. http://prometheus:9090.
     prometheus_url: str = ""

@@ -44,11 +44,11 @@ func balance(t testing.TB, b balancer.Balancer, in balancer.Input) balancer.Resu
 
 func near(a, b float64) bool { return math.Abs(a-b) <= 1e-9*math.Max(1, math.Abs(b)) }
 
-// loadOf reports each slice's load as measured against that slice.
+// loadOf reports each range's load as measured against that range.
 func loadOf(a *keyspace.Assignment, f func(i int, r keyspace.Range) float64) []keyspace.RangeLoad {
-	out := make([]keyspace.RangeLoad, len(a.Slices))
-	for i := range a.Slices {
-		r := a.SliceRange(i)
+	out := make([]keyspace.RangeLoad, len(a.Ranges))
+	for i := range a.Ranges {
+		r := a.Range(i)
 		out[i] = keyspace.RangeLoad{Range: r, Load: f(i, r)}
 	}
 	return out
@@ -69,31 +69,31 @@ func TestParams(t *testing.T) {
 	if want := DefaultConfig(); c != want {
 		t.Errorf("defaults = %+v", c)
 	}
-	if c.MergeSlicesPerTask != 50 || c.SplitSlicesPerTask != 150 || c.MergeChurn != 0.01 || c.MoveChurn != 0.09 || c.SplitHotFactor != 2 {
+	if c.MergeRangesPerTask != 50 || c.SplitRangesPerTask != 150 || c.MergeChurn != 0.01 || c.MoveChurn != 0.09 || c.SplitHotFactor != 2 {
 		t.Errorf("paper constants wrong: %+v", c)
 	}
 	c, err = ConfigFromParams(balancer.Params{
-		"merge_slices_per_task": 10.0, "split_slices_per_task": 20.0, "merge_churn": 0.5, "move_churn": 0.25,
-		"split_hot_factor": 3.0, "bootstrap_slices_per_task": 7.0, "min_imbalance": 1.5,
+		"merge_ranges_per_task": 10.0, "split_ranges_per_task": 20.0, "merge_churn": 0.5, "move_churn": 0.25,
+		"split_hot_factor": 3.0, "bootstrap_ranges_per_task": 7.0, "min_imbalance": 1.5,
 		"noise_aware": false, "noise_margin": 2.5, "min_improvement": 0.2,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c != (Config{10, 20, 0.5, 0.25, 3, 7, 1.5, false, 2.5, 0.2, DefaultMaxTotalSlices}) {
+	if c != (Config{10, 20, 0.5, 0.25, 3, 7, 1.5, false, 2.5, 0.2, DefaultMaxTotalRanges}) {
 		t.Errorf("overrides = %+v", c)
 	}
 	for name, p := range map[string]balancer.Params{
 		"unknown":               {"nope": 1.0},
 		"typo":                  {"move_chrun": 0.1},
 		"wrong type":            {"move_churn": "0.1"},
-		"fractional int":        {"merge_slices_per_task": 1.5},
+		"fractional int":        {"merge_ranges_per_task": 1.5},
 		"churn above 1":         {"move_churn": 1.5},
 		"negative churn":        {"merge_churn": -0.1},
-		"split below merge":     {"merge_slices_per_task": 60.0, "split_slices_per_task": 50.0},
+		"split below merge":     {"merge_ranges_per_task": 60.0, "split_ranges_per_task": 50.0},
 		"hot factor below 1":    {"split_hot_factor": 0.5},
-		"bootstrap above split": {"bootstrap_slices_per_task": 151.0},
-		"bootstrap zero":        {"bootstrap_slices_per_task": 0.0},
+		"bootstrap above split": {"bootstrap_ranges_per_task": 151.0},
+		"bootstrap zero":        {"bootstrap_ranges_per_task": 0.0},
 		"min_imbalance < 1":     {"min_imbalance": 0.9},
 		"noise_aware not bool":  {"noise_aware": 1.0},
 		"negative noise margin": {"noise_margin": -1.0},
@@ -110,21 +110,21 @@ func TestBootstrap(t *testing.T) {
 	in := balancer.Input{Tasks: tasksN(4), MinReplicas: 2, MaxReplicas: 3}
 	res := balance(t, mustNew(t, nil), in)
 	a := res.Assignment
-	if !res.Changed || len(a.Slices) != 4*50 {
-		t.Fatalf("changed=%v slices=%d", res.Changed, len(a.Slices))
+	if !res.Changed || len(a.Ranges) != 4*50 {
+		t.Fatalf("changed=%v ranges=%d", res.Changed, len(a.Ranges))
 	}
-	for i, s := range a.Slices {
+	for i, s := range a.Ranges {
 		if len(s.Replicas) != 2 {
-			t.Fatalf("slice %d: %d replicas", i, len(s.Replicas))
+			t.Fatalf("range %d: %d replicas", i, len(s.Replicas))
 		}
 	}
 	if a.Stats.Balancer != "weighted-move" || !near(a.Stats.Imbalance, 1) {
 		t.Errorf("stats = %+v", a.Stats)
 	}
 	// Custom bootstrap size.
-	b := mustNew(t, balancer.Params{"bootstrap_slices_per_task": 3.0})
-	if got := len(balance(t, b, in).Assignment.Slices); got != 12 {
-		t.Errorf("bootstrap_slices_per_task=3 gave %d slices", got)
+	b := mustNew(t, balancer.Params{"bootstrap_ranges_per_task": 3.0})
+	if got := len(balance(t, b, in).Assignment.Ranges); got != 12 {
+		t.Errorf("bootstrap_ranges_per_task=3 gave %d ranges", got)
 	}
 }
 
@@ -144,15 +144,15 @@ func TestUnchangedWhenBalanced(t *testing.T) {
 	}
 }
 
-// With 2 tasks and the first 10 slices hot, a single reassign evens things out.
-func TestPhase4MovesHotSlicesWithinBudget(t *testing.T) {
-	b := mustNew(t, balancer.Params{"bootstrap_slices_per_task": 10.0, "merge_slices_per_task": 10.0, "split_slices_per_task": 10.0, "move_churn": 0.25})
+// With 2 tasks and the first 10 ranges hot, a single reassign evens things out.
+func TestPhase4MovesHotRangesWithinBudget(t *testing.T) {
+	b := mustNew(t, balancer.Params{"bootstrap_ranges_per_task": 10.0, "merge_ranges_per_task": 10.0, "split_ranges_per_task": 10.0, "move_churn": 0.25})
 	in := balancer.Input{Tasks: tasksN(2), MinReplicas: 1, MaxReplicas: 1}
-	first := balance(t, b, in).Assignment // 20 slices alternating t000/t001
-	// Make all load sit on t000's slices.
+	first := balance(t, b, in).Assignment // 20 ranges alternating t000/t001
+	// Make all load sit on t000's ranges.
 	in.Previous = first
 	in.Load = loadOf(first, func(i int, r keyspace.Range) float64 {
-		if first.Slices[i].Replicas[0].Task == "t000" {
+		if first.Ranges[i].Replicas[0].Task == "t000" {
 			return 10
 		}
 		return 0
@@ -162,132 +162,132 @@ func TestPhase4MovesHotSlicesWithinBudget(t *testing.T) {
 	if !res.Changed {
 		t.Fatal("not changed")
 	}
-	// Total load 100 over 10 hot slices; perfect balance = 50/50 = 5 slices.
+	// Total load 100 over 10 hot ranges; perfect balance = 50/50 = 5 ranges.
 	if a.Stats.Imbalance > 1.0001 {
 		t.Errorf("imbalance %v, want ~1 (reason: %s)", a.Stats.Imbalance, a.Stats.Reason)
 	}
 	if churn := keyspace.KeyChurn(first, a); !near(churn, 0.25) {
-		t.Errorf("churn = %v, want 5 slices of 0.05", churn)
+		t.Errorf("churn = %v, want 5 ranges of 0.05", churn)
 	}
 }
 
 func TestPhase4RespectsBudget(t *testing.T) {
-	b := mustNew(t, balancer.Params{"bootstrap_slices_per_task": 10.0, "merge_slices_per_task": 10.0, "split_slices_per_task": 10.0, "move_churn": 0.06})
+	b := mustNew(t, balancer.Params{"bootstrap_ranges_per_task": 10.0, "merge_ranges_per_task": 10.0, "split_ranges_per_task": 10.0, "move_churn": 0.06})
 	in := balancer.Input{Tasks: tasksN(2), MinReplicas: 1, MaxReplicas: 1}
 	first := balance(t, b, in).Assignment
 	in.Previous = first
 	in.Load = loadOf(first, func(i int, _ keyspace.Range) float64 {
-		if first.Slices[i].Replicas[0].Task == "t000" {
+		if first.Ranges[i].Replicas[0].Task == "t000" {
 			return 10
 		}
 		return 0
 	})
 	a := balance(t, b, in).Assignment
-	// Each slice is 1/20 = 0.05 of the key space; 0.06 allows exactly one.
+	// Each range is 1/20 = 0.05 of the key space; 0.06 allows exactly one.
 	if churn := keyspace.KeyChurn(first, a); !near(churn, 0.05) {
 		t.Errorf("churn = %v, want 0.05", churn)
 	}
 	// Zero budget moves nothing.
-	b0 := mustNew(t, balancer.Params{"bootstrap_slices_per_task": 10.0, "merge_slices_per_task": 10.0, "split_slices_per_task": 10.0, "move_churn": 0.0})
+	b0 := mustNew(t, balancer.Params{"bootstrap_ranges_per_task": 10.0, "merge_ranges_per_task": 10.0, "split_ranges_per_task": 10.0, "move_churn": 0.0})
 	if res := balance(t, b0, in); res.Changed {
 		t.Error("zero move budget still changed the assignment")
 	}
 }
 
 func TestPhase4PrefersHighWeightMoves(t *testing.T) {
-	// Two hot slices on t000: one narrow, one 4x wider, same load. The
+	// Two hot ranges on t000: one narrow, one 4x wider, same load. The
 	// narrow one gives the same benefit for a quarter of the churn.
 	tasks := tasksN(2)
-	slices := []keyspace.Slice{
+	ranges := []keyspace.RangeAssignment{
 		{Start: 0, Replicas: []keyspace.Replica{{Task: "t000"}}},                      // wide: [0, 0.8)
 		{Start: keyspace.Size / 10 * 8, Replicas: []keyspace.Replica{{Task: "t000"}}}, // narrow [0.8, 0.9)
 		{Start: keyspace.Size / 10 * 9, Replicas: []keyspace.Replica{{Task: "t001"}}}, // [0.9, 1)
 	}
-	prev, err := balancer.NewAssignment(nil, tasks, slices)
+	prev, err := balancer.NewAssignment(nil, tasks, ranges)
 	if err != nil {
 		t.Fatal(err)
 	}
-	narrow := prev.SliceRange(1)
-	wide := prev.SliceRange(0)
+	narrow := prev.Range(1)
+	wide := prev.Range(0)
 	in := balancer.Input{Previous: prev, Tasks: tasks, MinReplicas: 1, MaxReplicas: 1, Load: []keyspace.RangeLoad{
-		{Range: wide, Load: 10}, {Range: narrow, Load: 10}, {Range: prev.SliceRange(2), Load: 0},
+		{Range: wide, Load: 10}, {Range: narrow, Load: 10}, {Range: prev.Range(2), Load: 0},
 	}}
-	b := mustNew(t, balancer.Params{"merge_slices_per_task": 1.0, "split_slices_per_task": 1.0, "bootstrap_slices_per_task": 1.0, "move_churn": 0.5, "min_imbalance": 1.0})
+	b := mustNew(t, balancer.Params{"merge_ranges_per_task": 1.0, "split_ranges_per_task": 1.0, "bootstrap_ranges_per_task": 1.0, "move_churn": 0.5, "min_imbalance": 1.0})
 	a := balance(t, b, in).Assignment
-	if a.Slices[1].Replicas[0].Task != "t001" {
-		t.Errorf("narrow hot slice not moved: %+v", a.Slices)
+	if a.Ranges[1].Replicas[0].Task != "t001" {
+		t.Errorf("narrow hot range not moved: %+v", a.Ranges)
 	}
-	if a.Slices[0].Replicas[0].Task != "t000" {
-		t.Errorf("wide slice moved though the narrow move already balances: %+v", a.Slices)
+	if a.Ranges[0].Replicas[0].Task != "t000" {
+		t.Errorf("wide range moved though the narrow move already balances: %+v", a.Ranges)
 	}
 }
 
 func TestPhase4AddAndRemoveReplica(t *testing.T) {
-	// One enormous hot slice on t000 alone, 3 tasks, up to 3 replicas.
+	// One enormous hot range on t000 alone, 3 tasks, up to 3 replicas.
 	tasks := tasksN(3)
-	prev, _ := balancer.NewAssignment(nil, tasks, []keyspace.Slice{
+	prev, _ := balancer.NewAssignment(nil, tasks, []keyspace.RangeAssignment{
 		{Start: 0, Replicas: []keyspace.Replica{{Task: "t000"}}},
 		{Start: keyspace.Size / 2, Replicas: []keyspace.Replica{{Task: "t001"}}},
 	})
 	in := balancer.Input{Previous: prev, Tasks: tasks, MinReplicas: 1, MaxReplicas: 3, Load: []keyspace.RangeLoad{
-		{Range: prev.SliceRange(0), Load: 90}, {Range: prev.SliceRange(1), Load: 0},
+		{Range: prev.Range(0), Load: 90}, {Range: prev.Range(1), Load: 0},
 	}}
-	b := mustNew(t, balancer.Params{"merge_slices_per_task": 1.0, "split_slices_per_task": 1.0, "bootstrap_slices_per_task": 1.0, "move_churn": 1.0, "min_imbalance": 1.0})
+	b := mustNew(t, balancer.Params{"merge_ranges_per_task": 1.0, "split_ranges_per_task": 1.0, "bootstrap_ranges_per_task": 1.0, "move_churn": 1.0, "min_imbalance": 1.0})
 	res := balance(t, b, in)
 	a := res.Assignment
 	// 90 load spread over 3 replicas = 30 each: imbalance 1.
-	if len(a.Slices[0].Replicas) != 3 || !near(a.Stats.Imbalance, 1) {
-		t.Errorf("replicas=%d imbalance=%v reason=%s", len(a.Slices[0].Replicas), a.Stats.Imbalance, a.Stats.Reason)
+	if len(a.Ranges[0].Replicas) != 3 || !near(a.Stats.Imbalance, 1) {
+		t.Errorf("replicas=%d imbalance=%v reason=%s", len(a.Ranges[0].Replicas), a.Stats.Imbalance, a.Stats.Reason)
 	}
-	// With MaxReplicas=1 the hot slice can only be reassigned, which cannot help.
+	// With MaxReplicas=1 the hot range can only be reassigned, which cannot help.
 	in.MaxReplicas = 1
 	res = balance(t, b, in)
-	if len(res.Assignment.Slices[0].Replicas) != 1 {
+	if len(res.Assignment.Ranges[0].Replicas) != 1 {
 		t.Error("exceeded MaxReplicas")
 	}
 }
 
-func TestPhase4RemoveReplicaOfOverReplicatedSlice(t *testing.T) {
-	// A cold slice replicated onto the hottest task: dropping that replica
+func TestPhase4RemoveReplicaOfOverReplicatedRange(t *testing.T) {
+	// A cold range replicated onto the hottest task: dropping that replica
 	// moves its share off the hot task onto the others.
 	tasks := tasksN(2)
-	prev, _ := balancer.NewAssignment(nil, tasks, []keyspace.Slice{
+	prev, _ := balancer.NewAssignment(nil, tasks, []keyspace.RangeAssignment{
 		{Start: 0, Replicas: []keyspace.Replica{{Task: "t000"}, {Task: "t001"}}},
 		{Start: keyspace.Size / 2, Replicas: []keyspace.Replica{{Task: "t000"}}},
 	})
 	in := balancer.Input{Previous: prev, Tasks: tasks, MinReplicas: 1, MaxReplicas: 2, Load: []keyspace.RangeLoad{
-		{Range: prev.SliceRange(0), Load: 20}, {Range: prev.SliceRange(1), Load: 0},
+		{Range: prev.Range(0), Load: 20}, {Range: prev.Range(1), Load: 0},
 	}}
-	// Loads: t000=10, t001=10: already balanced; make slice 1 carry 10 on t000.
+	// Loads: t000=10, t001=10: already balanced; make range 1 carry 10 on t000.
 	in.Load[1].Load = 10 // t000=20 t001=10
-	b := mustNew(t, balancer.Params{"merge_slices_per_task": 1.0, "split_slices_per_task": 1.0, "bootstrap_slices_per_task": 1.0, "move_churn": 1.0, "min_imbalance": 1.0})
+	b := mustNew(t, balancer.Params{"merge_ranges_per_task": 1.0, "split_ranges_per_task": 1.0, "bootstrap_ranges_per_task": 1.0, "move_churn": 1.0, "min_imbalance": 1.0})
 	a := balance(t, b, in).Assignment
-	// Best: add t001 to slice 1 -> 15/15, or drop t000 from slice 0 -> 10/20 (worse). Expect 15/15.
+	// Best: add t001 to range 1 -> 15/15, or drop t000 from range 0 -> 10/20 (worse). Expect 15/15.
 	if !near(a.Stats.Imbalance, 1) {
 		t.Errorf("imbalance = %v, reason %s", a.Stats.Imbalance, a.Stats.Reason)
 	}
 }
 
-func TestPhase3MergesColdAdjacentSlices(t *testing.T) {
-	// 4 tasks, bootstrap 8 slices each, merge target 2: there are 32 slices
+func TestPhase3MergesColdAdjacentRanges(t *testing.T) {
+	// 4 tasks, bootstrap 8 ranges each, merge target 2: there are 32 ranges
 	// and everything is equally cold, so merging proceeds until 8 are left
 	// (2 per task) or the 1% churn budget (here: free, owners are equal) ...
 	tasks := tasksN(2)
-	slices := make([]keyspace.Slice, 8)
+	ranges := make([]keyspace.RangeAssignment, 8)
 	for i, s := range balancer.EvenStarts(8) {
-		slices[i] = keyspace.Slice{Start: s, Replicas: []keyspace.Replica{{Task: tasks[(i/2)%2].ID}}} // pairs share an owner
+		ranges[i] = keyspace.RangeAssignment{Start: s, Replicas: []keyspace.Replica{{Task: tasks[(i/2)%2].ID}}} // pairs share an owner
 	}
-	prev, _ := balancer.NewAssignment(nil, tasks, slices)
+	prev, _ := balancer.NewAssignment(nil, tasks, ranges)
 	in := balancer.Input{Previous: prev, Tasks: tasks, MinReplicas: 1, MaxReplicas: 1,
 		Load: loadOf(prev, func(int, keyspace.Range) float64 { return 1 })}
 	// Hysteresis off so phase 3 runs even though load is perfectly balanced.
-	b := mustNew(t, balancer.Params{"merge_slices_per_task": 2.0, "split_slices_per_task": 4.0, "bootstrap_slices_per_task": 2.0, "min_imbalance": 1.0, "merge_churn": 0.0})
+	b := mustNew(t, balancer.Params{"merge_ranges_per_task": 2.0, "split_ranges_per_task": 4.0, "bootstrap_ranges_per_task": 2.0, "min_imbalance": 1.0, "merge_churn": 0.0})
 	res := balance(t, b, in)
-	// Mean slice load is 1; merging a pair gives 2 which is not below the mean.
+	// Mean range load is 1; merging a pair gives 2 which is not below the mean.
 	if res.Changed {
-		t.Errorf("merged slices whose combined load equals the mean (reason %s)", res.Assignment.Stats.Reason)
+		t.Errorf("merged ranges whose combined load equals the mean (reason %s)", res.Assignment.Stats.Reason)
 	}
-	// Make half the slices hot so the cold pairs qualify.
+	// Make half the ranges hot so the cold pairs qualify.
 	in.Load = loadOf(prev, func(i int, _ keyspace.Range) float64 {
 		if i < 4 {
 			return 0.1
@@ -299,24 +299,24 @@ func TestPhase3MergesColdAdjacentSlices(t *testing.T) {
 		t.Fatal("cold same-owner pairs were not merged")
 	}
 	a := res.Assignment
-	if got := len(a.Slices); got >= 8 || got < 4 {
-		t.Errorf("slices = %d", got)
+	if got := len(a.Ranges); got >= 8 || got < 4 {
+		t.Errorf("ranges = %d", got)
 	}
 	if churn := keyspace.KeyChurn(prev, a); churn > 1e-12 {
-		t.Errorf("merging same-owner slices moved keys: churn %v", churn)
+		t.Errorf("merging same-owner ranges moved keys: churn %v", churn)
 	}
 }
 
 func TestPhase3BudgetAndBounds(t *testing.T) {
-	// Adjacent slices with different owners: merging costs the narrower
-	// slice's width. Budget 0.01 over 100 slices of 0.01 each: at most 1 merge.
+	// Adjacent ranges with different owners: merging costs the narrower
+	// range's width. Budget 0.01 over 100 ranges of 0.01 each: at most 1 merge.
 	tasks := tasksN(2)
-	slices := make([]keyspace.Slice, 100)
+	ranges := make([]keyspace.RangeAssignment, 100)
 	for i, s := range balancer.EvenStarts(100) {
-		slices[i] = keyspace.Slice{Start: s, Replicas: []keyspace.Replica{{Task: tasks[i%2].ID}}}
+		ranges[i] = keyspace.RangeAssignment{Start: s, Replicas: []keyspace.Replica{{Task: tasks[i%2].ID}}}
 	}
-	prev, _ := balancer.NewAssignment(nil, tasks, slices)
-	// Every slice has the same tiny load except the last few: pairs are cold
+	prev, _ := balancer.NewAssignment(nil, tasks, ranges)
+	// Every range has the same tiny load except the last few: pairs are cold
 	// relative to the mean.
 	in := balancer.Input{Previous: prev, Tasks: tasks, MinReplicas: 1, MaxReplicas: 1,
 		Load: loadOf(prev, func(i int, _ keyspace.Range) float64 {
@@ -327,21 +327,21 @@ func TestPhase3BudgetAndBounds(t *testing.T) {
 		})}
 	// min_improvement 0: phase 3 alone improves nothing, and this test is
 	// about its budget (TestImmaterialRoundIsHeld covers the hold).
-	b := mustNew(t, balancer.Params{"merge_slices_per_task": 10.0, "split_slices_per_task": 10.0, "bootstrap_slices_per_task": 10.0, "min_imbalance": 1.0, "move_churn": 0.0, "min_improvement": 0.0})
+	b := mustNew(t, balancer.Params{"merge_ranges_per_task": 10.0, "split_ranges_per_task": 10.0, "bootstrap_ranges_per_task": 10.0, "min_imbalance": 1.0, "move_churn": 0.0, "min_improvement": 0.0})
 	a := balance(t, b, in).Assignment
 	// One paid merge (0.01 of the key space), plus one free merge of the
-	// result with the next same-owner slice; a third would cost another 0.01.
-	if got := len(a.Slices); got != 98 {
-		t.Errorf("slices = %d, want 98", got)
+	// result with the next same-owner range; a third would cost another 0.01.
+	if got := len(a.Ranges); got != 98 {
+		t.Errorf("ranges = %d, want 98", got)
 	}
 	if churn := keyspace.KeyChurn(prev, a); churn > 0.01+1e-9 {
 		t.Errorf("churn %v exceeds the merge budget", churn)
 	}
 	// The merge target is a floor: never merge below it.
-	b = mustNew(t, balancer.Params{"merge_slices_per_task": 49.0, "split_slices_per_task": 49.0, "bootstrap_slices_per_task": 10.0, "min_imbalance": 1.0, "move_churn": 0.0, "merge_churn": 1.0, "min_improvement": 0.0})
+	b = mustNew(t, balancer.Params{"merge_ranges_per_task": 49.0, "split_ranges_per_task": 49.0, "bootstrap_ranges_per_task": 10.0, "min_imbalance": 1.0, "move_churn": 0.0, "merge_churn": 1.0, "min_improvement": 0.0})
 	a = balance(t, b, in).Assignment
-	if got := len(a.Slices); got < 49*2 {
-		t.Errorf("merged below the floor: %d slices", got)
+	if got := len(a.Ranges); got < 49*2 {
+		t.Errorf("merged below the floor: %d ranges", got)
 	}
 }
 
@@ -352,11 +352,11 @@ func TestImmaterialRoundIsHeld(t *testing.T) {
 	// The same layout as TestPhase3BudgetAndBounds: paid merges are
 	// available, nothing a move or merge can do lowers t001's load.
 	tasks := tasksN(2)
-	slices := make([]keyspace.Slice, 100)
+	ranges := make([]keyspace.RangeAssignment, 100)
 	for i, s := range balancer.EvenStarts(100) {
-		slices[i] = keyspace.Slice{Start: s, Replicas: []keyspace.Replica{{Task: tasks[i%2].ID}}}
+		ranges[i] = keyspace.RangeAssignment{Start: s, Replicas: []keyspace.Replica{{Task: tasks[i%2].ID}}}
 	}
-	prev, _ := balancer.NewAssignment(nil, tasks, slices)
+	prev, _ := balancer.NewAssignment(nil, tasks, ranges)
 	in := balancer.Input{Previous: prev, Tasks: tasks, MinReplicas: 1, MaxReplicas: 1,
 		Load: loadOf(prev, func(i int, _ keyspace.Range) float64 {
 			if i >= 96 && i%2 == 1 {
@@ -364,7 +364,7 @@ func TestImmaterialRoundIsHeld(t *testing.T) {
 			}
 			return 1
 		})}
-	params := balancer.Params{"merge_slices_per_task": 10.0, "split_slices_per_task": 10.0, "bootstrap_slices_per_task": 10.0, "min_imbalance": 1.0, "move_churn": 0.0}
+	params := balancer.Params{"merge_ranges_per_task": 10.0, "split_ranges_per_task": 10.0, "bootstrap_ranges_per_task": 10.0, "min_imbalance": 1.0, "move_churn": 0.0}
 	res := balance(t, mustNew(t, params), in)
 	if churn := keyspace.KeyChurn(prev, res.Assignment); churn != 0 {
 		t.Errorf("an immaterial round moved %v of the key space (%s)", churn, res.Assignment.Stats.Reason)
@@ -380,26 +380,26 @@ func TestImmaterialRoundIsHeld(t *testing.T) {
 	}
 }
 
-func TestPhase5SplitsHotSlices(t *testing.T) {
+func TestPhase5SplitsHotRanges(t *testing.T) {
 	tasks := tasksN(2)
-	prev, _ := balancer.NewAssignment(nil, tasks, []keyspace.Slice{
+	prev, _ := balancer.NewAssignment(nil, tasks, []keyspace.RangeAssignment{
 		{Start: 0, Replicas: []keyspace.Replica{{Task: "t000"}}},
 		{Start: keyspace.Size / 4, Replicas: []keyspace.Replica{{Task: "t001"}}},
 		{Start: keyspace.Size / 2, Replicas: []keyspace.Replica{{Task: "t000"}}},
 		{Start: keyspace.Size / 4 * 3, Replicas: []keyspace.Replica{{Task: "t001"}}},
 	})
-	// Slice 0 carries all the load: far above 2x the mean.
+	// RangeAssignment 0 carries all the load: far above 2x the mean.
 	in := balancer.Input{Previous: prev, Tasks: tasks, MinReplicas: 1, MaxReplicas: 1, Load: []keyspace.RangeLoad{
-		{Range: prev.SliceRange(0), Load: 100}, {Range: prev.SliceRange(1), Load: 1},
-		{Range: prev.SliceRange(2), Load: 1}, {Range: prev.SliceRange(3), Load: 1},
+		{Range: prev.Range(0), Load: 100}, {Range: prev.Range(1), Load: 1},
+		{Range: prev.Range(2), Load: 1}, {Range: prev.Range(3), Load: 1},
 	}}
-	b := mustNew(t, balancer.Params{"merge_slices_per_task": 1.0, "split_slices_per_task": 6.0, "bootstrap_slices_per_task": 1.0, "move_churn": 0.0, "min_imbalance": 1.0})
+	b := mustNew(t, balancer.Params{"merge_ranges_per_task": 1.0, "split_ranges_per_task": 6.0, "bootstrap_ranges_per_task": 1.0, "move_churn": 0.0, "min_imbalance": 1.0})
 	res := balance(t, b, in)
 	a := res.Assignment
-	// Cap is 6 per task = 12 slices; hot slice splits repeatedly until its
-	// halves are below 2x the mean slice load or the cap is hit.
-	if len(a.Slices) <= 4 || len(a.Slices) > 12 {
-		t.Fatalf("slices = %d", len(a.Slices))
+	// Cap is 6 per task = 12 ranges; hot range splits repeatedly until its
+	// halves are below 2x the mean range load or the cap is hit.
+	if len(a.Ranges) <= 4 || len(a.Ranges) > 12 {
+		t.Fatalf("ranges = %d", len(a.Ranges))
 	}
 	if churn := keyspace.KeyChurn(prev, a); churn != 0 {
 		t.Errorf("splitting changed owners: churn %v", churn)
@@ -407,33 +407,33 @@ func TestPhase5SplitsHotSlices(t *testing.T) {
 	// Splits are at midpoints: the hot range [0, Size/4) is cut at Size/8,
 	// and its halves (still hot) at Size/16 and 3*Size/16.
 	starts := map[uint64]bool{}
-	for _, s := range a.Slices {
+	for _, s := range a.Ranges {
 		starts[s.Start] = true
 	}
 	for _, want := range []uint64{keyspace.Size / 8, keyspace.Size / 16} {
 		if !starts[want] {
-			t.Errorf("no slice starts at midpoint %#x", want)
+			t.Errorf("no range starts at midpoint %#x", want)
 		}
 	}
-	if len(a.Slices) < 12 {
-		// stopped early: the hottest remaining slice must be below the threshold
-		per := balancer.ProjectLoad(a.Slices, in.Load)
+	if len(a.Ranges) < 12 {
+		// stopped early: the hottest remaining range must be below the threshold
+		per := balancer.ProjectLoad(a.Ranges, in.Load)
 		var total, hottest float64
 		for _, l := range per {
 			total += l
 			hottest = max(hottest, l)
 		}
-		if hottest >= 2*total/float64(len(a.Slices)) {
-			t.Errorf("stopped splitting with hot slice %v vs mean %v", hottest, total/float64(len(a.Slices)))
+		if hottest >= 2*total/float64(len(a.Ranges)) {
+			t.Errorf("stopped splitting with hot range %v vs mean %v", hottest, total/float64(len(a.Ranges)))
 		}
 	}
 }
 
 func TestSplitStopsAtSingleKey(t *testing.T) {
 	s := newState(tasksN(1), balancer.NewLoadProfile([]keyspace.RangeLoad{{Range: keyspace.Range{Start: 0, End: 1}, Load: 100}}), 1, 1)
-	s.slices = []wslice{{lo: 0, hi: 1, load: 100, reps: []int{0}}, {lo: 1, hi: keyspace.Size, load: 0, reps: []int{0}}}
+	s.ranges = []workRange{{lo: 0, hi: 1, load: 100, reps: []int{0}}, {lo: 1, hi: keyspace.Size, load: 0, reps: []int{0}}}
 	if n := s.split(2, 1000*len(s.tasks)); n != 0 {
-		t.Errorf("split a 1-key slice %d times", n)
+		t.Errorf("split a 1-key range %d times", n)
 	}
 }
 
@@ -446,20 +446,20 @@ func TestPhase1OrphansGoToColdestTasks(t *testing.T) {
 	in.Tasks = tasks[:3]
 	res := balance(t, b, in)
 	a := res.Assignment
-	// Same slices; only t003's slices moved; every survivor ends up with the same load share (+-1 slice).
-	if len(a.Slices) != len(first.Slices) {
+	// Same ranges; only t003's ranges moved; every survivor ends up with the same load share (+-1 range).
+	if len(a.Ranges) != len(first.Ranges) {
 		t.Fatal("phase 1 changed boundaries")
 	}
 	counts := map[keyspace.TaskID]int{}
-	for i, s := range a.Slices {
+	for i, s := range a.Ranges {
 		counts[s.Replicas[0].Task]++
-		old := first.Slices[i].Replicas[0].Task
+		old := first.Ranges[i].Replicas[0].Task
 		if old != "t003" && old != s.Replicas[0].Task {
-			t.Errorf("slice %d moved though its task stayed", i)
+			t.Errorf("range %d moved though its task stayed", i)
 		}
 	}
 	if len(counts) != 3 || counts["t000"] < 66 || counts["t000"] > 68 {
-		t.Errorf("survivor slice counts %v", counts)
+		t.Errorf("survivor range counts %v", counts)
 	}
 	if !near(a.Stats.Imbalance, float64(counts["t000"])/(200.0/3)) && a.Stats.Imbalance > 1.03 {
 		t.Errorf("imbalance after repair %v", a.Stats.Imbalance)
@@ -473,24 +473,24 @@ func TestPhase2ReplicaBounds(t *testing.T) {
 	first := balance(t, b, in).Assignment
 	in.Previous, in.MinReplicas, in.MaxReplicas = first, 3, 4
 	up := balance(t, b, in)
-	for i, s := range up.Assignment.Slices {
+	for i, s := range up.Assignment.Ranges {
 		if len(s.Replicas) != 3 {
-			t.Fatalf("slice %d: %d replicas, want 3", i, len(s.Replicas))
+			t.Fatalf("range %d: %d replicas, want 3", i, len(s.Replicas))
 		}
-		if !s.HasTask(first.Slices[i].Replicas[0].Task) {
-			t.Fatalf("slice %d lost its existing replica", i)
+		if !s.HasTask(first.Ranges[i].Replicas[0].Task) {
+			t.Fatalf("range %d lost its existing replica", i)
 		}
 	}
 	in.Previous, in.MinReplicas, in.MaxReplicas = up.Assignment, 1, 2
 	down := balance(t, b, in)
-	for i, s := range down.Assignment.Slices {
+	for i, s := range down.Assignment.Ranges {
 		if len(s.Replicas) != 2 {
-			t.Fatalf("slice %d: %d replicas, want 2", i, len(s.Replicas))
+			t.Fatalf("range %d: %d replicas, want 2", i, len(s.Replicas))
 		}
 	}
 	// Bounds clamp to the task count.
 	in.Previous, in.MinReplicas, in.MaxReplicas = nil, 5, 5
-	for _, s := range balance(t, b, in).Assignment.Slices {
+	for _, s := range balance(t, b, in).Assignment.Ranges {
 		if len(s.Replicas) != 4 {
 			t.Fatalf("replicas = %d, want 4 (task count)", len(s.Replicas))
 		}
@@ -505,7 +505,7 @@ func TestMembershipOnly(t *testing.T) {
 	// Wildly skewed load: a normal rebalance would move things.
 	in.Previous = first
 	in.Load = loadOf(first, func(i int, _ keyspace.Range) float64 {
-		if first.Slices[i].Replicas[0].Task == "t000" {
+		if first.Ranges[i].Replicas[0].Task == "t000" {
 			return 100
 		}
 		return 0.01
@@ -517,25 +517,25 @@ func TestMembershipOnly(t *testing.T) {
 	if res := balance(t, b, in); res.Changed {
 		t.Error("MembershipOnly changed an assignment with no membership change")
 	}
-	// A task leaves: exactly its slices move, boundaries stay.
+	// A task leaves: exactly its ranges move, boundaries stay.
 	in.Tasks = tasks[:4]
 	res := balance(t, b, in)
 	a := res.Assignment
-	if len(a.Slices) != len(first.Slices) {
-		t.Fatal("MembershipOnly changed slice boundaries")
+	if len(a.Ranges) != len(first.Ranges) {
+		t.Fatal("MembershipOnly changed range boundaries")
 	}
-	for i, s := range first.Slices {
-		if s.Replicas[0].Task != "t004" && !a.Slices[i].HasTask(s.Replicas[0].Task) {
-			t.Fatalf("slice %d moved though its replica stayed", i)
+	for i, s := range first.Ranges {
+		if s.Replicas[0].Task != "t004" && !a.Ranges[i].HasTask(s.Replicas[0].Task) {
+			t.Fatalf("range %d moved though its replica stayed", i)
 		}
-		if a.Slices[i].HasTask("t004") {
-			t.Fatalf("slice %d still on the departed task", i)
+		if a.Ranges[i].HasTask("t004") {
+			t.Fatalf("range %d still on the departed task", i)
 		}
 	}
 	// A task joins: nothing moves.
 	in.Previous, in.Tasks = a, tasksN(7)
 	if res := balance(t, b, in); res.Changed {
-		t.Error("MembershipOnly moved slices to a joining task")
+		t.Error("MembershipOnly moved ranges to a joining task")
 	}
 }
 
@@ -555,8 +555,8 @@ func TestHeterogeneousCapacity(t *testing.T) {
 		prev = res.Assignment
 		prev.Generation++
 	}
-	per := balancer.ProjectLoad(prev.Slices, loadOf(prev, func(_ int, r keyspace.Range) float64 { return r.Fraction() * 100 }))
-	loads := balancer.TaskLoads(prev.Slices, per)
+	per := balancer.ProjectLoad(prev.Ranges, loadOf(prev, func(_ int, r keyspace.Range) float64 { return r.Fraction() * 100 }))
+	loads := balancer.TaskLoads(prev.Ranges, per)
 	if ratio := loads["t000"] / loads["t001"]; math.Abs(ratio-3) > 0.5 {
 		t.Errorf("load ratio %v, want ~3 (loads %v)", ratio, loads)
 	}
@@ -587,10 +587,10 @@ func TestDeterministicAndOrderIndependent(t *testing.T) {
 		if got.Assignment.Stats != want.Assignment.Stats {
 			t.Fatalf("stats differ: %+v vs %+v", got.Assignment.Stats, want.Assignment.Stats)
 		}
-		for i := range got.Assignment.Slices {
-			for j, rep := range got.Assignment.Slices[i].Replicas {
-				if rep != want.Assignment.Slices[i].Replicas[j] {
-					t.Fatalf("replica order differs at slice %d", i)
+		for i := range got.Assignment.Ranges {
+			for j, rep := range got.Assignment.Ranges[i].Replicas {
+				if rep != want.Assignment.Ranges[i].Replicas[j] {
+					t.Fatalf("replica order differs at range %d", i)
 				}
 			}
 		}
@@ -623,7 +623,7 @@ func TestHysteresisSkipsLoadDrivenPhases(t *testing.T) {
 	in.Previous = first
 	// Mild skew: imbalance ~1.2, under 1.5.
 	in.Load = loadOf(first, func(i int, r keyspace.Range) float64 {
-		if first.Slices[i].Replicas[0].Task == "t000" {
+		if first.Ranges[i].Replicas[0].Task == "t000" {
 			return 1.8
 		}
 		return 1
@@ -655,7 +655,7 @@ func TestSingleTask(t *testing.T) {
 	first := balance(t, b, in).Assignment
 	in.Previous = first
 	in.Load = loadOf(first, func(i int, r keyspace.Range) float64 { return float64(i) })
-	if res := balance(t, b, in); res.Changed && len(res.Assignment.Slices) < 1 {
+	if res := balance(t, b, in); res.Changed && len(res.Assignment.Ranges) < 1 {
 		t.Error("broken")
 	}
 }
@@ -666,9 +666,9 @@ func TestRandomizedInvariants(t *testing.T) {
 	for seed := int64(0); seed < 40; seed++ {
 		r := rand.New(rand.NewSource(seed))
 		cfg := DefaultConfig()
-		cfg.MergeSlicesPerTask = 1 + r.Intn(6)
-		cfg.SplitSlicesPerTask = cfg.MergeSlicesPerTask + r.Intn(10)
-		cfg.BootstrapSlicesPerTask = 1 + r.Intn(cfg.SplitSlicesPerTask)
+		cfg.MergeRangesPerTask = 1 + r.Intn(6)
+		cfg.SplitRangesPerTask = cfg.MergeRangesPerTask + r.Intn(10)
+		cfg.BootstrapRangesPerTask = 1 + r.Intn(cfg.SplitRangesPerTask)
 		cfg.MoveChurn = r.Float64() * 0.3
 		cfg.MergeChurn = r.Float64() * 0.05
 		cfg.MinImbalance = 1 + r.Float64()*0.1
@@ -712,20 +712,20 @@ func TestRandomizedInvariants(t *testing.T) {
 			if im := a.Stats.Imbalance; im < 1-1e-9 || math.IsNaN(im) {
 				t.Fatalf("seed %d round %d: imbalance %v", seed, round, im)
 			}
-			// Slice counts honour the caps for load-driven changes: splitting
+			// RangeAssignment counts honour the caps for load-driven changes: splitting
 			// never pushes the count past the cap, merging never below the floor.
-			if prev != nil && !in.MembershipOnly && len(a.Slices) > len(prev.Slices) {
-				if lim := cfg.SplitSlicesPerTask * n; len(a.Slices) > max(lim, len(prev.Slices)) {
-					t.Fatalf("seed %d round %d: %d slices exceeds split cap %d", seed, round, len(a.Slices), lim)
+			if prev != nil && !in.MembershipOnly && len(a.Ranges) > len(prev.Ranges) {
+				if lim := cfg.SplitRangesPerTask * n; len(a.Ranges) > max(lim, len(prev.Ranges)) {
+					t.Fatalf("seed %d round %d: %d ranges exceeds split cap %d", seed, round, len(a.Ranges), lim)
 				}
 			}
-			if prev != nil && len(a.Slices) < len(prev.Slices) {
-				if floor := cfg.MergeSlicesPerTask * n; len(a.Slices) < floor {
-					t.Fatalf("seed %d round %d: merged to %d slices, below floor %d", seed, round, len(a.Slices), floor)
+			if prev != nil && len(a.Ranges) < len(prev.Ranges) {
+				if floor := cfg.MergeRangesPerTask * n; len(a.Ranges) < floor {
+					t.Fatalf("seed %d round %d: merged to %d ranges, below floor %d", seed, round, len(a.Ranges), floor)
 				}
 			}
-			if prev != nil && in.MembershipOnly && len(a.Slices) != len(prev.Slices) {
-				t.Fatalf("seed %d round %d: MembershipOnly changed slice count", seed, round)
+			if prev != nil && in.MembershipOnly && len(a.Ranges) != len(prev.Ranges) {
+				t.Fatalf("seed %d round %d: MembershipOnly changed range count", seed, round)
 			}
 			a.Generation++
 			keyspace.StampSince(prev, a)
@@ -737,10 +737,10 @@ func TestRandomizedInvariants(t *testing.T) {
 // TestChurnBounds checks that choices (everything past phases 1-2) stay
 // within merge_churn + move_churn of the key space. The budget charges a
 // pure replica removal width/|replicas| while keyspace.KeyChurn counts the
-// whole slice, so KeyChurn is bounded exactly only without replication and
+// whole range, so KeyChurn is bounded exactly only without replication and
 // by MaxReplicas times the budget with it.
 func TestChurnBounds(t *testing.T) {
-	testkit.Slow(t, "30 seeds x 10 rounds of 8 tasks x 50 slices")
+	testkit.Slow(t, "30 seeds x 10 rounds of 8 tasks x 50 ranges")
 	for seed := int64(0); seed < 30; seed++ {
 		r := rand.New(rand.NewSource(1000 + seed))
 		b := mustNew(t, nil)
@@ -750,9 +750,9 @@ func TestChurnBounds(t *testing.T) {
 		prev := balance(t, b, in).Assignment
 		for round := 0; round < 10; round++ {
 			in.Previous = prev
-			hot := r.Intn(len(prev.Slices))
+			hot := r.Intn(len(prev.Ranges))
 			in.Load = loadOf(prev, func(i int, rg keyspace.Range) float64 {
-				if i%len(prev.Slices) == hot {
+				if i%len(prev.Ranges) == hot {
 					return 1000
 				}
 				return r.Float64() * 10
@@ -769,11 +769,11 @@ func TestChurnBounds(t *testing.T) {
 func BenchmarkBalance1000Tasks(b *testing.B) {
 	const nTasks, perTask = 1000, 100
 	tasks := tasksN(nTasks)
-	bal := mustNew(b, balancer.Params{"bootstrap_slices_per_task": float64(perTask)})
+	bal := mustNew(b, balancer.Params{"bootstrap_ranges_per_task": float64(perTask)})
 	first := balance(b, bal, balancer.Input{Tasks: tasks, MinReplicas: 1, MaxReplicas: 3})
 	prev := first.Assignment
 	r := rand.New(rand.NewSource(1))
-	weights := make([]float64, len(prev.Slices))
+	weights := make([]float64, len(prev.Ranges))
 	for i := range weights {
 		weights[i] = 1 / math.Pow(float64(1+r.Intn(len(weights))), 0.8)
 	}
@@ -790,7 +790,7 @@ func BenchmarkBalance1000Tasks(b *testing.B) {
 
 func BenchmarkBalanceBalanced1000Tasks(b *testing.B) {
 	tasks := tasksN(1000)
-	bal := mustNew(b, balancer.Params{"bootstrap_slices_per_task": 100.0})
+	bal := mustNew(b, balancer.Params{"bootstrap_ranges_per_task": 100.0})
 	prev := balance(b, bal, balancer.Input{Tasks: tasks, MinReplicas: 1, MaxReplicas: 1}).Assignment
 	in := balancer.Input{Previous: prev, Tasks: tasks, MinReplicas: 1, MaxReplicas: 1,
 		Load: loadOf(prev, func(int, keyspace.Range) float64 { return 1 })}
@@ -803,11 +803,11 @@ func BenchmarkBalanceBalanced1000Tasks(b *testing.B) {
 	}
 }
 
-// BenchmarkBalanceSteadyState is a mildly skewed job already at ~100 slices
+// BenchmarkBalanceSteadyState is a mildly skewed job already at ~100 ranges
 // per task: the case a running control plane sees every rebalance interval.
 func BenchmarkBalanceSteadyState1000Tasks(b *testing.B) {
 	tasks := tasksN(1000)
-	bal := mustNew(b, balancer.Params{"bootstrap_slices_per_task": 100.0})
+	bal := mustNew(b, balancer.Params{"bootstrap_ranges_per_task": 100.0})
 	prev := balance(b, bal, balancer.Input{Tasks: tasks, MinReplicas: 1, MaxReplicas: 3}).Assignment
 	r := rand.New(rand.NewSource(2))
 	in := balancer.Input{Previous: prev, Tasks: tasks, MinReplicas: 1, MaxReplicas: 3,

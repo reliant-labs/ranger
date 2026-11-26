@@ -34,7 +34,7 @@ func TestResolveDefaults(t *testing.T) {
 	want := jobspec.Settings{
 		Balancer: "weighted-move", BalancerParams: st.BalancerParams, MinReplicas: 1, MaxReplicas: 1,
 		RebalanceInterval: time.Minute, TaskTTL: 15 * time.Second, HeartbeatInterval: 5 * time.Second,
-		MembershipSource: "heartbeat", LoadSource: "slicelet", LoadSourceParams: st.LoadSourceParams, HistoryLimit: 32,
+		MembershipSource: "heartbeat", LoadSource: "rangelet", LoadSourceParams: st.LoadSourceParams, HistoryLimit: 32,
 	}
 	if st.Balancer != want.Balancer || st.MinReplicas != 1 || st.MaxReplicas != 1 ||
 		st.RebalanceInterval != want.RebalanceInterval || st.TaskTTL != want.TaskTTL ||
@@ -158,25 +158,25 @@ func TestValidateBalancerParamBounds(t *testing.T) {
 		ok     bool
 	}{
 		{"defaults", map[string]any{}, true},
-		{"split at the ceiling", map[string]any{"split_slices_per_task": 10000.0}, true},
-		{"split 1e15", map[string]any{"split_slices_per_task": 1e15}, false},
-		{"split 100000", map[string]any{"split_slices_per_task": 100000.0}, false},
-		{"split just over the ceiling", map[string]any{"split_slices_per_task": 10001.0}, false},
-		{"merge 1e300", map[string]any{"merge_slices_per_task": 1e300}, false},
-		{"merge 1e15", map[string]any{"merge_slices_per_task": 1e15}, false},
-		{"merge 100000 with split 1e15", map[string]any{"merge_slices_per_task": 100000.0, "split_slices_per_task": 1e15}, false},
-		{"bootstrap above split", map[string]any{"bootstrap_slices_per_task": 200.0}, false},
-		{"bootstrap 1e15", map[string]any{"bootstrap_slices_per_task": 1e15, "split_slices_per_task": 1e15}, false},
-		{"negative merge", map[string]any{"merge_slices_per_task": -5.0}, false},
-		{"negative split", map[string]any{"split_slices_per_task": -1.0}, false},
-		{"negative bootstrap", map[string]any{"bootstrap_slices_per_task": -1.0}, false},
-		{"zero merge", map[string]any{"merge_slices_per_task": 0.0}, false},
-		{"huge int beyond int64", map[string]any{"split_slices_per_task": 9.3e18}, false},
-		{"max float", map[string]any{"split_slices_per_task": 1.7976931348623157e308}, false},
-		{"fractional", map[string]any{"split_slices_per_task": 150.5}, false},
+		{"split at the ceiling", map[string]any{"split_ranges_per_task": 10000.0}, true},
+		{"split 1e15", map[string]any{"split_ranges_per_task": 1e15}, false},
+		{"split 100000", map[string]any{"split_ranges_per_task": 100000.0}, false},
+		{"split just over the ceiling", map[string]any{"split_ranges_per_task": 10001.0}, false},
+		{"merge 1e300", map[string]any{"merge_ranges_per_task": 1e300}, false},
+		{"merge 1e15", map[string]any{"merge_ranges_per_task": 1e15}, false},
+		{"merge 100000 with split 1e15", map[string]any{"merge_ranges_per_task": 100000.0, "split_ranges_per_task": 1e15}, false},
+		{"bootstrap above split", map[string]any{"bootstrap_ranges_per_task": 200.0}, false},
+		{"bootstrap 1e15", map[string]any{"bootstrap_ranges_per_task": 1e15, "split_ranges_per_task": 1e15}, false},
+		{"negative merge", map[string]any{"merge_ranges_per_task": -5.0}, false},
+		{"negative split", map[string]any{"split_ranges_per_task": -1.0}, false},
+		{"negative bootstrap", map[string]any{"bootstrap_ranges_per_task": -1.0}, false},
+		{"zero merge", map[string]any{"merge_ranges_per_task": 0.0}, false},
+		{"huge int beyond int64", map[string]any{"split_ranges_per_task": 9.3e18}, false},
+		{"max float", map[string]any{"split_ranges_per_task": 1.7976931348623157e308}, false},
+		{"fractional", map[string]any{"split_ranges_per_task": 150.5}, false},
 		{"merge churn above 1", map[string]any{"merge_churn": 1e300}, false},
 		{"split hot factor below 1", map[string]any{"split_hot_factor": 0.0}, false},
-		{"wrong type", map[string]any{"split_slices_per_task": "many"}, false},
+		{"wrong type", map[string]any{"split_ranges_per_task": "many"}, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

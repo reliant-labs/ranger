@@ -1,4 +1,4 @@
-package clerk_test
+package routing_test
 
 import (
 	"context"
@@ -7,10 +7,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/reliant-labs/ranger/pkg/clerk"
 	"github.com/reliant-labs/ranger/pkg/keyspace"
 	"github.com/reliant-labs/ranger/pkg/rangerclient"
 	"github.com/reliant-labs/ranger/pkg/rangerclient/rangertest"
+	"github.com/reliant-labs/ranger/pkg/routing"
 )
 
 func testCtx(t testing.TB) context.Context {
@@ -20,13 +20,13 @@ func testCtx(t testing.TB) context.Context {
 	return ctx
 }
 
-func newClerk(t *testing.T, srv *rangertest.Server, mod func(*clerk.Config)) *clerk.Clerk {
+func newRouter(t *testing.T, srv *rangertest.Server, mod func(*routing.Config)) *routing.Router {
 	t.Helper()
-	cfg := clerk.Config{Config: srv.Config()}
+	cfg := routing.Config{Config: srv.Config()}
 	if mod != nil {
 		mod(&cfg)
 	}
-	ck, err := clerk.New(cfg)
+	ck, err := routing.New(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -37,7 +37,7 @@ func newClerk(t *testing.T, srv *rangertest.Server, mod func(*clerk.Config)) *cl
 	return ck
 }
 
-func waitGen(t *testing.T, ck *clerk.Clerk, gen uint64) {
+func waitGen(t *testing.T, ck *routing.Router, gen uint64) {
 	t.Helper()
 	ctx := testCtx(t)
 	ch := make(chan struct{}, 1)
@@ -53,13 +53,13 @@ func waitGen(t *testing.T, ck *clerk.Clerk, gen uint64) {
 	select {
 	case <-ch:
 	case <-ctx.Done():
-		t.Fatalf("clerk never reached generation %d", gen)
+		t.Fatalf("routing never reached generation %d", gen)
 	}
 }
 
 func TestRouteBeforeReady(t *testing.T) {
 	srv := rangertest.New(t) // nothing published
-	ck := newClerk(t, srv, nil)
+	ck := newRouter(t, srv, nil)
 	if _, ok := ck.RouteString("k"); ok {
 		t.Fatal("Route must report !ok before the first assignment")
 	}
@@ -73,17 +73,17 @@ func TestRouteBeforeReady(t *testing.T) {
 	}
 }
 
-func TestRouteAcrossSlices(t *testing.T) {
+func TestRouteAcrossRanges(t *testing.T) {
 	srv := rangertest.New(t)
-	// Four slices over four tasks; the boundaries are the quarter points.
+	// Four ranges over four tasks; the boundaries are the quarter points.
 	q := keyspace.Size / 4
 	srv.Publish(rangertest.Assignment(7,
-		rangertest.Slice(0, rangertest.Rep("a", 7)),
-		rangertest.Slice(q, rangertest.Rep("b", 7)),
-		rangertest.Slice(2*q, rangertest.Rep("c", 7)),
-		rangertest.Slice(3*q, rangertest.Rep("d", 7)),
+		rangertest.RangeAssignment(0, rangertest.Rep("a", 7)),
+		rangertest.RangeAssignment(q, rangertest.Rep("b", 7)),
+		rangertest.RangeAssignment(2*q, rangertest.Rep("c", 7)),
+		rangertest.RangeAssignment(3*q, rangertest.Rep("d", 7)),
 	))
-	ck := newClerk(t, srv, nil)
+	ck := newRouter(t, srv, nil)
 	if err := ck.Ready(testCtx(t)); err != nil {
 		t.Fatal(err)
 	}
@@ -116,7 +116,7 @@ func TestRouteAcrossSlices(t *testing.T) {
 func TestRouteFollowsNewGenerations(t *testing.T) {
 	srv := rangertest.New(t)
 	srv.Publish(rangertest.Even(1, 1, "a", "b"))
-	ck := newClerk(t, srv, nil)
+	ck := newRouter(t, srv, nil)
 	if err := ck.Ready(testCtx(t)); err != nil {
 		t.Fatal(err)
 	}
@@ -133,9 +133,9 @@ func TestRouteFollowsNewGenerations(t *testing.T) {
 
 func TestReplicaChoiceUniform(t *testing.T) {
 	srv := rangertest.New(t)
-	srv.Publish(rangertest.Assignment(1, rangertest.Slice(0,
+	srv.Publish(rangertest.Assignment(1, rangertest.RangeAssignment(0,
 		rangertest.Rep("a", 1), rangertest.Rep("b", 1), rangertest.Rep("c", 1))))
-	ck := newClerk(t, srv, nil)
+	ck := newRouter(t, srv, nil)
 	if err := ck.Ready(testCtx(t)); err != nil {
 		t.Fatal(err)
 	}
@@ -157,11 +157,11 @@ func TestReplicaChoiceUniform(t *testing.T) {
 
 func TestCustomPicker(t *testing.T) {
 	srv := rangertest.New(t)
-	srv.Publish(rangertest.Assignment(1, rangertest.Slice(0,
+	srv.Publish(rangertest.Assignment(1, rangertest.RangeAssignment(0,
 		rangertest.Rep("a", 1), rangertest.Rep("b", 1), rangertest.Rep("c", 1))))
 	var calls int
-	ck := newClerk(t, srv, func(c *clerk.Config) {
-		c.Picker = func(k keyspace.Key, reps []clerk.Replica) int { calls++; return len(reps) - 1 }
+	ck := newRouter(t, srv, func(c *routing.Config) {
+		c.Picker = func(k keyspace.Key, reps []routing.Replica) int { calls++; return len(reps) - 1 }
 	})
 	if err := ck.Ready(testCtx(t)); err != nil {
 		t.Fatal(err)
@@ -171,10 +171,10 @@ func TestCustomPicker(t *testing.T) {
 	}
 
 	// A nonsensical pick falls back to some replica rather than panicking.
-	srv.Publish(rangertest.Assignment(2, rangertest.Slice(0, rangertest.Rep("a", 1), rangertest.Rep("b", 1))))
+	srv.Publish(rangertest.Assignment(2, rangertest.RangeAssignment(0, rangertest.Rep("a", 1), rangertest.Rep("b", 1))))
 	waitGen(t, ck, 2)
-	ck2 := newClerk(t, srv, func(c *clerk.Config) {
-		c.Picker = func(keyspace.Key, []clerk.Replica) int { return 99 }
+	ck2 := newRouter(t, srv, func(c *routing.Config) {
+		c.Picker = func(keyspace.Key, []routing.Replica) int { return 99 }
 	})
 	if err := ck2.Ready(testCtx(t)); err != nil {
 		t.Fatal(err)
@@ -187,8 +187,8 @@ func TestCustomPicker(t *testing.T) {
 func TestSingleReplicaSkipsPicker(t *testing.T) {
 	srv := rangertest.New(t)
 	srv.Publish(rangertest.Even(1, 1, "a"))
-	ck := newClerk(t, srv, func(c *clerk.Config) {
-		c.Picker = func(keyspace.Key, []clerk.Replica) int { panic("must not be called") }
+	ck := newRouter(t, srv, func(c *routing.Config) {
+		c.Picker = func(keyspace.Key, []routing.Replica) int { panic("must not be called") }
 	})
 	if err := ck.Ready(testCtx(t)); err != nil {
 		t.Fatal(err)
@@ -201,12 +201,12 @@ func TestSingleReplicaSkipsPicker(t *testing.T) {
 func TestPrehashedPanicsOnRawKeys(t *testing.T) {
 	srv := rangertest.New(t)
 	srv.Publish(rangertest.Even(1, 1, "a", "b"))
-	ck := newClerk(t, srv, func(c *clerk.Config) { c.Prehashed = true })
+	ck := newRouter(t, srv, func(c *routing.Config) { c.Prehashed = true })
 	if err := ck.Ready(testCtx(t)); err != nil {
 		t.Fatal(err)
 	}
 	if r, ok := ck.RouteKey(keyspace.FromUint64(^uint64(0))); !ok || r.TaskID != "b" {
-		t.Fatalf("RouteKey on prehashed clerk: %+v %v", r, ok)
+		t.Fatalf("RouteKey on prehashed routing: %+v %v", r, ok)
 	}
 	for name, f := range map[string]func(){
 		"Route":       func() { ck.Route([]byte("k")) },
@@ -215,7 +215,7 @@ func TestPrehashedPanicsOnRawKeys(t *testing.T) {
 		func() {
 			defer func() {
 				if recover() == nil {
-					t.Errorf("%s on a prehashed clerk must panic", name)
+					t.Errorf("%s on a prehashed routing must panic", name)
 				}
 			}()
 			f()
@@ -226,13 +226,13 @@ func TestPrehashedPanicsOnRawKeys(t *testing.T) {
 func TestFailStaticRouting(t *testing.T) {
 	srv := rangertest.New(t)
 	srv.Publish(rangertest.Even(1, 1, "a", "b"))
-	ck := newClerk(t, srv, nil)
+	ck := newRouter(t, srv, nil)
 	if err := ck.Ready(testCtx(t)); err != nil {
 		t.Fatal(err)
 	}
 	before, _ := ck.RouteString("k")
 	srv.Stop()
-	// forge:lint-disable-next-line forge-test-fixed-sleep: negative assertion — nothing is observable while the server is down, so we give the clerk several backoff cycles
+	// forge:lint-disable-next-line forge-test-fixed-sleep: negative assertion — nothing is observable while the server is down, so we give the routing several backoff cycles
 	time.Sleep(100 * time.Millisecond)
 	after, ok := ck.RouteString("k")
 	if !ok || after.TaskID != before.TaskID || after.Generation != 1 {
@@ -247,7 +247,7 @@ func TestFailStaticRouting(t *testing.T) {
 func TestOnChangeAndSharedKeyspaceEquality(t *testing.T) {
 	srv := rangertest.New(t)
 	srv.Publish(rangertest.Even(1, 1, "a", "b"))
-	ck := newClerk(t, srv, nil)
+	ck := newRouter(t, srv, nil)
 	if err := ck.Ready(testCtx(t)); err != nil {
 		t.Fatal(err)
 	}
@@ -273,21 +273,21 @@ func TestOnChangeAndSharedKeyspaceEquality(t *testing.T) {
 }
 
 func TestNewValidatesConfig(t *testing.T) {
-	if _, err := clerk.New(clerk.Config{}); err == nil {
+	if _, err := routing.New(routing.Config{}); err == nil {
 		t.Fatal("empty config must be rejected")
 	}
 }
 
 func BenchmarkRoute(b *testing.B) {
 	srv := rangertest.New(b)
-	const slices = 4096
-	step := keyspace.Size / slices
-	ss := make([]keyspace.Slice, slices)
+	const ranges = 4096
+	step := keyspace.Size / ranges
+	ss := make([]keyspace.RangeAssignment, ranges)
 	for i := range ss {
-		ss[i] = rangertest.Slice(uint64(i)*step, rangertest.Rep("t"+string(rune('a'+i%26)), 1))
+		ss[i] = rangertest.RangeAssignment(uint64(i)*step, rangertest.Rep("t"+string(rune('a'+i%26)), 1))
 	}
 	srv.Publish(rangertest.Assignment(1, ss...))
-	ck, err := clerk.New(clerk.Config{Config: srv.Config()})
+	ck, err := routing.New(routing.Config{Config: srv.Config()})
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -321,7 +321,7 @@ func BenchmarkRoute(b *testing.B) {
 func TestWaitGeneration(t *testing.T) {
 	srv := rangertest.New(t)
 	srv.Publish(rangertest.Even(1, 1, "a", "b"))
-	ck := newClerk(t, srv, nil)
+	ck := newRouter(t, srv, nil)
 	ctx := testCtx(t)
 	if err := ck.WaitGeneration(ctx, 1); err != nil {
 		t.Fatal(err)

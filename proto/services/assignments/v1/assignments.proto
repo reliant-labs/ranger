@@ -9,13 +9,13 @@ import "shared/v1/types.proto";
 
 option go_package = "github.com/reliant-labs/ranger/gen/services/assignments/v1;assignmentsv1";
 
-// AssignmentsService publishes jobs' assignments to clerks and slicelets
+// AssignmentsService publishes jobs' assignments to routers and rangelets
 // (the paper's Distributor) and lets operators force a rebalance.
 service AssignmentsService {
   option (forge.v1.service) = {
     name: "AssignmentsService"
     version: "1.0.0"
-    description: "Read and watch slice-to-task assignments"
+    description: "Read and watch range-to-task assignments"
   };
 
   // GetAssignment returns a job's latest assignment.
@@ -92,7 +92,7 @@ message ListGenerationsResponse {
   string next_page_token = 2;
 }
 
-// GenerationSummary is one generation without its slices.
+// GenerationSummary is one generation without its ranges.
 message GenerationSummary {
   uint64 generation = 1;
   shared.v1.AssignmentStats stats = 2;

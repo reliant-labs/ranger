@@ -22,7 +22,7 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
-// HashFunction is how an application key becomes a SliceKey in [0, 2^63).
+// HashFunction is how an application key becomes a keyspace position in [0, 2^63).
 // The function is part of the wire contract: every SDK, in every language,
 // must compute byte-identical values for it.
 type HashFunction int32
@@ -31,7 +31,7 @@ const (
 	HashFunction_HASH_FUNCTION_UNSPECIFIED HashFunction = 0
 	// Low 63 bits of XXH64(seed = 0) over the key bytes. The default.
 	HashFunction_HASH_FUNCTION_XXH64_63 HashFunction = 1
-	// The application supplies SliceKeys itself; Ranger never hashes.
+	// The application supplies keyspace positions itself; Ranger never hashes.
 	HashFunction_HASH_FUNCTION_PREHASHED HashFunction = 2
 )
 
@@ -129,12 +129,12 @@ func (ConsistencyMode) EnumDescriptor() ([]byte, []int) {
 	return file_shared_v1_types_proto_rawDescGZIP(), []int{1}
 }
 
-// ReplicaState is one task's standing on one slice.
+// ReplicaState is one task's standing on one range.
 type ReplicaState int32
 
 const (
 	ReplicaState_REPLICA_STATE_UNSPECIFIED ReplicaState = 0
-	// Serving the slice.
+	// Serving the range.
 	ReplicaState_REPLICA_STATE_ACTIVE ReplicaState = 1
 	// Reserved for LEASED mode: granted, not yet acknowledged.
 	ReplicaState_REPLICA_STATE_PENDING ReplicaState = 2
@@ -239,13 +239,13 @@ func (x *JobRef) GetName() string {
 	return ""
 }
 
-// Assignment maps the whole SliceKey space [0, 2^63) of one job, at one
+// Assignment maps the whole keyspace [0, 2^63) of one job, at one
 // generation, onto the job's tasks.
 //
-// The slices are carried column-wise in `slices` (a SliceTable) rather than
-// as one message per slice: an assignment of ~1,000 tasks x 150 slices is
-// 150k slices, and per-slice messages cost several times the bytes. Slice i
-// covers [start_i, start_{i+1}); the last slice runs to 2^63. Gaps and
+// The ranges are carried column-wise in `ranges` (a RangeTable) rather than
+// as one message per range: an assignment of ~1,000 tasks x 150 ranges is
+// 150k ranges, and per-range messages cost several times the bytes. Range i
+// covers [start_i, start_{i+1}); the last range runs to 2^63. Gaps and
 // overlaps are therefore unrepresentable.
 type Assignment struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -259,10 +259,10 @@ type Assignment struct {
 	// same name): its generations are unrelated and restart.
 	Generation uint64                 `protobuf:"varint,3,opt,name=generation,proto3" json:"generation,omitempty"`
 	CreatedAt  *timestamppb.Timestamp `protobuf:"bytes,4,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
-	// The tasks the slices refer to, by index.
+	// The tasks the ranges refer to, by index.
 	Tasks         []*AssignedTask  `protobuf:"bytes,5,rep,name=tasks,proto3" json:"tasks,omitempty"`
 	Stats         *AssignmentStats `protobuf:"bytes,7,opt,name=stats,proto3" json:"stats,omitempty"`
-	Slices        *SliceTable      `protobuf:"bytes,8,opt,name=slices,proto3" json:"slices,omitempty"`
+	Ranges        *RangeTable      `protobuf:"bytes,8,opt,name=ranges,proto3" json:"ranges,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -339,9 +339,9 @@ func (x *Assignment) GetStats() *AssignmentStats {
 	return nil
 }
 
-func (x *Assignment) GetSlices() *SliceTable {
+func (x *Assignment) GetRanges() *RangeTable {
 	if x != nil {
-		return x.Slices
+		return x.Ranges
 	}
 	return nil
 }
@@ -417,23 +417,23 @@ func (x *AssignedTask) GetZone() string {
 	return ""
 }
 
-// SliceTable is an assignment's slices, column-wise. With n slices and r
+// RangeTable is an assignment's ranges, column-wise. With n ranges and r
 // replicas in total (r = sum of replica_counts):
 //
 //	start_deltas    n values: start_0 = start_deltas[0] (always 0);
 //	                start_i = start_{i-1} + start_deltas[i]. Starts are
 //	                strictly increasing and below 2^63, so every delta after
 //	                the first is >= 1.
-//	replica_counts  n values: how many replicas slice i has (>= 1).
-//	replica_tasks   r values, slice by slice: an index into
-//	                Assignment.tasks. No slice names a task twice.
+//	replica_counts  n values: how many replicas range i has (>= 1).
+//	replica_tasks   r values, range by range: an index into
+//	                Assignment.tasks. No range names a task twice.
 //	replica_since   r values, parallel to replica_tasks: the assignment's
 //	                generation minus the generation from which that task has
-//	                continuously held that slice's keys (0 = since this
+//	                continuously held that range's keys (0 = since this
 //	                generation). Encoded as an age so it stays small.
 //	replica_states  r values parallel to replica_tasks, or empty, meaning
 //	                every replica is REPLICA_STATE_ACTIVE.
-type SliceTable struct {
+type RangeTable struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	StartDeltas   []uint64               `protobuf:"varint,1,rep,packed,name=start_deltas,json=startDeltas,proto3" json:"start_deltas,omitempty"`
 	ReplicaCounts []uint32               `protobuf:"varint,2,rep,packed,name=replica_counts,json=replicaCounts,proto3" json:"replica_counts,omitempty"`
@@ -444,20 +444,20 @@ type SliceTable struct {
 	sizeCache     protoimpl.SizeCache
 }
 
-func (x *SliceTable) Reset() {
-	*x = SliceTable{}
+func (x *RangeTable) Reset() {
+	*x = RangeTable{}
 	mi := &file_shared_v1_types_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
 
-func (x *SliceTable) String() string {
+func (x *RangeTable) String() string {
 	return protoimpl.X.MessageStringOf(x)
 }
 
-func (*SliceTable) ProtoMessage() {}
+func (*RangeTable) ProtoMessage() {}
 
-func (x *SliceTable) ProtoReflect() protoreflect.Message {
+func (x *RangeTable) ProtoReflect() protoreflect.Message {
 	mi := &file_shared_v1_types_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
@@ -469,40 +469,40 @@ func (x *SliceTable) ProtoReflect() protoreflect.Message {
 	return mi.MessageOf(x)
 }
 
-// Deprecated: Use SliceTable.ProtoReflect.Descriptor instead.
-func (*SliceTable) Descriptor() ([]byte, []int) {
+// Deprecated: Use RangeTable.ProtoReflect.Descriptor instead.
+func (*RangeTable) Descriptor() ([]byte, []int) {
 	return file_shared_v1_types_proto_rawDescGZIP(), []int{3}
 }
 
-func (x *SliceTable) GetStartDeltas() []uint64 {
+func (x *RangeTable) GetStartDeltas() []uint64 {
 	if x != nil {
 		return x.StartDeltas
 	}
 	return nil
 }
 
-func (x *SliceTable) GetReplicaCounts() []uint32 {
+func (x *RangeTable) GetReplicaCounts() []uint32 {
 	if x != nil {
 		return x.ReplicaCounts
 	}
 	return nil
 }
 
-func (x *SliceTable) GetReplicaTasks() []uint32 {
+func (x *RangeTable) GetReplicaTasks() []uint32 {
 	if x != nil {
 		return x.ReplicaTasks
 	}
 	return nil
 }
 
-func (x *SliceTable) GetReplicaSince() []uint64 {
+func (x *RangeTable) GetReplicaSince() []uint64 {
 	if x != nil {
 		return x.ReplicaSince
 	}
 	return nil
 }
 
-func (x *SliceTable) GetReplicaStates() []ReplicaState {
+func (x *RangeTable) GetReplicaStates() []ReplicaState {
 	if x != nil {
 		return x.ReplicaStates
 	}
@@ -520,7 +520,7 @@ type AssignmentStats struct {
 	KeyChurn float64 `protobuf:"fixed64,2,opt,name=key_churn,json=keyChurn,proto3" json:"key_churn,omitempty"`
 	// Total load the balancer saw.
 	TotalLoad  float64 `protobuf:"fixed64,3,opt,name=total_load,json=totalLoad,proto3" json:"total_load,omitempty"`
-	SliceCount uint32  `protobuf:"varint,4,opt,name=slice_count,json=sliceCount,proto3" json:"slice_count,omitempty"`
+	RangeCount uint32  `protobuf:"varint,4,opt,name=range_count,json=rangeCount,proto3" json:"range_count,omitempty"`
 	TaskCount  uint32  `protobuf:"varint,5,opt,name=task_count,json=taskCount,proto3" json:"task_count,omitempty"`
 	// The balancer that produced this assignment, e.g. "weighted-move".
 	Balancer string `protobuf:"bytes,6,opt,name=balancer,proto3" json:"balancer,omitempty"`
@@ -581,9 +581,9 @@ func (x *AssignmentStats) GetTotalLoad() float64 {
 	return 0
 }
 
-func (x *AssignmentStats) GetSliceCount() uint32 {
+func (x *AssignmentStats) GetRangeCount() uint32 {
 	if x != nil {
-		return x.SliceCount
+		return x.RangeCount
 	}
 	return 0
 }
@@ -609,14 +609,14 @@ func (x *AssignmentStats) GetReason() string {
 	return ""
 }
 
-// LoadReport is one task's measured load per owned slice over a window.
+// LoadReport is one task's measured load per owned range over a window.
 type LoadReport struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// The assignment generation whose slices the ranges below follow.
+	// The assignment generation whose range boundaries the report follows.
 	Generation    uint64                 `protobuf:"varint,1,opt,name=generation,proto3" json:"generation,omitempty"`
 	WindowStart   *timestamppb.Timestamp `protobuf:"bytes,2,opt,name=window_start,json=windowStart,proto3" json:"window_start,omitempty"`
 	WindowEnd     *timestamppb.Timestamp `protobuf:"bytes,3,opt,name=window_end,json=windowEnd,proto3" json:"window_end,omitempty"`
-	Slices        []*SliceLoad           `protobuf:"bytes,4,rep,name=slices,proto3" json:"slices,omitempty"`
+	Ranges        []*Range               `protobuf:"bytes,4,rep,name=ranges,proto3" json:"ranges,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -672,18 +672,18 @@ func (x *LoadReport) GetWindowEnd() *timestamppb.Timestamp {
 	return nil
 }
 
-func (x *LoadReport) GetSlices() []*SliceLoad {
+func (x *LoadReport) GetRanges() []*Range {
 	if x != nil {
-		return x.Slices
+		return x.Ranges
 	}
 	return nil
 }
 
-// SliceLoad is the load one task served for the key range [start, end).
-type SliceLoad struct {
+// Range is the load one task served for the key range [start, end).
+type Range struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	Start uint64                 `protobuf:"varint,1,opt,name=start,proto3" json:"start,omitempty"`
-	// Exclusive; 2^63 for the last slice.
+	// Exclusive; 2^63 for the last range.
 	End uint64 `protobuf:"varint,2,opt,name=end,proto3" json:"end,omitempty"`
 	// Application-defined load units over the window (default: requests).
 	Load float64 `protobuf:"fixed64,3,opt,name=load,proto3" json:"load,omitempty"`
@@ -694,20 +694,20 @@ type SliceLoad struct {
 	sizeCache     protoimpl.SizeCache
 }
 
-func (x *SliceLoad) Reset() {
-	*x = SliceLoad{}
+func (x *Range) Reset() {
+	*x = Range{}
 	mi := &file_shared_v1_types_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
 
-func (x *SliceLoad) String() string {
+func (x *Range) String() string {
 	return protoimpl.X.MessageStringOf(x)
 }
 
-func (*SliceLoad) ProtoMessage() {}
+func (*Range) ProtoMessage() {}
 
-func (x *SliceLoad) ProtoReflect() protoreflect.Message {
+func (x *Range) ProtoReflect() protoreflect.Message {
 	mi := &file_shared_v1_types_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
@@ -719,33 +719,33 @@ func (x *SliceLoad) ProtoReflect() protoreflect.Message {
 	return mi.MessageOf(x)
 }
 
-// Deprecated: Use SliceLoad.ProtoReflect.Descriptor instead.
-func (*SliceLoad) Descriptor() ([]byte, []int) {
+// Deprecated: Use Range.ProtoReflect.Descriptor instead.
+func (*Range) Descriptor() ([]byte, []int) {
 	return file_shared_v1_types_proto_rawDescGZIP(), []int{6}
 }
 
-func (x *SliceLoad) GetStart() uint64 {
+func (x *Range) GetStart() uint64 {
 	if x != nil {
 		return x.Start
 	}
 	return 0
 }
 
-func (x *SliceLoad) GetEnd() uint64 {
+func (x *Range) GetEnd() uint64 {
 	if x != nil {
 		return x.End
 	}
 	return 0
 }
 
-func (x *SliceLoad) GetLoad() float64 {
+func (x *Range) GetLoad() float64 {
 	if x != nil {
 		return x.Load
 	}
 	return 0
 }
 
-func (x *SliceLoad) GetSamples() uint64 {
+func (x *Range) GetSamples() uint64 {
 	if x != nil {
 		return x.Samples
 	}
@@ -759,7 +759,7 @@ const file_shared_v1_types_proto_rawDesc = "" +
 	"\x15shared/v1/types.proto\x12\tshared.v1\x1a\x1fgoogle/protobuf/timestamp.proto\":\n" +
 	"\x06JobRef\x12\x1c\n" +
 	"\tnamespace\x18\x01 \x01(\tR\tnamespace\x12\x12\n" +
-	"\x04name\x18\x02 \x01(\tR\x04name\"\xd0\x02\n" +
+	"\x04name\x18\x02 \x01(\tR\x04name\"\xd8\x02\n" +
 	"\n" +
 	"Assignment\x12\x15\n" +
 	"\x06job_id\x18\x01 \x01(\tR\x05jobId\x12#\n" +
@@ -771,32 +771,32 @@ const file_shared_v1_types_proto_rawDesc = "" +
 	"created_at\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\tcreatedAt\x12-\n" +
 	"\x05tasks\x18\x05 \x03(\v2\x17.shared.v1.AssignedTaskR\x05tasks\x120\n" +
 	"\x05stats\x18\a \x01(\v2\x1a.shared.v1.AssignmentStatsR\x05stats\x12-\n" +
-	"\x06slices\x18\b \x01(\v2\x15.shared.v1.SliceTableR\x06slicesJ\x04\b\x06\x10\aJ\x04\b\t\x10\n" +
+	"\x06ranges\x18\b \x01(\v2\x15.shared.v1.RangeTableR\x06rangesJ\x04\b\x06\x10\aJ\x04\b\t\x10\n" +
 	"J\x04\b\n" +
-	"\x10\vR\tslices_v0\"w\n" +
+	"\x10\vR\tslices_v0R\x06slices\"w\n" +
 	"\fAssignedTask\x12\x17\n" +
 	"\atask_id\x18\x01 \x01(\tR\x06taskId\x12 \n" +
 	"\vincarnation\x18\x02 \x01(\tR\vincarnation\x12\x18\n" +
 	"\aaddress\x18\x03 \x01(\tR\aaddress\x12\x12\n" +
 	"\x04zone\x18\x04 \x01(\tR\x04zone\"\xe0\x01\n" +
 	"\n" +
-	"SliceTable\x12!\n" +
+	"RangeTable\x12!\n" +
 	"\fstart_deltas\x18\x01 \x03(\x04R\vstartDeltas\x12%\n" +
 	"\x0ereplica_counts\x18\x02 \x03(\rR\rreplicaCounts\x12#\n" +
 	"\rreplica_tasks\x18\x03 \x03(\rR\freplicaTasks\x12#\n" +
 	"\rreplica_since\x18\x04 \x03(\x04R\freplicaSince\x12>\n" +
-	"\x0ereplica_states\x18\x05 \x03(\x0e2\x17.shared.v1.ReplicaStateR\rreplicaStates\"\xdf\x01\n" +
+	"\x0ereplica_states\x18\x05 \x03(\x0e2\x17.shared.v1.ReplicaStateR\rreplicaStates\"\xec\x01\n" +
 	"\x0fAssignmentStats\x12\x1c\n" +
 	"\timbalance\x18\x01 \x01(\x01R\timbalance\x12\x1b\n" +
 	"\tkey_churn\x18\x02 \x01(\x01R\bkeyChurn\x12\x1d\n" +
 	"\n" +
 	"total_load\x18\x03 \x01(\x01R\ttotalLoad\x12\x1f\n" +
-	"\vslice_count\x18\x04 \x01(\rR\n" +
-	"sliceCount\x12\x1d\n" +
+	"\vrange_count\x18\x04 \x01(\rR\n" +
+	"rangeCount\x12\x1d\n" +
 	"\n" +
 	"task_count\x18\x05 \x01(\rR\ttaskCount\x12\x1a\n" +
 	"\bbalancer\x18\x06 \x01(\tR\bbalancer\x12\x16\n" +
-	"\x06reason\x18\a \x01(\tR\x06reason\"\xd4\x01\n" +
+	"\x06reason\x18\a \x01(\tR\x06reasonR\vslice_count\"\xd8\x01\n" +
 	"\n" +
 	"LoadReport\x12\x1e\n" +
 	"\n" +
@@ -804,9 +804,9 @@ const file_shared_v1_types_proto_rawDesc = "" +
 	"generation\x12=\n" +
 	"\fwindow_start\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\vwindowStart\x129\n" +
 	"\n" +
-	"window_end\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\twindowEnd\x12,\n" +
-	"\x06slices\x18\x04 \x03(\v2\x14.shared.v1.SliceLoadR\x06slices\"a\n" +
-	"\tSliceLoad\x12\x14\n" +
+	"window_end\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\twindowEnd\x12(\n" +
+	"\x06ranges\x18\x04 \x03(\v2\x10.shared.v1.RangeR\x06rangesR\x06slices\"]\n" +
+	"\x05Range\x12\x14\n" +
 	"\x05start\x18\x01 \x01(\x04R\x05start\x12\x10\n" +
 	"\x03end\x18\x02 \x01(\x04R\x03end\x12\x12\n" +
 	"\x04load\x18\x03 \x01(\x01R\x04load\x12\x18\n" +
@@ -846,10 +846,10 @@ var file_shared_v1_types_proto_goTypes = []any{
 	(*JobRef)(nil),                // 3: shared.v1.JobRef
 	(*Assignment)(nil),            // 4: shared.v1.Assignment
 	(*AssignedTask)(nil),          // 5: shared.v1.AssignedTask
-	(*SliceTable)(nil),            // 6: shared.v1.SliceTable
+	(*RangeTable)(nil),            // 6: shared.v1.RangeTable
 	(*AssignmentStats)(nil),       // 7: shared.v1.AssignmentStats
 	(*LoadReport)(nil),            // 8: shared.v1.LoadReport
-	(*SliceLoad)(nil),             // 9: shared.v1.SliceLoad
+	(*Range)(nil),                 // 9: shared.v1.Range
 	(*timestamppb.Timestamp)(nil), // 10: google.protobuf.Timestamp
 }
 var file_shared_v1_types_proto_depIdxs = []int32{
@@ -857,11 +857,11 @@ var file_shared_v1_types_proto_depIdxs = []int32{
 	10, // 1: shared.v1.Assignment.created_at:type_name -> google.protobuf.Timestamp
 	5,  // 2: shared.v1.Assignment.tasks:type_name -> shared.v1.AssignedTask
 	7,  // 3: shared.v1.Assignment.stats:type_name -> shared.v1.AssignmentStats
-	6,  // 4: shared.v1.Assignment.slices:type_name -> shared.v1.SliceTable
-	2,  // 5: shared.v1.SliceTable.replica_states:type_name -> shared.v1.ReplicaState
+	6,  // 4: shared.v1.Assignment.ranges:type_name -> shared.v1.RangeTable
+	2,  // 5: shared.v1.RangeTable.replica_states:type_name -> shared.v1.ReplicaState
 	10, // 6: shared.v1.LoadReport.window_start:type_name -> google.protobuf.Timestamp
 	10, // 7: shared.v1.LoadReport.window_end:type_name -> google.protobuf.Timestamp
-	9,  // 8: shared.v1.LoadReport.slices:type_name -> shared.v1.SliceLoad
+	9,  // 8: shared.v1.LoadReport.ranges:type_name -> shared.v1.Range
 	9,  // [9:9] is the sub-list for method output_type
 	9,  // [9:9] is the sub-list for method input_type
 	9,  // [9:9] is the sub-list for extension type_name

@@ -29,7 +29,7 @@ func TestPublishAssignment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if meta.Generation != 1 || meta.Leader != "a" || meta.Epoch != lease.Epoch || meta.SliceCount != 2 || meta.TaskCount != 2 ||
+	if meta.Generation != 1 || meta.Leader != "a" || meta.Epoch != lease.Epoch || meta.RangeCount != 2 || meta.TaskCount != 2 ||
 		meta.Imbalance != 1.25 || meta.KeyChurn != 0.5 || meta.TotalLoad != 42 || meta.Balancer != "test-balancer" || meta.Reason != "test" {
 		t.Errorf("meta = %+v", meta)
 	}
@@ -45,17 +45,17 @@ func TestPublishAssignment(t *testing.T) {
 	}
 
 	got, gm, err := h.st.LatestAssignment(h.ctx, job)
-	if err != nil || got.GetGeneration() != 2 || got.GetJobId() != job || len(got.GetSlices().GetStartDeltas()) != 1 || gm.Generation != 2 {
+	if err != nil || got.GetGeneration() != 2 || got.GetJobId() != job || len(got.GetRanges().GetStartDeltas()) != 1 || gm.Generation != 2 {
 		t.Fatalf("latest = %v %+v, %v", got, gm, err)
 	}
-	if lm, err := h.st.LatestAssignmentMeta(h.ctx, job); err != nil || lm.Generation != 2 || lm.SliceCount != 1 {
+	if lm, err := h.st.LatestAssignmentMeta(h.ctx, job); err != nil || lm.Generation != 2 || lm.RangeCount != 1 {
 		t.Errorf("LatestAssignmentMeta = %+v, %v", lm, err)
 	}
 	if got.GetCreatedAt() == nil || time.Since(got.GetCreatedAt().AsTime()) > time.Minute {
 		t.Errorf("created_at = %v", got.GetCreatedAt())
 	}
 	g1, _, err := h.st.GetAssignment(h.ctx, job, 1)
-	if err != nil || len(g1.GetSlices().GetStartDeltas()) != 2 || g1.GetTasks()[1].GetTaskId() != "t1" {
+	if err != nil || len(g1.GetRanges().GetStartDeltas()) != 2 || g1.GetTasks()[1].GetTaskId() != "t1" {
 		t.Errorf("GetAssignment(1) = %v, %v", g1, err)
 	}
 	if _, _, err := h.st.GetAssignment(h.ctx, job, 9); !errors.Is(err, store.ErrNotFound) {
@@ -67,7 +67,7 @@ func TestPublishAssignment(t *testing.T) {
 
 	// Invalid assignments are rejected before touching the database.
 	bad := assignment(3, "t0")
-	bad.Slices.StartDeltas[0] = 5
+	bad.Ranges.StartDeltas[0] = 5
 	if _, err := h.st.PublishAssignment(h.ctx, lease, bad, 10); !errors.Is(err, store.ErrInvalid) {
 		t.Errorf("assignment not starting at 0 = %v, want ErrInvalid", err)
 	}

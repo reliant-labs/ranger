@@ -304,7 +304,7 @@ func cycle(samples []Sample) int {
 	return 0
 }
 
-// Fingerprint hashes the key-to-owners mapping of a: adjacent slices with the
+// Fingerprint hashes the key-to-owners mapping of a: adjacent ranges with the
 // same replica set hash as one range, so splits and merges that move no key do
 // not change it, and replica order does not matter. It is never 0 for a
 // non-nil assignment.
@@ -315,7 +315,7 @@ func Fingerprint(a *keyspace.Assignment) uint64 {
 	h := fnv.New64a()
 	var buf [8]byte
 	var prev []string
-	for i, s := range a.Slices {
+	for i, s := range a.Ranges {
 		ids := make([]string, len(s.Replicas))
 		for j, r := range s.Replicas {
 			ids[j] = string(r.Task)

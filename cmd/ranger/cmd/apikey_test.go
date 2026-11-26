@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/reliant-labs/forge/pkg/migratekit"
+	"github.com/reliant-labs/forge/pkg/orm"
 	"github.com/reliant-labs/forge/pkg/pgtest"
 	"github.com/reliant-labs/forge/pkg/testkit"
 
@@ -63,36 +64,47 @@ func TestAPIKeyCommands(t *testing.T) {
 		t.Errorf("stderr = %q, want the show-once warning", errOut)
 	}
 
-	out, _, err = run(t, dsn, "apikey", "create", "--name", "slicelet", "--role", "dataplane", "--job", "prod/kvcache", "--expires", "720h")
+	out, _, err = run(t, dsn, "apikey", "create", "--name", "rangelet", "--role", "dataplane", "--job", "prod/kvcache", "--expires", "720h")
 	if err != nil {
 		t.Fatalf("create scoped: %v", err)
 	}
 	scopedKey := strings.TrimSpace(out)
 
-	// The keys really authenticate through the store the server uses.
+	// The keys authenticate with their public roles; the store owns their
+	// internal representation, including the legacy read-only role string.
+	client, err := orm.NewClientWithDBContext(t.Context(), db, "postgres")
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.New(store.Deps{DB: client, Logger: testkit.DiscardLogger()})
+	if err != nil {
+		t.Fatal(err)
+	}
 	assertPrincipal := func(key string, role store.Role, job string) {
 		t.Helper()
-		var gotRole, gotJob string
-		_ = db.QueryRowContext(t.Context(), `SELECT role, COALESCE(job_id,'') FROM api_keys WHERE prefix = $1`, key[3:11]).Scan(&gotRole, &gotJob)
-		if gotRole != string(role) || gotJob != job {
-			t.Errorf("key %s stored as role=%q job=%q, want %q/%q", key[:11], gotRole, gotJob, role, job)
+		p, err := st.ValidateAPIKey(t.Context(), key)
+		if err != nil {
+			t.Fatalf("authenticate key: %v", err)
+		}
+		if p.Role != role || p.JobID != job {
+			t.Errorf("key authenticates with role=%q job=%q, want %q/%q", p.Role, p.JobID, role, job)
 		}
 	}
 	assertPrincipal(adminKey, store.RoleAdmin, "")
 	assertPrincipal(scopedKey, store.RoleDataplane, "j1")
 
-	// A clerk key may be job-scoped, or unscoped.
-	out, _, err = run(t, dsn, "apikey", "create", "--name", "router", "--role", "clerk", "--job", "prod/kvcache")
+	// A routing key may be job-scoped, or unscoped.
+	out, _, err = run(t, dsn, "apikey", "create", "--name", "router", "--role", "routing", "--job", "prod/kvcache")
 	if err != nil {
-		t.Fatalf("create scoped clerk: %v", err)
+		t.Fatalf("create scoped routing: %v", err)
 	}
-	clerkKey := strings.TrimSpace(out)
-	assertPrincipal(clerkKey, store.RoleClerk, "j1")
-	out, _, err = run(t, dsn, "apikey", "create", "--name", "any-router", "--role", "clerk")
+	routingKey := strings.TrimSpace(out)
+	assertPrincipal(routingKey, store.RoleRouter, "j1")
+	out, _, err = run(t, dsn, "apikey", "create", "--name", "any-router", "--role", "routing")
 	if err != nil {
-		t.Fatalf("create unscoped clerk: %v", err)
+		t.Fatalf("create unscoped routing: %v", err)
 	}
-	assertPrincipal(strings.TrimSpace(out), store.RoleClerk, "")
+	assertPrincipal(strings.TrimSpace(out), store.RoleRouter, "")
 	var expires sql.NullTime
 	_ = db.QueryRowContext(t.Context(), `SELECT expires_at FROM api_keys WHERE prefix = $1`, scopedKey[3:11]).Scan(&expires)
 	if !expires.Valid {
@@ -103,7 +115,7 @@ func TestAPIKeyCommands(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"PREFIX", "LAST USED", adminKey[3:11], scopedKey[3:11], clerkKey[3:11], "clerk", "prod/kvcache", "bootstrap", "active"} {
+	for _, want := range []string{"PREFIX", "LAST USED", adminKey[3:11], scopedKey[3:11], routingKey[3:11], "routing", "prod/kvcache", "bootstrap", "active"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("list output missing %q:\n%s", want, out)
 		}
@@ -157,8 +169,8 @@ func TestAPIKeyCreateHelpListsEveryRole(t *testing.T) {
 			t.Errorf("apikey create --help does not mention role %q:\n%s", r, out)
 		}
 	}
-	if !strings.Contains(out, "clerk key") && !strings.Contains(out, "clerk is read-only") {
-		t.Errorf("apikey create --help does not explain clerk:\n%s", out)
+	if !strings.Contains(out, "routing key") && !strings.Contains(out, "routing is read-only") {
+		t.Errorf("apikey create --help does not explain routing:\n%s", out)
 	}
 }
 
@@ -168,9 +180,9 @@ func TestRenderAPIKeys(t *testing.T) {
 	keys := []store.APIKey{
 		{Prefix: "aaaaaaaa", Name: "admin", Role: store.RoleAdmin, CreatedAt: created},
 		{Prefix: "bbbbbbbb", Name: "tasks", Role: store.RoleDataplane, JobID: "j1", JobNamespace: "prod", JobName: "kv", CreatedAt: created, LastUsedAt: now.Add(-time.Minute)},
-		{Prefix: "cccccccc", Name: "orphan", Role: store.RoleClerk, JobID: "j-gone", CreatedAt: created},
-		{Prefix: "dddddddd", Name: "old", Role: store.RoleClerk, CreatedAt: created, ExpiresAt: now.Add(-time.Hour)},
-		{Prefix: "eeeeeeee", Name: "gone", Role: store.RoleClerk, CreatedAt: created, RevokedAt: now},
+		{Prefix: "cccccccc", Name: "orphan", Role: store.RoleRouter, JobID: "j-gone", CreatedAt: created},
+		{Prefix: "dddddddd", Name: "old", Role: store.RoleRouter, CreatedAt: created, ExpiresAt: now.Add(-time.Hour)},
+		{Prefix: "eeeeeeee", Name: "gone", Role: store.RoleRouter, CreatedAt: created, RevokedAt: now},
 	}
 	var buf bytes.Buffer
 	if err := renderAPIKeys(&buf, keys, now); err != nil {
@@ -186,9 +198,9 @@ func TestRenderAPIKeys(t *testing.T) {
 	}{
 		{"aaaaaaaa", "admin admin * " + created.Format(time.RFC3339) + " never never active"},
 		{"bbbbbbbb", "tasks dataplane prod/kv " + created.Format(time.RFC3339) + " never " + now.Add(-time.Minute).Format(time.RFC3339) + " active"},
-		{"cccccccc", "orphan clerk j-gone (deleted) " + created.Format(time.RFC3339) + " never never active"},
-		{"dddddddd", "old clerk * " + created.Format(time.RFC3339) + " " + now.Add(-time.Hour).Format(time.RFC3339) + " never expired"},
-		{"eeeeeeee", "gone clerk * " + created.Format(time.RFC3339) + " never never revoked"},
+		{"cccccccc", "orphan routing j-gone (deleted) " + created.Format(time.RFC3339) + " never never active"},
+		{"dddddddd", "old routing * " + created.Format(time.RFC3339) + " " + now.Add(-time.Hour).Format(time.RFC3339) + " never expired"},
+		{"eeeeeeee", "gone routing * " + created.Format(time.RFC3339) + " never never revoked"},
 	}
 	if !strings.Contains(strings.Split(buf.String(), "\n")[0], "LAST USED") {
 		t.Errorf("header lacks LAST USED: %q", strings.Split(buf.String(), "\n")[0])

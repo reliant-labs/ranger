@@ -36,11 +36,11 @@ import (
 	"github.com/reliant-labs/ranger/gen/services/tasks/v1/tasksv1connect"
 	sharedv1 "github.com/reliant-labs/ranger/gen/shared/v1"
 	"github.com/reliant-labs/ranger/internal/store"
-	"github.com/reliant-labs/ranger/pkg/clerk"
 	"github.com/reliant-labs/ranger/pkg/config"
 	"github.com/reliant-labs/ranger/pkg/keyspace"
+	"github.com/reliant-labs/ranger/pkg/rangelet"
 	"github.com/reliant-labs/ranger/pkg/rangerclient"
-	"github.com/reliant-labs/ranger/pkg/slicelet"
+	"github.com/reliant-labs/ranger/pkg/routing"
 )
 
 // encodingRecorder remembers the content encoding of every response it
@@ -97,12 +97,12 @@ func firstAssignment(ctx context.Context, t *testing.T, c assignmentsv1connect.A
 }
 
 // TestLargeAssignmentOverWatch (review H1, test plan 2): a 1,500-task job at
-// 150 slices per task — 225,000 slices — reaches watchers over the real
+// 150 ranges per task — 225,000 ranges — reaches watchers over the real
 // Connect stack, gzip-compressed for a client that accepts it and
 // uncompressed for one that does not, although the server's global response
 // cap is set to 1 MiB: the assignments service has its own cap.
 func TestLargeAssignmentOverWatch(t *testing.T) {
-	testkit.Slow(t, "boots Postgres and a control-plane replica, registers 1,500 tasks and ships a 225,000-slice assignment")
+	testkit.Slow(t, "boots Postgres and a control-plane replica, registers 1,500 tasks and ships a 225,000-range assignment")
 	ctx := t.Context()
 	dsn, st := migratedDSN(t)
 	const (
@@ -121,7 +121,7 @@ func TestLargeAssignmentOverWatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	jobs, _ := clients(a.url, admin.Key)
-	params, err := structpb.NewStruct(map[string]any{"bootstrap_slices_per_task": float64(perTask), "split_slices_per_task": float64(perTask)})
+	params, err := structpb.NewStruct(map[string]any{"bootstrap_ranges_per_task": float64(perTask), "split_ranges_per_task": float64(perTask)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -168,11 +168,11 @@ func TestLargeAssignmentOverWatch(t *testing.T) {
 		return err == nil && m.TaskCount == nTasks
 	})
 	meta, _ := st.LatestAssignmentMeta(ctx, jobID)
-	if meta.SliceCount != nTasks*perTask {
-		t.Fatalf("slices = %d, want %d", meta.SliceCount, nTasks*perTask)
+	if meta.RangeCount != nTasks*perTask {
+		t.Fatalf("ranges = %d, want %d", meta.RangeCount, nTasks*perTask)
 	}
 
-	clerkKey, err := st.CreateAPIKey(ctx, store.CreateAPIKeyInput{Name: "router", Role: store.RoleClerk, JobID: jobID})
+	routingKey, err := st.CreateAPIKey(ctx, store.CreateAPIKeyInput{Name: "router", Role: store.RoleRouter, JobID: jobID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -180,16 +180,16 @@ func TestLargeAssignmentOverWatch(t *testing.T) {
 
 	// A client accepting gzip (connect-go's default) gets it compressed.
 	rec := &encodingRecorder{base: http.DefaultTransport}
-	got := firstAssignment(ctx, t, assignmentsClient(b.url, clerkKey.Key, rec, big), jobName)
+	got := firstAssignment(ctx, t, assignmentsClient(b.url, routingKey.Key, rec, big), jobName)
 	decoded, err := keyspace.FromProto(got)
 	if err != nil {
 		t.Fatalf("decode: %v", err)
 	}
-	if len(decoded.Tasks) != nTasks || len(decoded.Slices) != nTasks*perTask {
-		t.Fatalf("watched %d tasks / %d slices, want %d / %d", len(decoded.Tasks), len(decoded.Slices), nTasks, nTasks*perTask)
+	if len(decoded.Tasks) != nTasks || len(decoded.Ranges) != nTasks*perTask {
+		t.Fatalf("watched %d tasks / %d ranges, want %d / %d", len(decoded.Tasks), len(decoded.Ranges), nTasks, nTasks*perTask)
 	}
 	size := proto.Size(got)
-	t.Logf("assignment of %d tasks x %d slices: %d bytes encoded", nTasks, perTask, size)
+	t.Logf("assignment of %d tasks x %d ranges: %d bytes encoded", nTasks, perTask, size)
 	if size <= globalTx {
 		t.Fatalf("assignment is only %d bytes; the test needs one above the global %d-byte cap", size, globalTx)
 	}
@@ -199,19 +199,19 @@ func TestLargeAssignmentOverWatch(t *testing.T) {
 
 	// A client refusing compression still receives it whole: the
 	// assignments service's own send cap, not the 1 MiB global one, applies.
-	plain := firstAssignment(ctx, t, assignmentsClient(b.url, clerkKey.Key, http.DefaultTransport, big, connecthttp.WithCompressors()), jobName)
+	plain := firstAssignment(ctx, t, assignmentsClient(b.url, routingKey.Key, http.DefaultTransport, big, connecthttp.WithCompressors()), jobName)
 	if plain.GetGeneration() != got.GetGeneration() || proto.Size(plain) != size {
 		t.Errorf("uncompressed watch got generation %d (%d bytes), want %d (%d bytes)", plain.GetGeneration(), proto.Size(plain), got.GetGeneration(), size)
 	}
-	resp, err := assignmentsClient(b.url, clerkKey.Key, http.DefaultTransport, big).GetAssignment(ctx,
+	resp, err := assignmentsClient(b.url, routingKey.Key, http.DefaultTransport, big).GetAssignment(ctx,
 		&assignmentsv1.GetAssignmentRequest{Job: &sharedv1.JobRef{Name: jobName}})
 	if err != nil || resp.GetAssignment().GetGeneration() != got.GetGeneration() {
 		t.Errorf("GetAssignment = gen %d, %v", resp.GetAssignment().GetGeneration(), err)
 	}
 
 	// And the SDK, with its default limits, follows it.
-	ck, err := clerk.New(clerk.Config{Config: rangerclient.Config{
-		Target: b.url, APIKey: clerkKey.Key, Job: rangerclient.Job{Name: jobName}, Logger: testkit.DiscardLogger(),
+	ck, err := routing.New(routing.Config{Config: rangerclient.Config{
+		Target: b.url, APIKey: routingKey.Key, Job: rangerclient.Job{Name: jobName}, Logger: testkit.DiscardLogger(),
 	}})
 	if err != nil {
 		t.Fatal(err)
@@ -220,12 +220,12 @@ func TestLargeAssignmentOverWatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(ck.Close)
-	eventually(t, "the SDK clerk to receive the large assignment", func() bool {
-		return ck.Assignment() != nil && len(ck.Assignment().Slices) == nTasks*perTask
+	eventually(t, "the SDK routing to receive the large assignment", func() bool {
+		return ck.Assignment() != nil && len(ck.Assignment().Ranges) == nTasks*perTask
 	})
 }
 
-// h2World is a job with slicelets and a clerk watching it by name, through
+// h2World is a job with rangelets and a router watching it by name, through
 // a front proxy, on unscoped keys (a scoped key would authorize nothing once
 // the job is recreated under a new id).
 type h2World struct {
@@ -236,13 +236,13 @@ type h2World struct {
 	dsn    string
 	admin  string
 	jobID  string
-	sls    map[string]*slicelet.Slicelet
-	ck     *clerk.Clerk
+	sls    map[string]*rangelet.Rangelet
+	ck     *routing.Router
 	keys   []string
 	target string
 }
 
-func newH2World(t *testing.T, nSlicelets int) *h2World {
+func newH2World(t *testing.T, nRangelets int) *h2World {
 	t.Helper()
 	ctx := t.Context()
 	dsn, st := migratedDSN(t)
@@ -252,14 +252,14 @@ func newH2World(t *testing.T, nSlicelets int) *h2World {
 		t.Fatal(err)
 	}
 	jobs, _ := clients(rep.url, admin.Key)
-	w := &h2World{t: t, ctx: ctx, st: st, jobs: jobs, dsn: dsn, admin: admin.Key, sls: map[string]*slicelet.Slicelet{}, target: rep.url}
+	w := &h2World{t: t, ctx: ctx, st: st, jobs: jobs, dsn: dsn, admin: admin.Key, sls: map[string]*rangelet.Rangelet{}, target: rep.url}
 	w.jobID = w.createJob()
 
 	dp, err := st.CreateAPIKey(ctx, store.CreateAPIKeyInput{Name: "tasks", Role: store.RoleDataplane})
 	if err != nil {
 		t.Fatal(err)
 	}
-	ckKey, err := st.CreateAPIKey(ctx, store.CreateAPIKeyInput{Name: "router", Role: store.RoleClerk})
+	ckKey, err := st.CreateAPIKey(ctx, store.CreateAPIKeyInput{Name: "router", Role: store.RoleRouter})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -269,11 +269,11 @@ func newH2World(t *testing.T, nSlicelets int) *h2World {
 		Logger:  testkit.DiscardLogger(),
 		Backoff: rangerclient.Backoff{Initial: 20 * time.Millisecond, Max: 200 * time.Millisecond},
 	}
-	for i := range nSlicelets {
+	for i := range nRangelets {
 		id := fmt.Sprintf("task-%d", i)
 		cfg := base
 		cfg.APIKey = dp.Key
-		sl, err := slicelet.New(slicelet.Config{Config: cfg, TaskID: id, Address: fmt.Sprintf("10.0.0.%d:9000", i)})
+		sl, err := rangelet.New(rangelet.Config{Config: cfg, TaskID: id, Address: fmt.Sprintf("10.0.0.%d:9000", i)})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -285,7 +285,7 @@ func newH2World(t *testing.T, nSlicelets int) *h2World {
 	}
 	cfg := base
 	cfg.APIKey = ckKey.Key
-	if w.ck, err = clerk.New(clerk.Config{Config: cfg}); err != nil {
+	if w.ck, err = routing.New(routing.Config{Config: cfg}); err != nil {
 		t.Fatal(err)
 	}
 	if err := w.ck.Start(ctx); err != nil {
@@ -301,7 +301,7 @@ func newH2World(t *testing.T, nSlicelets int) *h2World {
 
 func (w *h2World) createJob() string {
 	w.t.Helper()
-	params, err := structpb.NewStruct(map[string]any{"bootstrap_slices_per_task": 8.0})
+	params, err := structpb.NewStruct(map[string]any{"bootstrap_ranges_per_task": 8.0})
 	if err != nil {
 		w.t.Fatal(err)
 	}
@@ -314,9 +314,9 @@ func (w *h2World) createJob() string {
 	return created.GetJob().GetId()
 }
 
-// converged reports whether the clerk holds an assignment of jobID over every
-// slicelet, every slicelet has applied the clerk's generation, and every key
-// routes to a slicelet that owns it.
+// converged reports whether the routing holds an assignment of jobID over every
+// rangelet, every rangelet has applied the routing's generation, and every key
+// routes to a rangelet that owns it.
 func (w *h2World) converged(jobID string) bool {
 	a := w.ck.Assignment()
 	if a == nil || a.JobID != jobID || len(taskIDs(a)) != len(w.sls) {
@@ -344,7 +344,7 @@ func (w *h2World) converged(jobID string) bool {
 // deleted and recreated under the same name restarts its generations under
 // a new job id. Watchers of the name end their streams (NotFound), redial,
 // and accept the new job's assignment although its generation may be lower
-// than the one they held; slicelets register into the new job.
+// than the one they held; rangelets register into the new job.
 func TestJobRecreatedWhileWatched(t *testing.T) {
 	testkit.Slow(t, "boots Postgres and a control-plane replica, deletes and recreates a watched job")
 	w := newH2World(t, 3)

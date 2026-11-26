@@ -2,8 +2,8 @@
 
 package app_test
 
-// The closed loop, end to end: a Zipf request stream, routed by a real clerk
-// to real slicelets that report the load they serve, through the real control
+// The closed loop, end to end: a Zipf request stream, routed by a real routing
+// to real rangelets that report the load they serve, through the real control
 // plane's weighted-move balancer, back into the assignment that routes the
 // next requests. The test measures what the tasks actually received — never
 // what the balancer believed — and asks the shared equilibrium analysis
@@ -33,17 +33,17 @@ import (
 	jobsv1 "github.com/reliant-labs/ranger/gen/services/jobs/v1"
 	"github.com/reliant-labs/ranger/internal/store"
 	"github.com/reliant-labs/ranger/pkg/balancer/sim"
-	"github.com/reliant-labs/ranger/pkg/clerk"
 	"github.com/reliant-labs/ranger/pkg/keyspace"
+	"github.com/reliant-labs/ranger/pkg/rangelet"
 	"github.com/reliant-labs/ranger/pkg/rangerclient"
-	"github.com/reliant-labs/ranger/pkg/slicelet"
+	"github.com/reliant-labs/ranger/pkg/routing"
 )
 
 const (
 	eqTasks = 10
 	// Keep the hottest key below half a task's fair share. At s=1, the
 	// hottest key alone used 83% of a task's fair share: a mid-window shift
-	// could strand nearby keys in the same coarse slice for dozens of
+	// could strand nearby keys in the same coarse range for dozens of
 	// rounds. The simulator covers that hot-key limit separately; this
 	// test exercises the closed loop on a clearly skewed, splittable load.
 	eqKeys  = 100_000
@@ -101,17 +101,17 @@ func universe(prefix string, n int) []keyspace.Key {
 }
 
 // eqLoop is the request generator: it draws keys, routes each through the
-// clerk and records the request as load on the slicelet the clerk named.
+// routing and records the request as load on the rangelet the routing named.
 type eqLoop struct {
-	ck   *clerk.Clerk
-	sls  map[string]*slicelet.Slicelet // live tasks only
+	ck   *routing.Router
+	sls  map[string]*rangelet.Rangelet // live tasks only
 	keys []keyspace.Key                // prehashed keys in the current universe
 	z    *zipf
 }
 
 // round sends ticks batches and returns what each live task received, and how
 // many requests were routed to a task that is not live (a departed one the
-// clerk had not yet heard of).
+// routing had not yet heard of).
 func (l *eqLoop) round(ticks int) (received map[string]int, dropped int) {
 	received = make(map[string]int, len(l.sls))
 	for id := range l.sls {
@@ -199,10 +199,10 @@ func TestEquilibriumClosedLoop(t *testing.T) {
 		Logger:  testkit.DiscardLogger(),
 		Backoff: rangerclient.Backoff{Initial: 20 * time.Millisecond, Max: 200 * time.Millisecond},
 	}
-	sls := map[string]*slicelet.Slicelet{}
+	sls := map[string]*rangelet.Rangelet{}
 	for i := range eqTasks {
 		id := fmt.Sprintf("task-%d", i)
-		sl, err := slicelet.New(slicelet.Config{Config: base, TaskID: id, Address: fmt.Sprintf("10.0.0.%d:9000", i)})
+		sl, err := rangelet.New(rangelet.Config{Config: base, TaskID: id, Address: fmt.Sprintf("10.0.0.%d:9000", i)})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -212,7 +212,7 @@ func TestEquilibriumClosedLoop(t *testing.T) {
 		t.Cleanup(func() { _ = sl.Close(context.WithoutCancel(ctx)) })
 		sls[id] = sl
 	}
-	ck, err := clerk.New(clerk.Config{Config: base})
+	ck, err := routing.New(routing.Config{Config: base})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -221,8 +221,8 @@ func TestEquilibriumClosedLoop(t *testing.T) {
 	}
 	t.Cleanup(ck.Close)
 
-	// Warm up: the clerk sees an assignment over every task and every
-	// slicelet has caught up to it, so the first window starts from the
+	// Warm up: the routing sees an assignment over every task and every
+	// rangelet has caught up to it, so the first window starts from the
 	// settled bootstrap split.
 	eventually(t, "an assignment over every task", func() bool { return len(taskIDs(ck.Assignment())) == eqTasks })
 	for _, sl := range sls {
@@ -236,7 +236,7 @@ func TestEquilibriumClosedLoop(t *testing.T) {
 	z := newZipf(eqKeys, eqZipfS, 42)
 	bound := math.Max(1, z.topShare()*eqTasks)
 	if z.topShare()*eqTasks >= 0.5 {
-		t.Fatal("workload leaves too little headroom for moving the hottest slice")
+		t.Fatal("workload leaves too little headroom for moving the hottest range")
 	}
 	t.Logf("workload: %d tasks, %d keys, zipf s=%.2f, up to %d req/s (%d/round); hottest key %.2f%% of load vs fair share %.1f%% => imbalance lower bound %.2f",
 		eqTasks, eqKeys, eqZipfS, eqBatch*int(time.Second/eqTick), eqBatch*eqRoundTicks, 100*z.topShare(), 100.0/eqTasks, bound)
@@ -246,7 +246,7 @@ func TestEquilibriumClosedLoop(t *testing.T) {
 	// the previous observation window, while this test counts live requests
 	// and includes watch propagation. At ~8,000 requests/task, sampling
 	// alone adds ~2.4% to max/mean. The 0.5% steady criterion admits a few
-	// individual bootstrap slices (0.2% each), not another full merge pass.
+	// individual bootstrap ranges (0.2% each), not another full merge pass.
 	crit := sim.DefaultCriteria()
 	crit.Target = 1.15
 	crit.ChurnEpsilon = 0.005
@@ -280,8 +280,8 @@ func TestEquilibriumClosedLoop(t *testing.T) {
 		}
 		samples = append(samples, s)
 		stamps = append(stamps, time.Now())
-		t.Logf("round %2d  gen %3d  imbalance %.3f  churn %6.2f%%  tasks %2d  slices %4d  balancer-believed %.3f (%s)  dropped %d",
-			len(samples)-1, ck.Generation(), s.Imbalance, 100*s.Churn, len(received), len(after.Slices), after.Stats.Imbalance, after.Stats.Reason, d)
+		t.Logf("round %2d  gen %3d  imbalance %.3f  churn %6.2f%%  tasks %2d  ranges %4d  balancer-believed %.3f (%s)  dropped %d",
+			len(samples)-1, ck.Generation(), s.Imbalance, 100*s.Churn, len(received), len(after.Ranges), after.Stats.Imbalance, after.Stats.Reason, d)
 	}
 
 	// Sample 0: the initial state under the bootstrap split, measured over a
@@ -363,8 +363,8 @@ func TestEquilibriumClosedLoop(t *testing.T) {
 	loop.keys = universe("acct:", eqKeys)
 	phase("hotspot shift", 1)
 
-	// Phase 3: a task leaves. It deregisters, so its slices move at once, and
-	// nothing is routed to it after the clerk hears of that.
+	// Phase 3: a task leaves. It deregisters, so its ranges move at once, and
+	// nothing is routed to it after the routing hears of that.
 	disturbances = append(disturbances, len(samples)-1)
 	leaving := "task-3"
 	if err := sls[leaving].Close(context.WithoutCancel(ctx)); err != nil {
@@ -386,11 +386,11 @@ func TestEquilibriumClosedLoop(t *testing.T) {
 	for _, sl := range sls {
 		misrouted += sl.Misrouted()
 	}
-	t.Logf("slicelet-side misrouted records (stale view vs clerk): %d", misrouted)
+	t.Logf("rangelet-side misrouted records (stale view vs routing): %d", misrouted)
 
 	// The bootstrap and departure must hit target quickly. A hotspot shift
 	// can need more observations: old hot ranges were split finely, while
-	// the new hot keys can share coarse slices and are projected uniformly
+	// the new hot keys can share coarse ranges and are projected uniformly
 	// until they are split and measured again. Retain the original latency
 	// bounds and the stricter hold-churn check independently.
 	bounds := []struct{ target, steady int }{{8, 45}, {8, 30}, {8, 30}}

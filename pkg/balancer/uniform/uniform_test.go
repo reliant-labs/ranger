@@ -48,29 +48,29 @@ func TestRegistered(t *testing.T) {
 
 func TestParams(t *testing.T) {
 	for _, bad := range []balancer.Params{
-		{"nope": 1.0}, {"slices_per_task": "x"}, {"slices_per_task": 0.0}, {"slices_per_task": 1.5}, {"slices_per_task": -2.0},
-		{"slices_per_task": 10001.0}, {"slices_per_task": 1e15}, {"slices_per_task": 1e300}, {"slices_per_task": math.NaN()}, {"slices_per_task": math.Inf(1)},
-		{"max_total_slices": 0.0}, {"max_total_slices": -1.0}, {"max_total_slices": 1e18}, {"max_total_slices": float64(keyspace.MaxWireSlices) + 1}, {"max_total_slices": "x"},
+		{"nope": 1.0}, {"ranges_per_task": "x"}, {"ranges_per_task": 0.0}, {"ranges_per_task": 1.5}, {"ranges_per_task": -2.0},
+		{"ranges_per_task": 10001.0}, {"ranges_per_task": 1e15}, {"ranges_per_task": 1e300}, {"ranges_per_task": math.NaN()}, {"ranges_per_task": math.Inf(1)},
+		{"max_total_ranges": 0.0}, {"max_total_ranges": -1.0}, {"max_total_ranges": 1e18}, {"max_total_ranges": float64(keyspace.MaxWireRanges) + 1}, {"max_total_ranges": "x"},
 	} {
 		if _, err := New(bad); err == nil {
 			t.Errorf("%v accepted", bad)
 		}
 	}
-	for _, ok := range []balancer.Params{{"slices_per_task": 3.0}, {"slices_per_task": 10000.0}, {"max_total_slices": 1.0}, {"max_total_slices": float64(keyspace.MaxWireSlices)}} {
+	for _, ok := range []balancer.Params{{"ranges_per_task": 3.0}, {"ranges_per_task": 10000.0}, {"max_total_ranges": 1.0}, {"max_total_ranges": float64(keyspace.MaxWireRanges)}} {
 		if _, err := New(ok); err != nil {
 			t.Errorf("%v: %v", ok, err)
 		}
 	}
 }
 
-func TestMaxTotalSlicesCapsBootstrap(t *testing.T) {
-	b := mustNew(t, balancer.Params{"slices_per_task": 10000.0, "max_total_slices": 50.0})
+func TestMaxTotalRangesCapsBootstrap(t *testing.T) {
+	b := mustNew(t, balancer.Params{"ranges_per_task": 10000.0, "max_total_ranges": 50.0})
 	res, err := b.Balance(balancer.Input{Tasks: tasksN(100), MinReplicas: 1, MaxReplicas: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := len(res.Assignment.Slices); got != 50 {
-		t.Errorf("%d slices, want the cap of 50", got)
+	if got := len(res.Assignment.Ranges); got != 50 {
+		t.Errorf("%d ranges, want the cap of 50", got)
 	}
 	if err := res.Assignment.Validate(); err != nil {
 		t.Error(err)
@@ -100,17 +100,17 @@ func TestBootstrap(t *testing.T) {
 	tasks := tasksN(4)
 	shuffled := []keyspace.Task{tasks[2], tasks[0], tasks[3], tasks[1]}
 	in := balancer.Input{Tasks: shuffled, MinReplicas: 1, MaxReplicas: 1}
-	res := balance(t, mustNew(t, balancer.Params{"slices_per_task": 4.0}), in)
+	res := balance(t, mustNew(t, balancer.Params{"ranges_per_task": 4.0}), in)
 	a := res.Assignment
-	if !res.Changed || len(a.Slices) != 16 {
-		t.Fatalf("changed=%v slices=%d", res.Changed, len(a.Slices))
+	if !res.Changed || len(a.Ranges) != 16 {
+		t.Fatalf("changed=%v ranges=%d", res.Changed, len(a.Ranges))
 	}
-	for i, s := range a.Slices {
+	for i, s := range a.Ranges {
 		if want := tasks[i%4].ID; s.Replicas[0].Task != want {
-			t.Errorf("slice %d on %s, want %s", i, s.Replicas[0].Task, want)
+			t.Errorf("range %d on %s, want %s", i, s.Replicas[0].Task, want)
 		}
-		if i > 0 && a.SliceRange(i).Width()-a.SliceRange(0).Width() > 1 && a.SliceRange(0).Width()-a.SliceRange(i).Width() > 1 {
-			t.Errorf("slice %d is not equal width", i)
+		if i > 0 && a.Range(i).Width()-a.Range(0).Width() > 1 && a.Range(0).Width()-a.Range(i).Width() > 1 {
+			t.Errorf("range %d is not equal width", i)
 		}
 	}
 	if a.Stats.Balancer != "uniform" || a.Stats.Imbalance < 1 {
@@ -121,20 +121,20 @@ func TestBootstrap(t *testing.T) {
 	}
 }
 
-func TestBootstrapDefaultSlicesAndReplicas(t *testing.T) {
+func TestBootstrapDefaultRangesAndReplicas(t *testing.T) {
 	in := balancer.Input{Tasks: tasksN(5), MinReplicas: 3, MaxReplicas: 4}
 	res := balance(t, mustNew(t, nil), in)
-	if got := len(res.Assignment.Slices); got != 5*DefaultSlicesPerTask {
-		t.Errorf("slices = %d", got)
+	if got := len(res.Assignment.Ranges); got != 5*DefaultRangesPerTask {
+		t.Errorf("ranges = %d", got)
 	}
-	for i, s := range res.Assignment.Slices {
+	for i, s := range res.Assignment.Ranges {
 		if len(s.Replicas) != 3 {
-			t.Fatalf("slice %d has %d replicas, want MinReplicas", i, len(s.Replicas))
+			t.Fatalf("range %d has %d replicas, want MinReplicas", i, len(s.Replicas))
 		}
 	}
 	// More replicas wanted than tasks: clamp.
 	in = balancer.Input{Tasks: tasksN(2), MinReplicas: 3, MaxReplicas: 3}
-	for _, s := range balance(t, mustNew(t, nil), in).Assignment.Slices {
+	for _, s := range balance(t, mustNew(t, nil), in).Assignment.Ranges {
 		if len(s.Replicas) != 2 {
 			t.Fatalf("replicas = %d, want 2", len(s.Replicas))
 		}
@@ -180,37 +180,37 @@ func TestRepairTaskLeaves(t *testing.T) {
 		t.Fatal("not changed")
 	}
 	a := res.Assignment
-	if len(a.Slices) != len(first.Assignment.Slices) {
+	if len(a.Ranges) != len(first.Assignment.Ranges) {
 		t.Fatal("repair must not change boundaries")
 	}
 	var orphanKeys uint64
-	for i, s := range first.Assignment.Slices {
+	for i, s := range first.Assignment.Ranges {
 		old := s.Replicas[0].Task
-		now := a.Slices[i].Replicas[0].Task
-		if s.Start != a.Slices[i].Start {
-			t.Fatalf("slice %d boundary moved", i)
+		now := a.Ranges[i].Replicas[0].Task
+		if s.Start != a.Ranges[i].Start {
+			t.Fatalf("range %d boundary moved", i)
 		}
 		if old != "t003" && old != now {
-			t.Errorf("slice %d moved from %s to %s though its task stayed", i, old, now)
+			t.Errorf("range %d moved from %s to %s though its task stayed", i, old, now)
 		}
 		if old == "t003" {
-			orphanKeys += a.SliceRange(i).Width()
+			orphanKeys += a.Range(i).Width()
 			if now == "t003" {
-				t.Errorf("slice %d still on the departed task", i)
+				t.Errorf("range %d still on the departed task", i)
 			}
 		}
 	}
 	// The orphaned keys spread over the survivors by width held, so the
-	// survivors end up within one slice width of each other.
+	// survivors end up within one range width of each other.
 	held := map[keyspace.TaskID]uint64{}
-	for i, s := range a.Slices {
-		held[s.Replicas[0].Task] += a.SliceRange(i).Width()
+	for i, s := range a.Ranges {
+		held[s.Replicas[0].Task] += a.Range(i).Width()
 	}
 	var lo, hi uint64 = ^uint64(0), 0
 	for _, w := range held {
 		lo, hi = min(lo, w), max(hi, w)
 	}
-	if hi-lo > a.SliceRange(0).Width()+1 {
+	if hi-lo > a.Range(0).Width()+1 {
 		t.Errorf("survivors uneven: %v", held)
 	}
 	_ = orphanKeys
@@ -221,24 +221,24 @@ func TestRepairReplicaBounds(t *testing.T) {
 	in := balancer.Input{Tasks: tasks, MinReplicas: 1, MaxReplicas: 1}
 	first := balance(t, mustNew(t, nil), in)
 
-	// Raise MinReplicas: every slice gains a replica, none loses one.
+	// Raise MinReplicas: every range gains a replica, none loses one.
 	in.Previous, in.MinReplicas, in.MaxReplicas = first.Assignment, 2, 2
 	up := balance(t, mustNew(t, nil), in)
 	if !up.Changed {
 		t.Fatal("raising MinReplicas did not change anything")
 	}
-	for i, s := range up.Assignment.Slices {
-		if !s.HasTask(first.Assignment.Slices[i].Replicas[0].Task) {
-			t.Errorf("slice %d lost its original replica", i)
+	for i, s := range up.Assignment.Ranges {
+		if !s.HasTask(first.Assignment.Ranges[i].Replicas[0].Task) {
+			t.Errorf("range %d lost its original replica", i)
 		}
 	}
 
 	// Lower MaxReplicas back to 1: surplus replicas go.
 	in.Previous, in.MinReplicas, in.MaxReplicas = up.Assignment, 1, 1
 	down := balance(t, mustNew(t, nil), in)
-	for i, s := range down.Assignment.Slices {
+	for i, s := range down.Assignment.Ranges {
 		if len(s.Replicas) != 1 {
-			t.Fatalf("slice %d has %d replicas", i, len(s.Replicas))
+			t.Fatalf("range %d has %d replicas", i, len(s.Replicas))
 		}
 	}
 }
@@ -301,25 +301,25 @@ func TestRandomizedRepair(t *testing.T) {
 		if again := balance(t, b, in); !balancer.SameAssignment(res.Assignment, again.Assignment) {
 			t.Fatalf("round %d: not deterministic", round)
 		}
-		// Only invalid slices change.
+		// Only invalid ranges change.
 		if prev != nil {
 			lo, hi := balancer.ReplicaBounds(in)
 			live := map[keyspace.TaskID]bool{}
 			for _, tk := range in.Tasks {
 				live[tk.ID] = true
 			}
-			for i, s := range prev.Slices {
+			for i, s := range prev.Ranges {
 				valid := len(s.Replicas) >= lo && len(s.Replicas) <= hi
 				for _, rep := range s.Replicas {
 					valid = valid && live[rep.Task]
 				}
-				if valid && !res.Assignment.Slices[i].HasTask(s.Replicas[0].Task) {
-					t.Fatalf("round %d: valid slice %d changed", round, i)
+				if valid && !res.Assignment.Ranges[i].HasTask(s.Replicas[0].Task) {
+					t.Fatalf("round %d: valid range %d changed", round, i)
 				}
 				if valid {
 					for _, rep := range s.Replicas {
-						if !res.Assignment.Slices[i].HasTask(rep.Task) {
-							t.Fatalf("round %d: valid slice %d changed", round, i)
+						if !res.Assignment.Ranges[i].HasTask(rep.Task) {
+							t.Fatalf("round %d: valid range %d changed", round, i)
 						}
 					}
 				}

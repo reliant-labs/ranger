@@ -2,43 +2,43 @@
 // load-balancing algorithm of Slicer (Adya et al., OSDI 2016, section 4.4.1)
 // in five phases:
 //
-//  1. Reassign slices away from tasks that are no longer eligible.
+//  1. Reassign ranges away from tasks that are no longer eligible.
 //  2. Raise or lower replica counts into [MinReplicas, MaxReplicas].
-//  3. Merge adjacent cold slices while there are more than
-//     merge_slices_per_task slices per task, spending at most merge_churn of
+//  3. Merge adjacent cold ranges while there are more than
+//     merge_ranges_per_task ranges per task, spending at most merge_churn of
 //     the key space.
 //  4. Weighted moves: greedily apply the move (reassign, add replica, remove
 //     replica) off the hottest task with the best ratio of imbalance
 //     reduction to key churn, until move_churn of the key space is spent.
-//  5. Split slices at least split_hot_factor times as hot as the mean slice,
+//  5. Split ranges at least split_hot_factor times as hot as the mean range,
 //     without changing their owners, while there are fewer than
-//     split_slices_per_task slices per task.
+//     split_ranges_per_task ranges per task.
 //
 // Where the paper is silent the choices are:
 //
-//   - Phases 1-2 place a slice on the coldest eligible task (by projected
-//     utilization), hottest slice first, and shed excess replicas from the
+//   - Phases 1-2 place a range on the coldest eligible task (by projected
+//     utilization), hottest range first, and shed excess replicas from the
 //     hottest replica. They do not count against any churn budget.
-//   - Load is projected onto slices by balancer.LoadProfile (uniform density
+//   - Load is projected onto ranges by balancer.LoadProfile (uniform density
 //     within a reported range; unreported keys take the mean density) and
-//     split equally among a slice's replicas. Utilization is load divided by
+//     split equally among a range's replicas. Utilization is load divided by
 //     task capacity.
-//   - Churn is measured in fractions of the key space. A change of a slice's
+//   - Churn is measured in fractions of the key space. A change of a range's
 //     replica set costs width x (replicas gained); a pure replica removal
 //     costs width x lost / (replicas before), the affected share of its
 //     routing. Phase 1-2 repairs are free.
 //   - Merging: pairs are taken in ascending order of combined load. If the
-//     two slices' replica sets differ, the narrower slice is moved onto the
+//     two ranges' replica sets differ, the narrower range is moved onto the
 //     wider one's tasks (free if they are already equal). "Maximum task load"
 //     is the maximum utilization when phase 3 starts.
 //   - Phase 4 benefit is the drop in the largest utilization among the tasks
 //     the move touches, divided by the mean utilization (the paper's
 //     "reduction in load imbalance for the affected tasks"); weight is
 //     benefit / churn, recomputed every iteration. The destination is the
-//     coldest task not already serving the slice. A move that does not fit
+//     coldest task not already serving the range. A move that does not fit
 //     the remaining budget is skipped and scanning continues.
 //   - Phase 5 splits at the midpoint, hottest first, and may split the halves
-//     again in the same round while they still qualify; the mean slice load
+//     again in the same round while they still qualify; the mean range load
 //     is recomputed after every split.
 //
 // With no measured load (a fresh job, an idle job, or a failed load source)
@@ -47,7 +47,7 @@
 // the width imbalance: there is no load to be imbalanced about (see
 // balancer.SetStats).
 //
-// max_total_slices caps the slices of the whole assignment: bootstrap and
+// max_total_ranges caps the ranges of the whole assignment: bootstrap and
 // phase 5 never produce more, and phase 3 merges toward it (as a ceiling on
 // the per-task merge floor) when a previous assignment is already above it.
 //
@@ -57,7 +57,7 @@
 //
 // Extensions beyond the paper:
 //
-//   - bootstrap_slices_per_task sets how many slices per task a brand-new
+//   - bootstrap_ranges_per_task sets how many ranges per task a brand-new
 //     job starts with.
 //   - Hysteresis. The load-driven phases 3-5 run only when the imbalance
 //     after phases 1-2 reaches the trigger, max(min_imbalance, the noise
@@ -73,7 +73,7 @@
 //     load at the mean utilization. The noise threshold is 1 + noise_margin
 //     times that excess, so the balancer does not act on imbalance it cannot
 //     tell from noise; and phase 4 skips a move whose benefit is not
-//     noise_margin times the noise of the load it moves (a slice measured
+//     noise_margin times the noise of the load it moves (a range measured
 //     from a handful of requests). Without sample counts (older SDKs, the
 //     prometheus and none load sources) none of this applies.
 //   - Material improvement (min_improvement). The churn-costing phases 3-4
@@ -100,14 +100,14 @@ const Name = "weighted-move"
 
 // Parameter names, as accepted in JobSpec.balancer_params.
 const (
-	ParamMergeSlicesPerTask     = "merge_slices_per_task"
-	ParamSplitSlicesPerTask     = "split_slices_per_task"
+	ParamMergeRangesPerTask     = "merge_ranges_per_task"
+	ParamSplitRangesPerTask     = "split_ranges_per_task"
 	ParamMergeChurn             = "merge_churn"
 	ParamMoveChurn              = "move_churn"
 	ParamSplitHotFactor         = "split_hot_factor"
-	ParamBootstrapSlicesPerTask = "bootstrap_slices_per_task"
+	ParamBootstrapRangesPerTask = "bootstrap_ranges_per_task"
 	ParamMinImbalance           = "min_imbalance"
-	ParamMaxTotalSlices         = "max_total_slices"
+	ParamMaxTotalRanges         = "max_total_ranges"
 	ParamNoiseAware             = "noise_aware"
 	ParamNoiseMargin            = "noise_margin"
 	ParamMinImprovement         = "min_improvement"
@@ -118,9 +118,9 @@ const (
 // job: no value inside them may make a balancing step allocate or loop
 // without bound.
 const (
-	// MaxSlicesPerTaskLimit bounds merge_slices_per_task,
-	// split_slices_per_task and bootstrap_slices_per_task.
-	MaxSlicesPerTaskLimit = balancer.MaxSlicesPerTask
+	// MaxRangesPerTaskLimit bounds merge_ranges_per_task,
+	// split_ranges_per_task and bootstrap_ranges_per_task.
+	MaxRangesPerTaskLimit = balancer.MaxRangesPerTask
 	// MaxSplitHotFactor bounds split_hot_factor.
 	MaxSplitHotFactor = 1e6
 	// MaxMinImbalance bounds min_imbalance; a job that wants no
@@ -128,27 +128,27 @@ const (
 	MaxMinImbalance = 1e3
 	// MaxNoiseMargin bounds noise_margin.
 	MaxNoiseMargin = 100.0
-	// DefaultMaxTotalSlices is max_total_slices when unset (see
-	// balancer.DefaultMaxTotalSlices for the sizing).
-	DefaultMaxTotalSlices = balancer.DefaultMaxTotalSlices
+	// DefaultMaxTotalRanges is max_total_ranges when unset (see
+	// balancer.DefaultMaxTotalRanges for the sizing).
+	DefaultMaxTotalRanges = balancer.DefaultMaxTotalRanges
 )
 
 // Config is the algorithm's constants. DefaultConfig holds the paper's.
 type Config struct {
-	// MergeSlicesPerTask: phase 3 runs while slices/tasks exceeds this.
-	MergeSlicesPerTask int
-	// SplitSlicesPerTask: phase 5 runs while slices/tasks is below this.
-	SplitSlicesPerTask int
+	// MergeRangesPerTask: phase 3 runs while ranges/tasks exceeds this.
+	MergeRangesPerTask int
+	// SplitRangesPerTask: phase 5 runs while ranges/tasks is below this.
+	SplitRangesPerTask int
 	// MergeChurn and MoveChurn are the phase 3 and phase 4 budgets, as
 	// fractions of the key space.
 	MergeChurn float64
 	MoveChurn  float64
-	// SplitHotFactor: a slice is split when its load is at least this many
-	// times the mean slice load.
+	// SplitHotFactor: a range is split when its load is at least this many
+	// times the mean range load.
 	SplitHotFactor float64
-	// BootstrapSlicesPerTask is the slices per task a job with no previous
+	// BootstrapRangesPerTask is the ranges per task a job with no previous
 	// assignment starts with.
-	BootstrapSlicesPerTask int
+	BootstrapRangesPerTask int
 	// MinImbalance: load-driven phases are skipped below this imbalance
 	// (the trigger, unless the noise threshold is higher).
 	MinImbalance float64
@@ -163,17 +163,17 @@ type Config struct {
 	// round's churn-costing phases (3-4) must achieve to be kept, unless
 	// they reach below the trigger.
 	MinImprovement float64
-	// MaxTotalSlices caps the number of slices in the whole assignment,
+	// MaxTotalRanges caps the number of ranges in the whole assignment,
 	// whatever the per-task limits say: bootstrap, and phase 5, never
 	// produce more, and phase 3 merges toward it when an assignment is
 	// already above it. It keeps the encoded assignment deliverable.
-	MaxTotalSlices int
+	MaxTotalRanges int
 }
 
 // DefaultConfig is the paper's constants (50, 150, 1%, 9%, 2x) plus
-// bootstrap_slices_per_task 50 (the merge floor, so a fresh job neither
+// bootstrap_ranges_per_task 50 (the merge floor, so a fresh job neither
 // merges nor splits at once), min_imbalance 1.05 (the digest's suggested
-// hysteresis), max_total_slices DefaultMaxTotalSlices, noise awareness with
+// hysteresis), max_total_ranges DefaultMaxTotalRanges, noise awareness with
 // a margin of 1.5 and a material improvement of 1%.
 //
 // A margin of 1.5 puts the noise threshold 1.5x the expected noise excess
@@ -182,14 +182,14 @@ type Config struct {
 // (see docs/simulation.md).
 func DefaultConfig() Config {
 	return Config{
-		MergeSlicesPerTask:     50,
-		SplitSlicesPerTask:     150,
+		MergeRangesPerTask:     50,
+		SplitRangesPerTask:     150,
 		MergeChurn:             0.01,
 		MoveChurn:              0.09,
 		SplitHotFactor:         2.0,
-		BootstrapSlicesPerTask: 50,
+		BootstrapRangesPerTask: 50,
 		MinImbalance:           1.05,
-		MaxTotalSlices:         DefaultMaxTotalSlices,
+		MaxTotalRanges:         DefaultMaxTotalRanges,
 		NoiseAware:             true,
 		NoiseMargin:            1.5,
 		MinImprovement:         0.01,
@@ -202,24 +202,24 @@ func DefaultConfig() Config {
 // memory or time.
 func (c Config) Validate() error {
 	switch {
-	case c.MergeSlicesPerTask < 1 || c.MergeSlicesPerTask > MaxSlicesPerTaskLimit:
-		return fmt.Errorf("%s must be in [1, %d], got %d", ParamMergeSlicesPerTask, MaxSlicesPerTaskLimit, c.MergeSlicesPerTask)
-	case c.SplitSlicesPerTask < c.MergeSlicesPerTask:
-		return fmt.Errorf("%s (%d) must be >= %s (%d)", ParamSplitSlicesPerTask, c.SplitSlicesPerTask, ParamMergeSlicesPerTask, c.MergeSlicesPerTask)
-	case c.SplitSlicesPerTask > MaxSlicesPerTaskLimit:
-		return fmt.Errorf("%s must be <= %d, got %d", ParamSplitSlicesPerTask, MaxSlicesPerTaskLimit, c.SplitSlicesPerTask)
+	case c.MergeRangesPerTask < 1 || c.MergeRangesPerTask > MaxRangesPerTaskLimit:
+		return fmt.Errorf("%s must be in [1, %d], got %d", ParamMergeRangesPerTask, MaxRangesPerTaskLimit, c.MergeRangesPerTask)
+	case c.SplitRangesPerTask < c.MergeRangesPerTask:
+		return fmt.Errorf("%s (%d) must be >= %s (%d)", ParamSplitRangesPerTask, c.SplitRangesPerTask, ParamMergeRangesPerTask, c.MergeRangesPerTask)
+	case c.SplitRangesPerTask > MaxRangesPerTaskLimit:
+		return fmt.Errorf("%s must be <= %d, got %d", ParamSplitRangesPerTask, MaxRangesPerTaskLimit, c.SplitRangesPerTask)
 	case !(c.MergeChurn >= 0 && c.MergeChurn <= 1):
 		return fmt.Errorf("%s must be in [0, 1] (0 disables the phase), got %v", ParamMergeChurn, c.MergeChurn)
 	case !(c.MoveChurn >= 0 && c.MoveChurn <= 1):
 		return fmt.Errorf("%s must be in [0, 1] (0 disables the phase), got %v", ParamMoveChurn, c.MoveChurn)
 	case !(c.SplitHotFactor >= 1 && c.SplitHotFactor <= MaxSplitHotFactor):
 		return fmt.Errorf("%s must be in [1, %g], got %v", ParamSplitHotFactor, MaxSplitHotFactor, c.SplitHotFactor)
-	case c.BootstrapSlicesPerTask < 1 || c.BootstrapSlicesPerTask > c.SplitSlicesPerTask:
-		return fmt.Errorf("%s must be in [1, %s=%d], got %d", ParamBootstrapSlicesPerTask, ParamSplitSlicesPerTask, c.SplitSlicesPerTask, c.BootstrapSlicesPerTask)
+	case c.BootstrapRangesPerTask < 1 || c.BootstrapRangesPerTask > c.SplitRangesPerTask:
+		return fmt.Errorf("%s must be in [1, %s=%d], got %d", ParamBootstrapRangesPerTask, ParamSplitRangesPerTask, c.SplitRangesPerTask, c.BootstrapRangesPerTask)
 	case !(c.MinImbalance >= 1 && c.MinImbalance <= MaxMinImbalance):
 		return fmt.Errorf("%s must be in [1, %g], got %v", ParamMinImbalance, MaxMinImbalance, c.MinImbalance)
-	case c.MaxTotalSlices < 1 || c.MaxTotalSlices > keyspace.MaxWireSlices:
-		return fmt.Errorf("%s must be in [1, %d], got %d", ParamMaxTotalSlices, keyspace.MaxWireSlices, c.MaxTotalSlices)
+	case c.MaxTotalRanges < 1 || c.MaxTotalRanges > keyspace.MaxWireRanges:
+		return fmt.Errorf("%s must be in [1, %d], got %d", ParamMaxTotalRanges, keyspace.MaxWireRanges, c.MaxTotalRanges)
 	case !(c.NoiseMargin >= 0 && c.NoiseMargin <= MaxNoiseMargin):
 		return fmt.Errorf("%s must be in [0, %g], got %v", ParamNoiseMargin, MaxNoiseMargin, c.NoiseMargin)
 	case !(c.MinImprovement >= 0 && c.MinImprovement <= 1):
@@ -228,8 +228,8 @@ func (c Config) Validate() error {
 	return nil
 }
 
-func (c Config) sliceLimit(perTask, n int) int {
-	return balancer.SliceLimit(perTask, n, c.MaxTotalSlices)
+func (c Config) rangeLimit(perTask, n int) int {
+	return balancer.RangeLimit(perTask, n, c.MaxTotalRanges)
 }
 
 func init() { balancer.Register(Name, New) }
@@ -249,17 +249,17 @@ func New(p balancer.Params) (balancer.Balancer, error) {
 // ConfigFromParams overlays p on DefaultConfig and validates the result.
 func ConfigFromParams(p balancer.Params) (Config, error) {
 	if err := balancer.CheckParams(Name, p,
-		ParamMergeSlicesPerTask, ParamSplitSlicesPerTask, ParamMergeChurn, ParamMoveChurn,
-		ParamSplitHotFactor, ParamBootstrapSlicesPerTask, ParamMinImbalance, ParamMaxTotalSlices,
+		ParamMergeRangesPerTask, ParamSplitRangesPerTask, ParamMergeChurn, ParamMoveChurn,
+		ParamSplitHotFactor, ParamBootstrapRangesPerTask, ParamMinImbalance, ParamMaxTotalRanges,
 		ParamNoiseAware, ParamNoiseMargin, ParamMinImprovement); err != nil {
 		return Config{}, err
 	}
 	c := DefaultConfig()
 	var err error
-	if c.MergeSlicesPerTask, err = p.Int(ParamMergeSlicesPerTask, c.MergeSlicesPerTask); err != nil {
+	if c.MergeRangesPerTask, err = p.Int(ParamMergeRangesPerTask, c.MergeRangesPerTask); err != nil {
 		return Config{}, err
 	}
-	if c.SplitSlicesPerTask, err = p.Int(ParamSplitSlicesPerTask, c.SplitSlicesPerTask); err != nil {
+	if c.SplitRangesPerTask, err = p.Int(ParamSplitRangesPerTask, c.SplitRangesPerTask); err != nil {
 		return Config{}, err
 	}
 	if c.MergeChurn, err = p.Float(ParamMergeChurn, c.MergeChurn); err != nil {
@@ -271,13 +271,13 @@ func ConfigFromParams(p balancer.Params) (Config, error) {
 	if c.SplitHotFactor, err = p.Float(ParamSplitHotFactor, c.SplitHotFactor); err != nil {
 		return Config{}, err
 	}
-	if c.BootstrapSlicesPerTask, err = p.Int(ParamBootstrapSlicesPerTask, c.BootstrapSlicesPerTask); err != nil {
+	if c.BootstrapRangesPerTask, err = p.Int(ParamBootstrapRangesPerTask, c.BootstrapRangesPerTask); err != nil {
 		return Config{}, err
 	}
 	if c.MinImbalance, err = p.Float(ParamMinImbalance, c.MinImbalance); err != nil {
 		return Config{}, err
 	}
-	if c.MaxTotalSlices, err = p.Int(ParamMaxTotalSlices, c.MaxTotalSlices); err != nil {
+	if c.MaxTotalRanges, err = p.Int(ParamMaxTotalRanges, c.MaxTotalRanges); err != nil {
 		return Config{}, err
 	}
 	if c.NoiseAware, err = p.Bool(ParamNoiseAware, c.NoiseAware); err != nil {
@@ -320,8 +320,8 @@ func (b *Balancer) Balance(in balancer.Input) (balancer.Result, error) {
 	}
 
 	var rep report
-	if in.Previous == nil || len(in.Previous.Slices) == 0 {
-		st.bootstrap(max(b.cfg.sliceLimit(b.cfg.BootstrapSlicesPerTask, len(tasks)), 1))
+	if in.Previous == nil || len(in.Previous.Ranges) == 0 {
+		st.bootstrap(max(b.cfg.rangeLimit(b.cfg.BootstrapRangesPerTask, len(tasks)), 1))
 		rep.bootstrap = true
 	} else {
 		rep.orphaned = st.fromPrevious(in.Previous)
@@ -336,16 +336,16 @@ func (b *Balancer) Balance(in balancer.Input) (balancer.Result, error) {
 	}
 	rep.trigger = trigger
 
-	// Phase 3 is also how an assignment above max_total_slices (the operator
+	// Phase 3 is also how an assignment above max_total_ranges (the operator
 	// lowered the cap, or it was published under a looser one) heals: it is
 	// merged down to the cap whatever the imbalance, within merge_churn.
 	mergeBudget := b.cfg.MergeChurn
-	if !in.MembershipOnly && len(st.slices) > b.cfg.MaxTotalSlices {
-		rep.merged, rep.mergeChurn = st.shrink(mergeBudget, b.cfg.MaxTotalSlices)
+	if !in.MembershipOnly && len(st.ranges) > b.cfg.MaxTotalRanges {
+		rep.merged, rep.mergeChurn = st.shrink(mergeBudget, b.cfg.MaxTotalRanges)
 		mergeBudget -= rep.mergeChurn
 	}
 	if !in.MembershipOnly && rep.before >= trigger {
-		mergeLimit := b.cfg.sliceLimit(b.cfg.MergeSlicesPerTask, len(tasks))
+		mergeLimit := b.cfg.rangeLimit(b.cfg.MergeRangesPerTask, len(tasks))
 		snap := st.snapshot()
 		before := st.imbalance()                                                         // the mandatory cap shrink is not part of the tentative pass
 		m, c := st.merge(mergeBudget, mergeLimit)                                        // phase 3
@@ -363,7 +363,7 @@ func (b *Balancer) Balance(in balancer.Input) (balancer.Result, error) {
 		}
 		rep.merged, rep.mergeChurn = rep.merged+m, rep.mergeChurn+c
 		rep.moves, rep.moveChurn = moves, moveChurn
-		rep.splits = st.split(b.cfg.SplitHotFactor, b.cfg.sliceLimit(b.cfg.SplitSlicesPerTask, len(tasks))) // phase 5
+		rep.splits = st.split(b.cfg.SplitHotFactor, b.cfg.rangeLimit(b.cfg.SplitRangesPerTask, len(tasks))) // phase 5
 		rep.loadDriven = true
 	}
 
@@ -371,8 +371,8 @@ func (b *Balancer) Balance(in balancer.Input) (balancer.Result, error) {
 	rep.after = st.imbalance()
 	reason := rep.String(in.MembershipOnly)
 
-	next := balancer.AssignmentOf(in.Previous, st.usedTasks(), st.toSlices())
-	if in.Previous != nil && len(in.Previous.Slices) > 0 && balancer.SameAssignment(in.Previous, next) {
+	next := balancer.AssignmentOf(in.Previous, st.usedTasks(), st.toRanges())
+	if in.Previous != nil && len(in.Previous.Ranges) > 0 && balancer.SameAssignment(in.Previous, next) {
 		return balancer.UnchangedWithImbalance(in.Previous, tasks, rep.after, prof, Name, "unchanged: "+reason)
 	}
 	balancer.SetStats(next, rep.after, prof, Name, reason)
@@ -394,9 +394,9 @@ func (r report) String(membershipOnly bool) string {
 	case r.bootstrap && !r.loadDriven:
 		return fmt.Sprintf("bootstrap; imbalance %.3f", r.after)
 	case membershipOnly:
-		return fmt.Sprintf("membership: %d slices lost replicas, %d repaired; imbalance %.3f", r.orphaned, r.repaired, r.after)
+		return fmt.Sprintf("membership: %d ranges lost replicas, %d repaired; imbalance %.3f", r.orphaned, r.repaired, r.after)
 	case !r.loadDriven:
-		return fmt.Sprintf("repaired %d slices (%d lost replicas), merged %d; imbalance %.3f below threshold%s", r.repaired, r.orphaned, r.merged, r.after, r.noiseNote())
+		return fmt.Sprintf("repaired %d ranges (%d lost replicas), merged %d; imbalance %.3f below threshold%s", r.repaired, r.orphaned, r.merged, r.after, r.noiseNote())
 	}
 	held := ""
 	if r.held {

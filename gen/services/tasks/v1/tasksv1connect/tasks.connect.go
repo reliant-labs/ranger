@@ -52,7 +52,7 @@ type TasksServiceClient interface {
 	// Heartbeat registers a task on first call and keeps it in the job;
 	// each call may carry a load report.
 	Heartbeat(context.Context, *v1.HeartbeatRequest) (*v1.HeartbeatResponse, error)
-	// Deregister removes a task at once (graceful shutdown) so its slices are
+	// Deregister removes a task at once (graceful shutdown) so its ranges are
 	// reassigned without waiting out the task TTL.
 	Deregister(context.Context, *v1.DeregisterRequest) (*v1.DeregisterResponse, error)
 }
@@ -68,7 +68,7 @@ type TasksServiceHandler interface {
 	// Heartbeat registers a task on first call and keeps it in the job;
 	// each call may carry a load report.
 	Heartbeat(context.Context, *v1.HeartbeatRequest) (*v1.HeartbeatResponse, error)
-	// Deregister removes a task at once (graceful shutdown) so its slices are
+	// Deregister removes a task at once (graceful shutdown) so its ranges are
 	// reassigned without waiting out the task TTL.
 	Deregister(context.Context, *v1.DeregisterRequest) (*v1.DeregisterResponse, error)
 }

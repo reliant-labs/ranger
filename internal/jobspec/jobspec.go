@@ -52,7 +52,7 @@ const (
 	// MinRebalanceInterval and MaxRebalanceInterval bound rebalance_interval.
 	MinRebalanceInterval = time.Second
 	MaxRebalanceInterval = 24 * time.Hour
-	// MaxTaskTTL bounds task_ttl: a dead task keeps its slices that long.
+	// MaxTaskTTL bounds task_ttl: a dead task keeps its ranges that long.
 	MaxTaskTTL = time.Hour
 	// MaxHistoryLimit bounds history_limit (generations kept per job).
 	MaxHistoryLimit = 10_000

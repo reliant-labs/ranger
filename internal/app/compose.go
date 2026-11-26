@@ -46,7 +46,7 @@ const (
 
 // AssignmentsMountOptions are the assignments service's own payload
 // settings, on top of the listener's chain. Assignments are the one large
-// payload Ranger serves (about 3 MiB at 1,000 tasks x 150 slices with one
+// payload Ranger serves (about 3 MiB at 1,000 tasks x 150 ranges with one
 // replica, encoded column-wise), so the service gets its own send cap
 // (ranger.assignments_send_max_bytes) instead of raising send_max_bytes for
 // every service; the assigner refuses to publish anything above
@@ -55,7 +55,7 @@ const (
 // chain's, so this cap replaces the global one for this service only.
 //
 // Responses are gzip-compressed when the client accepts gzip (connect-go
-// registers gzip by default; the Ranger SDK asks for it): slice starts and
+// registers gzip by default; the Ranger SDK asks for it): range starts and
 // replica columns compress well.
 func AssignmentsMountOptions(cfg *config.RangerConfig) []mountkit.Option {
 	send := int(cfg.GetAssignmentsSendMaxBytes())

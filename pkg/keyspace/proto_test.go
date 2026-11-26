@@ -18,10 +18,10 @@ func TestProtoRoundTrip(t *testing.T) {
 	a := asg(9, []uint64{0, 1000, half}, [][]TaskID{own("b"), own("a", "c"), own("c")})
 	a.JobID, a.Namespace, a.JobName = "job-1", "prod", "kvcache"
 	a.Tasks["a"] = Task{ID: "a", Incarnation: "x1", Address: "10.0.0.1:80", Zone: "z1", Capacity: 4}
-	a.Slices[1].Replicas[0].Since = 3
-	a.Slices[1].Replicas[1].Since = 9
-	a.Slices[2].Replicas[0].Since = 0
-	a.Stats = Stats{Imbalance: 1.25, KeyChurn: 0.05, TotalLoad: 100, SliceCount: 3, TaskCount: 3, Balancer: "weighted-move", Reason: "test"}
+	a.Ranges[1].Replicas[0].Since = 3
+	a.Ranges[1].Replicas[1].Since = 9
+	a.Ranges[2].Replicas[0].Since = 0
+	a.Stats = Stats{Imbalance: 1.25, KeyChurn: 0.05, TotalLoad: 100, RangeCount: 3, TaskCount: 3, Balancer: "weighted-move", Reason: "test"}
 
 	p, err := a.ToProto()
 	if err != nil {
@@ -30,7 +30,7 @@ func TestProtoRoundTrip(t *testing.T) {
 	if len(p.Tasks) != 3 || p.Tasks[0].TaskId != "a" || p.Tasks[1].TaskId != "b" || p.Tasks[2].TaskId != "c" {
 		t.Fatalf("tasks not sorted by ID: %v", p.Tasks)
 	}
-	tbl := p.Slices
+	tbl := p.Ranges
 	if !reflect.DeepEqual(tbl.StartDeltas, []uint64{0, 1000, half - 1000}) ||
 		!reflect.DeepEqual(tbl.ReplicaCounts, []uint32{1, 2, 1}) ||
 		!reflect.DeepEqual(tbl.ReplicaTasks, []uint32{1, 0, 2, 2}) ||
@@ -74,8 +74,8 @@ func TestProtoRoundTripEdges(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if p.Slices.ReplicaSince[0] != 0 {
-			t.Errorf("age = %d", p.Slices.ReplicaSince[0])
+		if p.Ranges.ReplicaSince[0] != 0 {
+			t.Errorf("age = %d", p.Ranges.ReplicaSince[0])
 		}
 		b, err := FromProto(p)
 		if err != nil || !reflect.DeepEqual(a, b) {
@@ -86,7 +86,7 @@ func TestProtoRoundTripEdges(t *testing.T) {
 		// Since 0 is legal (an assignment restored from before generations
 		// were stamped): the age is the whole generation.
 		a := asg(1<<40, []uint64{0, half}, [][]TaskID{own("a"), own("b", "a")})
-		a.Slices[1].Replicas[0].Since = 0
+		a.Ranges[1].Replicas[0].Since = 0
 		p, err := a.ToProto()
 		if err != nil {
 			t.Fatal(err)
@@ -103,9 +103,9 @@ func TestProtoRoundTripEdges(t *testing.T) {
 			ids = append(ids, TaskID(fmt.Sprintf("t%02d", i)))
 		}
 		a := asg(100, []uint64{0, 7, half, Size - 1}, [][]TaskID{ids, ids[3:7], ids[:1], ids[n-2:]})
-		for i := range a.Slices {
-			for k := range a.Slices[i].Replicas {
-				a.Slices[i].Replicas[k].Since = uint64(100 - (i*5+k)%100)
+		for i := range a.Ranges {
+			for k := range a.Ranges[i].Replicas {
+				a.Ranges[i].Replicas[k].Since = uint64(100 - (i*5+k)%100)
 			}
 		}
 		p, err := a.ToProto()
@@ -117,7 +117,7 @@ func TestProtoRoundTripEdges(t *testing.T) {
 			t.Errorf("err %v\n got %+v\nwant %+v", err, b, a)
 		}
 	})
-	t.Run("last slice may start one below Size", func(t *testing.T) {
+	t.Run("last range may start one below Size", func(t *testing.T) {
 		a := asg(2, []uint64{0, Size - 1}, [][]TaskID{own("a"), own("b")})
 		p, err := a.ToProto()
 		if err != nil {
@@ -129,7 +129,7 @@ func TestProtoRoundTripEdges(t *testing.T) {
 	})
 	t.Run("states ACTIVE and UNSPECIFIED accepted", func(t *testing.T) {
 		p, _ := asg(1, []uint64{0, half}, [][]TaskID{own("a"), own("b")}).ToProto()
-		p.Slices.ReplicaStates = []sharedv1.ReplicaState{sharedv1.ReplicaState_REPLICA_STATE_ACTIVE, sharedv1.ReplicaState_REPLICA_STATE_UNSPECIFIED}
+		p.Ranges.ReplicaStates = []sharedv1.ReplicaState{sharedv1.ReplicaState_REPLICA_STATE_ACTIVE, sharedv1.ReplicaState_REPLICA_STATE_UNSPECIFIED}
 		if _, err := FromProto(p); err != nil {
 			t.Error(err)
 		}
@@ -153,10 +153,10 @@ func TestToProtoRejects(t *testing.T) {
 		}},
 		{"since after generation", func() *Assignment {
 			a := asg(3, []uint64{0}, [][]TaskID{own("a")})
-			a.Slices[0].Replicas[0].Since = 4
+			a.Ranges[0].Replicas[0].Since = 4
 			return a
 		}},
-		{"no slices", func() *Assignment { return &Assignment{Generation: 1} }},
+		{"no ranges", func() *Assignment { return &Assignment{Generation: 1} }},
 		{"first start not zero", func() *Assignment { return asg(1, []uint64{5}, [][]TaskID{own("a")}) }},
 	}
 	for _, tt := range tests {
@@ -172,7 +172,7 @@ func TestToProtoRejects(t *testing.T) {
 }
 
 func TestFromProtoRejects(t *testing.T) {
-	// good has 3 slices over tasks a,b,c; the second slice has two replicas.
+	// good has 3 ranges over tasks a,b,c; the second range has two replicas.
 	good := func() *sharedv1.Assignment {
 		a := asg(5, []uint64{0, 100, half}, [][]TaskID{own("a"), own("b", "c"), own("c")})
 		p, err := a.ToProto()
@@ -186,82 +186,82 @@ func TestFromProtoRejects(t *testing.T) {
 		p    func() *sharedv1.Assignment
 	}{
 		{"nil", func() *sharedv1.Assignment { return nil }},
-		{"no slices", func() *sharedv1.Assignment { p := good(); p.Slices = nil; return p }},
-		{"empty slice table", func() *sharedv1.Assignment { p := good(); p.Slices = &sharedv1.SliceTable{}; return p }},
+		{"no ranges", func() *sharedv1.Assignment { p := good(); p.Ranges = nil; return p }},
+		{"empty range table", func() *sharedv1.Assignment { p := good(); p.Ranges = &sharedv1.RangeTable{}; return p }},
 		{"counts shorter than deltas", func() *sharedv1.Assignment {
 			p := good()
-			p.Slices.ReplicaCounts = p.Slices.ReplicaCounts[:2]
+			p.Ranges.ReplicaCounts = p.Ranges.ReplicaCounts[:2]
 			return p
 		}},
 		{"counts longer than deltas", func() *sharedv1.Assignment {
 			p := good()
-			p.Slices.ReplicaCounts = append(p.Slices.ReplicaCounts, 1)
+			p.Ranges.ReplicaCounts = append(p.Ranges.ReplicaCounts, 1)
 			return p
 		}},
 		{"since shorter than tasks", func() *sharedv1.Assignment {
 			p := good()
-			p.Slices.ReplicaSince = p.Slices.ReplicaSince[:3]
+			p.Ranges.ReplicaSince = p.Ranges.ReplicaSince[:3]
 			return p
 		}},
 		{"since longer than tasks", func() *sharedv1.Assignment {
 			p := good()
-			p.Slices.ReplicaSince = append(p.Slices.ReplicaSince, 0)
+			p.Ranges.ReplicaSince = append(p.Ranges.ReplicaSince, 0)
 			return p
 		}},
 		{"states wrong length", func() *sharedv1.Assignment {
 			p := good()
-			p.Slices.ReplicaStates = []sharedv1.ReplicaState{sharedv1.ReplicaState_REPLICA_STATE_ACTIVE}
+			p.Ranges.ReplicaStates = []sharedv1.ReplicaState{sharedv1.ReplicaState_REPLICA_STATE_ACTIVE}
 			return p
 		}},
 		{"state pending", func() *sharedv1.Assignment {
 			p := good()
-			p.Slices.ReplicaStates = make([]sharedv1.ReplicaState, 4)
-			p.Slices.ReplicaStates[2] = sharedv1.ReplicaState_REPLICA_STATE_PENDING
+			p.Ranges.ReplicaStates = make([]sharedv1.ReplicaState, 4)
+			p.Ranges.ReplicaStates[2] = sharedv1.ReplicaState_REPLICA_STATE_PENDING
 			return p
 		}},
-		{"first delta not zero", func() *sharedv1.Assignment { p := good(); p.Slices.StartDeltas[0] = 1; return p }},
-		{"zero delta", func() *sharedv1.Assignment { p := good(); p.Slices.StartDeltas[1] = 0; return p }},
-		{"delta reaches Size", func() *sharedv1.Assignment { p := good(); p.Slices.StartDeltas[1] = Size; return p }},
-		{"delta overflows", func() *sharedv1.Assignment { p := good(); p.Slices.StartDeltas[2] = math.MaxUint64; return p }},
+		{"first delta not zero", func() *sharedv1.Assignment { p := good(); p.Ranges.StartDeltas[0] = 1; return p }},
+		{"zero delta", func() *sharedv1.Assignment { p := good(); p.Ranges.StartDeltas[1] = 0; return p }},
+		{"delta reaches Size", func() *sharedv1.Assignment { p := good(); p.Ranges.StartDeltas[1] = Size; return p }},
+		{"delta overflows", func() *sharedv1.Assignment { p := good(); p.Ranges.StartDeltas[2] = math.MaxUint64; return p }},
 		{"deltas sum past Size", func() *sharedv1.Assignment {
 			p := good()
-			p.Slices.StartDeltas[1], p.Slices.StartDeltas[2] = Size-5, 10
+			p.Ranges.StartDeltas[1], p.Ranges.StartDeltas[2] = Size-5, 10
 			return p
 		}},
-		{"task index out of range", func() *sharedv1.Assignment { p := good(); p.Slices.ReplicaTasks[1] = 3; return p }},
-		{"task index huge", func() *sharedv1.Assignment { p := good(); p.Slices.ReplicaTasks[1] = math.MaxUint32; return p }},
-		{"since age above generation", func() *sharedv1.Assignment { p := good(); p.Slices.ReplicaSince[0] = 6; return p }},
-		{"since age huge", func() *sharedv1.Assignment { p := good(); p.Slices.ReplicaSince[0] = math.MaxUint64; return p }},
-		{"zero replicas on a slice", func() *sharedv1.Assignment {
+		{"task index out of range", func() *sharedv1.Assignment { p := good(); p.Ranges.ReplicaTasks[1] = 3; return p }},
+		{"task index huge", func() *sharedv1.Assignment { p := good(); p.Ranges.ReplicaTasks[1] = math.MaxUint32; return p }},
+		{"since age above generation", func() *sharedv1.Assignment { p := good(); p.Ranges.ReplicaSince[0] = 6; return p }},
+		{"since age huge", func() *sharedv1.Assignment { p := good(); p.Ranges.ReplicaSince[0] = math.MaxUint64; return p }},
+		{"zero replicas on a range", func() *sharedv1.Assignment {
 			p := good()
-			p.Slices.ReplicaCounts = []uint32{1, 0, 1}
-			p.Slices.ReplicaTasks, p.Slices.ReplicaSince = p.Slices.ReplicaTasks[:2], p.Slices.ReplicaSince[:2]
+			p.Ranges.ReplicaCounts = []uint32{1, 0, 1}
+			p.Ranges.ReplicaTasks, p.Ranges.ReplicaSince = p.Ranges.ReplicaTasks[:2], p.Ranges.ReplicaSince[:2]
 			return p
 		}},
-		{"slice claims more replicas than remain", func() *sharedv1.Assignment { p := good(); p.Slices.ReplicaCounts[0] = 4; return p }},
-		{"slice claims max uint32 replicas", func() *sharedv1.Assignment {
+		{"range claims more replicas than remain", func() *sharedv1.Assignment { p := good(); p.Ranges.ReplicaCounts[0] = 4; return p }},
+		{"range claims max uint32 replicas", func() *sharedv1.Assignment {
 			p := good()
-			p.Slices.ReplicaCounts[0] = math.MaxUint32
+			p.Ranges.ReplicaCounts[0] = math.MaxUint32
 			return p
 		}},
 		{"leftover replica entries", func() *sharedv1.Assignment {
 			p := good()
-			p.Slices.ReplicaCounts[2] = 0
+			p.Ranges.ReplicaCounts[2] = 0
 			return p
 		}},
-		{"same task twice in a slice", func() *sharedv1.Assignment {
+		{"same task twice in a range", func() *sharedv1.Assignment {
 			p := good()
-			p.Slices.ReplicaTasks[2] = p.Slices.ReplicaTasks[1]
+			p.Ranges.ReplicaTasks[2] = p.Ranges.ReplicaTasks[1]
 			return p
 		}},
 		{"duplicate task ids", func() *sharedv1.Assignment { p := good(); p.Tasks[1].TaskId = p.Tasks[0].TaskId; return p }},
 		{"empty task id", func() *sharedv1.Assignment { p := good(); p.Tasks[2].TaskId = ""; return p }},
 		{"nil task entry", func() *sharedv1.Assignment { p := good(); p.Tasks[0] = nil; return p }},
-		{"too many slices", func() *sharedv1.Assignment {
+		{"too many ranges", func() *sharedv1.Assignment {
 			p := good()
-			n := MaxWireSlices + 1
-			p.Slices.StartDeltas = make([]uint64, n)
-			p.Slices.ReplicaCounts = make([]uint32, n)
+			n := MaxWireRanges + 1
+			p.Ranges.StartDeltas = make([]uint64, n)
+			p.Ranges.ReplicaCounts = make([]uint32, n)
 			return p
 		}},
 	}
@@ -271,14 +271,14 @@ func TestFromProtoRejects(t *testing.T) {
 			t.Errorf("%s: got (%v, %v), want ErrInvalid", tt.name, a, err)
 		}
 	}
-	if a, err := FromProto(good()); err != nil || a.Generation != 5 || len(a.Slices) != 3 || a.Slices[2].Start != half {
+	if a, err := FromProto(good()); err != nil || a.Generation != 5 || len(a.Ranges) != 3 || a.Ranges[2].Start != half {
 		t.Errorf("good assignment: %v %v", a, err)
 	}
 }
 
 // realisticAssignment builds what a balancer produces at scale: nTasks tasks
-// with production-shaped ids, addresses, incarnations and zones; nSlices
-// slices with irregular (log-uniform) widths; replicas of each slice on
+// with production-shaped ids, addresses, incarnations and zones; nRanges
+// ranges with irregular (log-uniform) widths; replicas of each range on
 // distinct random tasks; since values clustered near the current generation.
 func realisticAssignment(nTasks, perTask, replicas int, seed int64) *Assignment {
 	r := rand.New(rand.NewSource(seed))
@@ -301,7 +301,7 @@ func realisticAssignment(nTasks, perTask, replicas int, seed int64) *Assignment 
 	starts = append(starts, 0)
 	seen := map[uint64]bool{0: true}
 	for len(starts) < n {
-		// Mix of hot (narrow) and cold (wide) slices.
+		// Mix of hot (narrow) and cold (wide) ranges.
 		s := uint64(r.Int63n(int64(Size - 1)))
 		if s == 0 || seen[s] {
 			continue
@@ -310,28 +310,28 @@ func realisticAssignment(nTasks, perTask, replicas int, seed int64) *Assignment 
 		starts = append(starts, s)
 	}
 	sort.Slice(starts, func(i, j int) bool { return starts[i] < starts[j] })
-	a.Slices = make([]Slice, n)
+	a.Ranges = make([]RangeAssignment, n)
 	for i, st := range starts {
 		reps := make([]Replica, 0, replicas)
 		for len(reps) < replicas {
 			id := ids[r.Intn(nTasks)]
-			if (Slice{Replicas: reps}).HasTask(id) {
+			if (RangeAssignment{Replicas: reps}).HasTask(id) {
 				continue
 			}
 			since := uint64(gen)
-			if r.Intn(4) == 0 { // a quarter of replicas have held their slice for a while
+			if r.Intn(4) == 0 { // a quarter of replicas have held their range for a while
 				since = gen - uint64(r.Intn(500))
 			}
 			reps = append(reps, Replica{Task: id, Since: since})
 		}
-		a.Slices[i] = Slice{Start: st, Replicas: reps}
+		a.Ranges[i] = RangeAssignment{Start: st, Replicas: reps}
 	}
-	a.Stats.SliceCount, a.Stats.TaskCount = n, nTasks
+	a.Stats.RangeCount, a.Stats.TaskCount = n, nTasks
 	return a
 }
 
 func TestEncodedSize(t *testing.T) {
-	// The H1 review finding: the old per-slice encoding of these jobs was
+	// The H1 review finding: the old per-range encoding of these jobs was
 	// 4.58 MiB and 6.36 MiB, over Connect's 4 MiB default message cap.
 	const mib = 1 << 20
 	tests := []struct {
@@ -353,8 +353,8 @@ func TestEncodedSize(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		t.Logf("%d tasks x %d slices x %d replicas: %d slices, %d bytes = %.2f MiB (%.1f B/slice)",
-			tt.tasks, tt.perTask, tt.replicas, len(a.Slices), len(raw), float64(len(raw))/mib, float64(len(raw))/float64(len(a.Slices)))
+		t.Logf("%d tasks x %d ranges x %d replicas: %d ranges, %d bytes = %.2f MiB (%.1f B/range)",
+			tt.tasks, tt.perTask, tt.replicas, len(a.Ranges), len(raw), float64(len(raw))/mib, float64(len(raw))/float64(len(a.Ranges)))
 		if len(raw) >= tt.maxBytes {
 			t.Errorf("%d tasks x %d x %d: %d bytes, want < %d", tt.tasks, tt.perTask, tt.replicas, len(raw), tt.maxBytes)
 		}
@@ -371,8 +371,8 @@ func TestEncodedSize(t *testing.T) {
 				t.Fatalf("task %s changed", id)
 			}
 		}
-		if !reflect.DeepEqual(a.Slices, b.Slices) {
-			t.Fatal("slices changed in the round trip")
+		if !reflect.DeepEqual(a.Ranges, b.Ranges) {
+			t.Fatal("ranges changed in the round trip")
 		}
 	}
 }
@@ -392,7 +392,7 @@ func BenchmarkProtoRoundTrip(b *testing.B) {
 }
 
 func TestLoadFromProto(t *testing.T) {
-	p := &sharedv1.LoadReport{Slices: []*sharedv1.SliceLoad{
+	p := &sharedv1.LoadReport{Ranges: []*sharedv1.Range{
 		{Start: 0, End: 10, Load: 1.5, Samples: 7},
 		{Start: 10, End: 10, Load: 1},      // empty
 		{Start: 20, End: 10, Load: 1},      // inverted

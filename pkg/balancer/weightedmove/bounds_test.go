@@ -22,16 +22,16 @@ func TestConfigBounds(t *testing.T) {
 		want string // substring of the error; "" means accepted
 	}{
 		{"defaults", nil, ""},
-		{"max per-task limits", balancer.Params{"merge_slices_per_task": 10000.0, "split_slices_per_task": 10000.0, "bootstrap_slices_per_task": 10000.0}, ""},
-		{"split above bound", balancer.Params{"split_slices_per_task": 10001.0}, "split_slices_per_task"},
-		{"split 1e15", balancer.Params{"split_slices_per_task": 1e15}, "split_slices_per_task"},
-		{"split 2^53", balancer.Params{"split_slices_per_task": float64(1 << 53)}, "split_slices_per_task"},
-		{"split beyond int", balancer.Params{"split_slices_per_task": 1e300}, "split_slices_per_task"},
-		{"merge above bound", balancer.Params{"merge_slices_per_task": 10001.0, "split_slices_per_task": 10001.0}, "merge_slices_per_task"},
-		{"merge 1e18", balancer.Params{"merge_slices_per_task": 1e18, "split_slices_per_task": 1e18}, "merge_slices_per_task"},
-		{"merge negative", balancer.Params{"merge_slices_per_task": -5.0}, "merge_slices_per_task"},
-		{"bootstrap above bound", balancer.Params{"merge_slices_per_task": 1.0, "split_slices_per_task": 10000.0, "bootstrap_slices_per_task": 10001.0}, "bootstrap_slices_per_task"},
-		{"bootstrap 1e15", balancer.Params{"bootstrap_slices_per_task": 1e15}, "bootstrap_slices_per_task"},
+		{"max per-task limits", balancer.Params{"merge_ranges_per_task": 10000.0, "split_ranges_per_task": 10000.0, "bootstrap_ranges_per_task": 10000.0}, ""},
+		{"split above bound", balancer.Params{"split_ranges_per_task": 10001.0}, "split_ranges_per_task"},
+		{"split 1e15", balancer.Params{"split_ranges_per_task": 1e15}, "split_ranges_per_task"},
+		{"split 2^53", balancer.Params{"split_ranges_per_task": float64(1 << 53)}, "split_ranges_per_task"},
+		{"split beyond int", balancer.Params{"split_ranges_per_task": 1e300}, "split_ranges_per_task"},
+		{"merge above bound", balancer.Params{"merge_ranges_per_task": 10001.0, "split_ranges_per_task": 10001.0}, "merge_ranges_per_task"},
+		{"merge 1e18", balancer.Params{"merge_ranges_per_task": 1e18, "split_ranges_per_task": 1e18}, "merge_ranges_per_task"},
+		{"merge negative", balancer.Params{"merge_ranges_per_task": -5.0}, "merge_ranges_per_task"},
+		{"bootstrap above bound", balancer.Params{"merge_ranges_per_task": 1.0, "split_ranges_per_task": 10000.0, "bootstrap_ranges_per_task": 10001.0}, "bootstrap_ranges_per_task"},
+		{"bootstrap 1e15", balancer.Params{"bootstrap_ranges_per_task": 1e15}, "bootstrap_ranges_per_task"},
 		{"merge churn NaN", balancer.Params{"merge_churn": nan}, "merge_churn"},
 		{"merge churn +Inf", balancer.Params{"merge_churn": inf}, "merge_churn"},
 		{"merge churn -Inf", balancer.Params{"merge_churn": -inf}, "merge_churn"},
@@ -51,12 +51,12 @@ func TestConfigBounds(t *testing.T) {
 		{"min imbalance +Inf", balancer.Params{"min_imbalance": inf}, "min_imbalance"},
 		{"min imbalance 1e9", balancer.Params{"min_imbalance": 1e9}, "min_imbalance"},
 		{"min imbalance 0.99", balancer.Params{"min_imbalance": 0.99}, "min_imbalance"},
-		{"max total slices 0", balancer.Params{"max_total_slices": 0.0}, "max_total_slices"},
-		{"max total slices negative", balancer.Params{"max_total_slices": -1.0}, "max_total_slices"},
-		{"max total slices above wire limit", balancer.Params{"max_total_slices": float64(keyspace.MaxWireSlices) + 1}, "max_total_slices"},
-		{"max total slices 1e18", balancer.Params{"max_total_slices": 1e18}, "max_total_slices"},
-		{"max total slices at wire limit", balancer.Params{"max_total_slices": float64(keyspace.MaxWireSlices)}, ""},
-		{"max total slices 1", balancer.Params{"max_total_slices": 1.0}, ""},
+		{"max total ranges 0", balancer.Params{"max_total_ranges": 0.0}, "max_total_ranges"},
+		{"max total ranges negative", balancer.Params{"max_total_ranges": -1.0}, "max_total_ranges"},
+		{"max total ranges above wire limit", balancer.Params{"max_total_ranges": float64(keyspace.MaxWireRanges) + 1}, "max_total_ranges"},
+		{"max total ranges 1e18", balancer.Params{"max_total_ranges": 1e18}, "max_total_ranges"},
+		{"max total ranges at wire limit", balancer.Params{"max_total_ranges": float64(keyspace.MaxWireRanges)}, ""},
+		{"max total ranges 1", balancer.Params{"max_total_ranges": 1.0}, ""},
 		{"string value", balancer.Params{"move_churn": "0.1"}, "move_churn"},
 		{"bool value", balancer.Params{"min_imbalance": true}, "min_imbalance"},
 		{"nil value", balancer.Params{"min_imbalance": nil}, "min_imbalance"},
@@ -90,17 +90,17 @@ func heapMB() float64 {
 }
 
 func TestExtremeValidParamsStayBounded(t *testing.T) {
-	testkit.Slow(t, "balances a job at the upper bound of every parameter, up to 60k slices")
+	testkit.Slow(t, "balances a job at the upper bound of every parameter, up to 60k ranges")
 	// Every parameter set below passes Validate at its bound; balancing a
-	// sizeable job under it must finish promptly, inside max_total_slices,
+	// sizeable job under it must finish promptly, inside max_total_ranges,
 	// and without a huge allocation (the C1 failure was make(cap=limit*tasks)).
 	extremes := []balancer.Params{
-		{"merge_slices_per_task": 10000.0, "split_slices_per_task": 10000.0, "bootstrap_slices_per_task": 10000.0},
-		{"merge_slices_per_task": 1.0, "split_slices_per_task": 10000.0, "bootstrap_slices_per_task": 10000.0, "max_total_slices": 5000.0},
-		{"merge_slices_per_task": 1.0, "split_slices_per_task": 10000.0, "bootstrap_slices_per_task": 1.0, "split_hot_factor": 1.0, "min_imbalance": 1.0},
-		{"merge_slices_per_task": 10000.0, "split_slices_per_task": 10000.0, "bootstrap_slices_per_task": 1.0, "merge_churn": 1.0, "move_churn": 1.0},
-		{"max_total_slices": 1.0},
-		{"max_total_slices": float64(keyspace.MaxWireSlices), "split_slices_per_task": 10000.0},
+		{"merge_ranges_per_task": 10000.0, "split_ranges_per_task": 10000.0, "bootstrap_ranges_per_task": 10000.0},
+		{"merge_ranges_per_task": 1.0, "split_ranges_per_task": 10000.0, "bootstrap_ranges_per_task": 10000.0, "max_total_ranges": 5000.0},
+		{"merge_ranges_per_task": 1.0, "split_ranges_per_task": 10000.0, "bootstrap_ranges_per_task": 1.0, "split_hot_factor": 1.0, "min_imbalance": 1.0},
+		{"merge_ranges_per_task": 10000.0, "split_ranges_per_task": 10000.0, "bootstrap_ranges_per_task": 1.0, "merge_churn": 1.0, "move_churn": 1.0},
+		{"max_total_ranges": 1.0},
+		{"max_total_ranges": float64(keyspace.MaxWireRanges), "split_ranges_per_task": 10000.0},
 		{"split_hot_factor": MaxSplitHotFactor, "min_imbalance": MaxMinImbalance},
 	}
 	r := rand.New(rand.NewSource(7))
@@ -114,14 +114,14 @@ func TestExtremeValidParamsStayBounded(t *testing.T) {
 			res := balance(t, b, in) // bootstrap
 			// Bootstrap may split too (min_imbalance 1 runs the load-driven
 			// phases on it), so the bound is the split limit.
-			limit := cfg.sliceLimit(cfg.SplitSlicesPerTask, len(tasks))
-			if got := len(res.Assignment.Slices); got > max(limit, 1) {
-				t.Fatalf("bootstrap made %d slices, limit %d", got, limit)
+			limit := cfg.rangeLimit(cfg.SplitRangesPerTask, len(tasks))
+			if got := len(res.Assignment.Ranges); got > max(limit, 1) {
+				t.Fatalf("bootstrap made %d ranges, limit %d", got, limit)
 			}
 			prev := res.Assignment
 			for round := 0; round < 4; round++ {
 				in.Previous = prev
-				hot := r.Intn(len(prev.Slices))
+				hot := r.Intn(len(prev.Ranges))
 				in.Load = loadOf(prev, func(i int, rg keyspace.Range) float64 {
 					if i == hot {
 						return 1e6
@@ -129,8 +129,8 @@ func TestExtremeValidParamsStayBounded(t *testing.T) {
 					return r.Float64() * 10
 				})
 				res = balance(t, b, in)
-				if got, cap := len(res.Assignment.Slices), cfg.MaxTotalSlices; got > max(cap, len(prev.Slices)) {
-					t.Fatalf("round %d: %d slices over max_total_slices %d", round, got, cap)
+				if got, cap := len(res.Assignment.Ranges), cfg.MaxTotalRanges; got > max(cap, len(prev.Ranges)) {
+					t.Fatalf("round %d: %d ranges over max_total_ranges %d", round, got, cap)
 				}
 				prev = res.Assignment
 			}
@@ -141,13 +141,13 @@ func TestExtremeValidParamsStayBounded(t *testing.T) {
 	}
 }
 
-func TestMaxTotalSlicesCapsBootstrapAndSplit(t *testing.T) {
-	// 20 tasks x 50 slices would be 1000 slices; the cap says 100.
-	b := mustNew(t, balancer.Params{"max_total_slices": 100.0})
+func TestMaxTotalRangesCapsBootstrapAndSplit(t *testing.T) {
+	// 20 tasks x 50 ranges would be 1000 ranges; the cap says 100.
+	b := mustNew(t, balancer.Params{"max_total_ranges": 100.0})
 	in := balancer.Input{Tasks: tasksN(20), MinReplicas: 1, MaxReplicas: 1}
 	res := balance(t, b, in)
-	if got := len(res.Assignment.Slices); got != 100 {
-		t.Fatalf("bootstrap: %d slices, want 100", got)
+	if got := len(res.Assignment.Ranges); got != 100 {
+		t.Fatalf("bootstrap: %d ranges, want 100", got)
 	}
 	// Skewed load that would split a lot: stays at the cap.
 	prev := res.Assignment
@@ -159,34 +159,34 @@ func TestMaxTotalSlicesCapsBootstrapAndSplit(t *testing.T) {
 		return 1
 	})
 	res = balance(t, b, in)
-	if got := len(res.Assignment.Slices); got > 100 {
-		t.Errorf("split went to %d slices, over max_total_slices 100", got)
+	if got := len(res.Assignment.Ranges); got > 100 {
+		t.Errorf("split went to %d ranges, over max_total_ranges 100", got)
 	}
 	// The cap below the task count still bootstraps a valid assignment: one
-	// slice per task is not required, only a valid cover.
-	b = mustNew(t, balancer.Params{"max_total_slices": 3.0})
+	// range per task is not required, only a valid cover.
+	b = mustNew(t, balancer.Params{"max_total_ranges": 3.0})
 	res = balance(t, b, balancer.Input{Tasks: tasksN(10), MinReplicas: 2, MaxReplicas: 2})
-	if got := len(res.Assignment.Slices); got != 3 {
-		t.Errorf("tiny cap: %d slices, want 3", got)
+	if got := len(res.Assignment.Ranges); got != 3 {
+		t.Errorf("tiny cap: %d ranges, want 3", got)
 	}
 }
 
-func TestMaxTotalSlicesMergesDownAnOversizedAssignment(t *testing.T) {
-	// A previous assignment already above max_total_slices (the operator
+func TestMaxTotalRangesMergesDownAnOversizedAssignment(t *testing.T) {
+	// A previous assignment already above max_total_ranges (the operator
 	// lowered the cap) is merged toward it by load-driven rounds, as far as
 	// the merge churn budget allows.
-	big := mustNew(t, balancer.Params{"bootstrap_slices_per_task": 100.0, "merge_slices_per_task": 100.0, "split_slices_per_task": 100.0})
+	big := mustNew(t, balancer.Params{"bootstrap_ranges_per_task": 100.0, "merge_ranges_per_task": 100.0, "split_ranges_per_task": 100.0})
 	in := balancer.Input{Tasks: tasksN(10), MinReplicas: 1, MaxReplicas: 1}
 	prev := balance(t, big, in).Assignment
-	if len(prev.Slices) != 1000 {
-		t.Fatalf("setup: %d slices", len(prev.Slices))
+	if len(prev.Ranges) != 1000 {
+		t.Fatalf("setup: %d ranges", len(prev.Ranges))
 	}
-	small := mustNew(t, balancer.Params{"merge_slices_per_task": 1.0, "merge_churn": 1.0, "max_total_slices": 200.0, "bootstrap_slices_per_task": 1.0})
+	small := mustNew(t, balancer.Params{"merge_ranges_per_task": 1.0, "merge_churn": 1.0, "max_total_ranges": 200.0, "bootstrap_ranges_per_task": 1.0})
 	in.Previous = prev
 	in.Load = loadOf(prev, func(i int, rg keyspace.Range) float64 { return rg.Fraction() * 1000 * (0.5 + float64(i%7)/7) })
 	res := balance(t, small, in)
-	if got := len(res.Assignment.Slices); got >= len(prev.Slices) {
-		t.Errorf("no merging toward the cap: %d slices", got)
+	if got := len(res.Assignment.Ranges); got >= len(prev.Ranges) {
+		t.Errorf("no merging toward the cap: %d ranges", got)
 	}
 }
 
@@ -197,7 +197,7 @@ func TestHostileCapacities(t *testing.T) {
 		b := mustNew(t, nil)
 		in := balancer.Input{Tasks: tasks, MinReplicas: 1, MaxReplicas: 1}
 		prev := balance(t, b, in).Assignment
-		// All the load on slices of one task, so unless balancing runs the
+		// All the load on ranges of one task, so unless balancing runs the
 		// imbalance stays high.
 		in.Previous = prev
 		in.Load = loadOf(prev, func(i int, _ keyspace.Range) float64 {
@@ -284,12 +284,12 @@ func TestHostileLoadsDoNotDisableBalancing(t *testing.T) {
 
 func TestStatsImbalanceMeaning(t *testing.T) {
 	// Three tasks hold 70%, 20% and 10% of the key space, because earlier
-	// rounds tuned them to a load that is concentrated in the narrow slices:
-	// each slice carries the same measured load.
+	// rounds tuned them to a load that is concentrated in the narrow ranges:
+	// each range carries the same measured load.
 	tasks := tasksN(3)
 	prev := &keyspace.Assignment{Generation: 5, Tasks: map[keyspace.TaskID]keyspace.Task{}}
 	for i, st := range []uint64{0, uint64(0.7 * float64(keyspace.Size)), uint64(0.9 * float64(keyspace.Size))} {
-		prev.Slices = append(prev.Slices, keyspace.Slice{Start: st, Replicas: []keyspace.Replica{{Task: tasks[i].ID, Since: 5}}})
+		prev.Ranges = append(prev.Ranges, keyspace.RangeAssignment{Start: st, Replicas: []keyspace.Replica{{Task: tasks[i].ID, Since: 5}}})
 		prev.Tasks[tasks[i].ID] = tasks[i]
 	}
 	equal := func(i int, _ keyspace.Range) float64 { return 1000 }
@@ -327,10 +327,10 @@ func TestStatsImbalanceMeaning(t *testing.T) {
 	}
 }
 
-func TestSimLikeRunsRespectMaxTotalSlices(t *testing.T) {
+func TestSimLikeRunsRespectMaxTotalRanges(t *testing.T) {
 	// A long skewed run with churn in membership never exceeds the cap.
-	const capSlices = 400
-	b := mustNew(t, balancer.Params{"max_total_slices": float64(capSlices), "bootstrap_slices_per_task": 30.0})
+	const capRanges = 400
+	b := mustNew(t, balancer.Params{"max_total_ranges": float64(capRanges), "bootstrap_ranges_per_task": 30.0})
 	r := rand.New(rand.NewSource(3))
 	n := 8
 	in := balancer.Input{Tasks: tasksN(n), MinReplicas: 1, MaxReplicas: 2}
@@ -341,7 +341,7 @@ func TestSimLikeRunsRespectMaxTotalSlices(t *testing.T) {
 		}
 		in.Tasks = tasksN(n)
 		in.Previous = prev
-		hot := r.Intn(len(prev.Slices))
+		hot := r.Intn(len(prev.Ranges))
 		in.Load = loadOf(prev, func(i int, _ keyspace.Range) float64 {
 			if i == hot {
 				return 1e5
@@ -349,8 +349,8 @@ func TestSimLikeRunsRespectMaxTotalSlices(t *testing.T) {
 			return r.Float64() * 50
 		})
 		prev = balance(t, b, in).Assignment
-		if len(prev.Slices) > capSlices {
-			t.Fatalf("round %d: %d slices over max_total_slices %d", round, len(prev.Slices), capSlices)
+		if len(prev.Ranges) > capRanges {
+			t.Fatalf("round %d: %d ranges over max_total_ranges %d", round, len(prev.Ranges), capRanges)
 		}
 	}
 }

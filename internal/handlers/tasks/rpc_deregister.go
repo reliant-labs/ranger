@@ -9,10 +9,10 @@ import (
 	"github.com/reliant-labs/ranger/internal/handlers/access"
 )
 
-// Deregister removes one task incarnation at once so its slices are
+// Deregister removes one task incarnation at once so its ranges are
 // reassigned without waiting out the task TTL. Deregistering a task that is
 // already gone succeeds and wakes no one. Admins and data-plane keys valid for
-// the job may call it; clerk keys may not.
+// the job may call it; routing keys may not.
 func (s *Service) Deregister(
 	ctx context.Context,
 	req *pb.DeregisterRequest,

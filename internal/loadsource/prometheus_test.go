@@ -17,11 +17,11 @@ import (
 const quarter = keyspace.Size / 4
 
 // testAssignment: s0=[0,¼) a, s1=[¼,½) b, s2=[½,Size) a — a holds ¾ of the
-// key space in two slices, b holds ¼.
+// key space in two ranges, b holds ¼.
 func testAssignment() *keyspace.Assignment {
 	return &keyspace.Assignment{
 		Tasks: map[keyspace.TaskID]keyspace.Task{"a": {ID: "a"}, "b": {ID: "b"}},
-		Slices: []keyspace.Slice{
+		Ranges: []keyspace.RangeAssignment{
 			{Start: 0, Replicas: []keyspace.Replica{{Task: "a"}}},
 			{Start: quarter, Replicas: []keyspace.Replica{{Task: "b"}}},
 			{Start: 2 * quarter, Replicas: []keyspace.Replica{{Task: "a"}}},
@@ -79,7 +79,7 @@ func TestPrometheusDistribution(t *testing.T) {
 		want   []keyspace.RangeLoad
 	}{
 		{
-			name:  "width-proportional over each task's slices",
+			name:  "width-proportional over each task's ranges",
 			body:  vector(sample("pod", "a", "30"), sample("pod", "b", "8")),
 			tasks: liveTasks("a", "b"),
 			prev:  testAssignment(),
@@ -132,17 +132,17 @@ func TestPrometheusDistribution(t *testing.T) {
 			prev:  testAssignment(),
 		},
 		{
-			name:  "replicated slice: each replica adds its share on the same range",
+			name:  "replicated range: each replica adds its share on the same range",
 			body:  vector(sample("pod", "a", "10"), sample("pod", "b", "6")),
 			tasks: liveTasks("a", "b"),
 			prev: &keyspace.Assignment{
 				Tasks: map[keyspace.TaskID]keyspace.Task{"a": {ID: "a"}, "b": {ID: "b"}},
-				Slices: []keyspace.Slice{
+				Ranges: []keyspace.RangeAssignment{
 					{Start: 0, Replicas: []keyspace.Replica{{Task: "a"}, {Task: "b"}}},
 					{Start: 2 * quarter, Replicas: []keyspace.Replica{{Task: "a"}}},
 				},
 			},
-			// a holds both slices (half each): 5+5. b holds only the first: 6.
+			// a holds both ranges (half each): 5+5. b holds only the first: 6.
 			want: []keyspace.RangeLoad{
 				{Range: r(0, 2*quarter), Load: 5},
 				{Range: r(0, 2*quarter), Load: 6},

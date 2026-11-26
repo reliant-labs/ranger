@@ -57,10 +57,10 @@ trust) and keep keys out of logs, images and version control.
 | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------- |
 | `admin`     | everything: job CRUD (`CreateJob`, `UpdateJob`, `DeleteJob`, `GetJob`, `ListJobs`), `RequestRebalance`, and every call below, with task incarnations visible | every job                       |
 | `dataplane` | `Heartbeat` and `Deregister` (act as a task of the job), plus the read calls below                                                                           | one job (`--job`), or every job |
-| `clerk`     | read-only: `GetAssignment`, `WatchAssignment`, `ListGenerations`, `GetJobStatus`                                                                             | one job (`--job`), or every job |
+| `routing`   | read-only: `GetAssignment`, `WatchAssignment`, `ListGenerations`, `GetJobStatus`                                                                             | one job (`--job`), or every job |
 
 Give each process the least role it needs: a client that only routes keys
-(a clerk) gets a `clerk` key; a server process that joins a job gets a
+(a router) gets a `routing` key; a server process that joins a job gets a
 `dataplane` key scoped to that job; `admin` keys belong to operators and
 automation that manage jobs.
 
@@ -70,10 +70,10 @@ automation that manage jobs.
   it is scoped to.** `Heartbeat` and `Deregister` identify a task by
   `(task_id, incarnation)` and nothing else, so a holder can heartbeat as
   another task (pointing clients at its own address), or deregister a task
-  and have its slices reassigned at once. Treat every process holding a
+  and have its ranges reassigned at once. Treat every process holding a
   job's `dataplane` key as trusted by every other task of that job. A
-  `clerk` key can do neither, and `GetJobStatus` hides task incarnations
-  from everyone but admins, so a clerk or a data-plane key cannot learn the
+  `routing` key can do neither, and `GetJobStatus` hides task incarnations
+  from everyone but admins, so a routing or data-plane key cannot learn the
   value `Deregister` needs. **Durable per-incarnation task credentials
   (a secret issued at registration and required on later calls) are
   deferred**; until then, scope data-plane keys to one job each and revoke
@@ -100,7 +100,7 @@ automation that manage jobs.
   sources, so an admin key can still make the server issue queries to the
   allowed hosts.
 - **Reports from tasks are validated, not trusted.** Load reports with
-  non-finite or negative loads, empty windows or more slices than the job
+  non-finite or negative loads, empty windows or more ranges than the job
   has are refused at the RPC boundary; labels, zone, address and ids are
   length-limited.
 - **Keys are looked up by prefix and compared by hash**; `apikey list`

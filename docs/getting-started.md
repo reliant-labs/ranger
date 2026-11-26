@@ -78,7 +78,7 @@ export ADMIN_KEY=$(reliant forge env exec dev -- go run ./cmd/ranger apikey crea
 ```
 
 An `admin` key administers jobs. A `dataplane` key is what servers (tasks)
-use: it may heartbeat and deregister tasks, and read. A `clerk` key is
+use: it may heartbeat and deregister tasks, and read. A `routing` key is
 read-only, for clients that only route: it may read and watch assignments.
 Either may be scoped to one job with `--job`, e.g. `--job default/kvcache`,
 and given a lifetime with `--expires 720h`. The job must exist before a scoped
@@ -109,7 +109,7 @@ lowerCamelCase (`balancerParams`). Durations are protobuf JSON durations:
 
 Useful knobs for the demo: `rebalance_interval` (the server default is 60s;
 10s makes the demo lively), `task_ttl` (how long a silent task keeps its
-slices), `"balancer_params": {"move_churn": 0.05}` (balancer parameter names
+ranges), `"balancer_params": {"move_churn": 0.05}` (balancer parameter names
 are snake_case; see [concepts](concepts.md#the-weighted-move-balancer)),
 `"min_replicas"` and `"max_replicas"`.
 
@@ -144,15 +144,15 @@ go run ./examples/kvcache/server -task-id kv-2 -listen :9002
 go run ./examples/kvcache/server -task-id kv-3 -listen :9003
 ```
 
-Each logs `acquired range ...` lines as Ranger assigns it slices. A brand-new
-job starts from an even split into slices (50 per task by default), so each
+Each logs `acquired range ...` lines as Ranger assigns it ranges. A brand-new
+job starts from an even split into ranges (50 per task by default), so each
 server owns a third of the key space. Check any server's view:
 
 ```bash
 curl -s localhost:9001/stats      # {"generation":1,"keys":0,"misrouted":0,"owned":0.333333333333333,"task":"kv-1"}
 ```
 
-`GetJobStatus` now shows three live tasks with 50 slices each and generation 1,
+`GetJobStatus` now shows three live tasks with 50 ranges each and generation 1,
 reason `bootstrap`.
 
 ## 5. Run the load generator
@@ -161,7 +161,7 @@ reason `bootstrap`.
 go run ./examples/kvcache/client -duration 60s -concurrency 32
 ```
 
-It routes every key through a Clerk to the owning server. Every five seconds it
+It routes every key through a Router to the owning server. Every five seconds it
 prints throughput, the generation it routes with, and how that interval's
 requests split across the tasks, with the busiest task's share over the mean
 (`max/mean`, 1.00 is perfectly even). At the end it prints a summary: total
@@ -175,7 +175,7 @@ With uniform keys the three servers split the traffic evenly:
 
 Now make load uneven with `-zipf 1.2`: a few keys become very hot, and the task
 that owns the hottest one is overloaded. At the next rebalance (every 10s with
-the spec above) Ranger splits the hot slices and moves some off the busiest
+the spec above) Ranger splits the hot ranges and moves some off the busiest
 task, moving only a few percent of the key space:
 
 ```
@@ -213,16 +213,16 @@ With the client running, in another terminal:
 
 - **Stop a server gracefully** (`Ctrl-C` or `kill -TERM` a `kv-2`). It drains
   first: it tells Ranger it is leaving, keeps serving while Ranger publishes a
-  generation (reason `membership`) that moves its slices to `kv-1` and `kv-3`,
+  generation (reason `membership`) that moves its ranges to `kv-1` and `kv-3`,
   which takes well under a second, keeps answering for `-linger` (1s) so clients
   still on the old generation get a 421 naming the new owner, then deregisters
-  and exits. It logs `all slices moved away`.
+  and exits. It logs `all ranges moved away`.
 - **Kill a server** (`kill -9`). Ranger notices once its heartbeat is older than
   the job's `task_ttl` (15s here; observed 12 to 15s after the kill). Until that
   generation arrives, clients get connection errors for the keys it owned, then
   recover.
 - **Add a server** (`go run ./examples/kvcache/server -task-id kv-4 -listen :9004`).
-  It gets slices at once, but only a bounded slice of the key space moves per
+  It gets ranges at once, but only a bounded range of the key space moves per
   balance, at most `move_churn` (9% by default), so it reaches its full share
   over a few rebalances.
 - **Watch generations** advance in the client's progress lines and in
@@ -242,13 +242,13 @@ reshuffle the job.
 The kvcache example is about 150 lines per binary. The shape of any integration:
 
 1. Create a job and a `dataplane` API key.
-2. In your **server**, embed a [`slicelet`](sdk-go.md#slicelet-owning-keys):
-   `slicelet.New`, `OnChange`, `Start` (with a context that lives until
+2. In your **server**, embed a [`rangelet`](sdk-go.md#rangelet-owning-keys):
+   `rangelet.New`, `OnChange`, `Start` (with a context that lives until
    `Close`, not your shutdown signal: cancelling it stops the heartbeats a
    drain needs); check `Owns(key)` per request; `RecordLoad(key, cost)`;
    `Drain`, `WaitReleased`, then `Close` on shutdown.
-3. In your **clients** (or a gateway), use a [`clerk`](sdk-go.md#clerk-routing-requests):
-   `clerk.New`, `Ready`, `Route(key)`.
+3. In your **clients** (or a gateway), use a [`routing.Router`](sdk-go.md#router-routing-requests):
+   `routing.New`, `Ready`, `Route(key)`.
 4. Test with [`rangertest`](sdk-go.md#testing-your-app-with-rangertest), a fake
    control plane that needs no database.
 

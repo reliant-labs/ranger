@@ -1,4 +1,4 @@
-package slicelet_test
+package rangelet_test
 
 import (
 	"context"
@@ -15,9 +15,9 @@ import (
 	tasksv1 "github.com/reliant-labs/ranger/gen/services/tasks/v1"
 	sharedv1 "github.com/reliant-labs/ranger/gen/shared/v1"
 	"github.com/reliant-labs/ranger/pkg/keyspace"
+	"github.com/reliant-labs/ranger/pkg/rangelet"
 	"github.com/reliant-labs/ranger/pkg/rangerclient"
 	"github.com/reliant-labs/ranger/pkg/rangerclient/rangertest"
-	"github.com/reliant-labs/ranger/pkg/slicelet"
 )
 
 const half = keyspace.Size / 2
@@ -29,15 +29,15 @@ func testCtx(t testing.TB) context.Context {
 	return ctx
 }
 
-// start creates and starts a slicelet for task "a" and waits for its first
+// start creates and starts a rangelet for task "a" and waits for its first
 // assignment. The server should have one published already.
-func start(t *testing.T, srv *rangertest.Server, mod func(*slicelet.Config)) *slicelet.Slicelet {
+func start(t *testing.T, srv *rangertest.Server, mod func(*rangelet.Config)) *rangelet.Rangelet {
 	t.Helper()
-	cfg := slicelet.Config{Config: srv.Config(), TaskID: "a", Address: "a:80"}
+	cfg := rangelet.Config{Config: srv.Config(), TaskID: "a", Address: "a:80"}
 	if mod != nil {
 		mod(&cfg)
 	}
-	sl, err := slicelet.New(cfg)
+	sl, err := rangelet.New(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,19 +52,19 @@ func start(t *testing.T, srv *rangertest.Server, mod func(*slicelet.Config)) *sl
 }
 
 // publish sends a and waits until sl has applied it.
-func publish(t *testing.T, srv *rangertest.Server, sl *slicelet.Slicelet, a *keyspace.Assignment) {
+func publish(t *testing.T, srv *rangertest.Server, sl *rangelet.Rangelet, a *keyspace.Assignment) {
 	t.Helper()
 	srv.Publish(a)
 	waitGen(t, sl, a.Generation)
 }
 
-func waitGen(t *testing.T, sl *slicelet.Slicelet, gen uint64) {
+func waitGen(t *testing.T, sl *rangelet.Rangelet, gen uint64) {
 	t.Helper()
 	ctx := testCtx(t)
 	for sl.Generation() < gen {
 		select {
 		case <-ctx.Done():
-			t.Fatalf("slicelet stuck at generation %d, want %d", sl.Generation(), gen)
+			t.Fatalf("rangelet stuck at generation %d, want %d", sl.Generation(), gen)
 		case <-time.After(time.Millisecond):
 		}
 	}
@@ -75,19 +75,19 @@ func keyIn(lo, hi uint64) keyspace.Key { return keyspace.Key(lo + (hi-lo)/2) }
 
 func TestNewValidates(t *testing.T) {
 	srv := rangertest.New(t)
-	ok := slicelet.Config{Config: srv.Config(), TaskID: "a", Address: "a:80"}
-	if _, err := slicelet.New(ok); err != nil {
+	ok := rangelet.Config{Config: srv.Config(), TaskID: "a", Address: "a:80"}
+	if _, err := rangelet.New(ok); err != nil {
 		t.Fatal(err)
 	}
-	for name, mod := range map[string]func(*slicelet.Config){
-		"no task id":   func(c *slicelet.Config) { c.TaskID = "" },
-		"no address":   func(c *slicelet.Config) { c.Address = "" },
-		"no target":    func(c *slicelet.Config) { c.Target = "" },
-		"neg capacity": func(c *slicelet.Config) { c.Capacity = -1 },
+	for name, mod := range map[string]func(*rangelet.Config){
+		"no task id":   func(c *rangelet.Config) { c.TaskID = "" },
+		"no address":   func(c *rangelet.Config) { c.Address = "" },
+		"no target":    func(c *rangelet.Config) { c.Target = "" },
+		"neg capacity": func(c *rangelet.Config) { c.Capacity = -1 },
 	} {
 		c := ok
 		mod(&c)
-		if _, err := slicelet.New(c); err == nil {
+		if _, err := rangelet.New(c); err == nil {
 			t.Errorf("%s: want error", name)
 		}
 	}
@@ -95,10 +95,10 @@ func TestNewValidates(t *testing.T) {
 
 func TestIncarnationIsRandom128BitHex(t *testing.T) {
 	srv := rangertest.New(t)
-	cfg := slicelet.Config{Config: srv.Config(), TaskID: "a", Address: "a:80"}
+	cfg := rangelet.Config{Config: srv.Config(), TaskID: "a", Address: "a:80"}
 	seen := map[string]bool{}
 	for range 20 {
-		sl, _ := slicelet.New(cfg)
+		sl, _ := rangelet.New(cfg)
 		inc := sl.Incarnation()
 		if len(inc) != 32 || seen[inc] {
 			t.Fatalf("bad or repeated incarnation %q", inc)
@@ -130,7 +130,7 @@ func TestOwnsAndHandleBasics(t *testing.T) {
 	if sl.HandleKey(theirs).Continuous() {
 		t.Fatal("handle for a key we do not own must never be continuous")
 	}
-	var zero slicelet.Handle
+	var zero rangelet.Handle
 	if zero.Continuous() {
 		t.Fatal("zero Handle must not be continuous")
 	}
@@ -141,7 +141,7 @@ func TestOwnsAndHandleBasics(t *testing.T) {
 
 func TestBeforeFirstAssignment(t *testing.T) {
 	srv := rangertest.New(t) // nothing published
-	sl, _ := slicelet.New(slicelet.Config{Config: srv.Config(), TaskID: "a", Address: "a:80"})
+	sl, _ := rangelet.New(rangelet.Config{Config: srv.Config(), TaskID: "a", Address: "a:80"})
 	if err := sl.Start(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -174,8 +174,8 @@ func TestHandleContinuousAcrossAwayAndBack(t *testing.T) {
 
 	// Gen 3: a regains it. The server stamps Since = 3 on the regained range.
 	publish(t, srv, sl, rangertest.Assignment(3,
-		rangertest.Slice(0, rangertest.Rep("a", 3)),
-		rangertest.Slice(half, rangertest.Rep("a", 2))))
+		rangertest.RangeAssignment(0, rangertest.Rep("a", 3)),
+		rangertest.RangeAssignment(half, rangertest.Rep("a", 2))))
 	if !sl.OwnsKey(k) {
 		t.Fatal("must own the key again")
 	}
@@ -192,8 +192,8 @@ func TestHandleContinuousAcrossAwayAndBack(t *testing.T) {
 
 	// Gen 4 keeps the same ownership; fresh and the post-regain handles live on.
 	publish(t, srv, sl, rangertest.Assignment(4,
-		rangertest.Slice(0, rangertest.Rep("a", 3)),
-		rangertest.Slice(half, rangertest.Rep("a", 2))))
+		rangertest.RangeAssignment(0, rangertest.Rep("a", 3)),
+		rangertest.RangeAssignment(half, rangertest.Rep("a", 2))))
 	if !h3.Continuous() || h1.Continuous() {
 		t.Fatal("unrelated generation must not change continuity")
 	}
@@ -221,11 +221,11 @@ func TestHandleContinuousAcrossSplitKeepingOwnership(t *testing.T) {
 	k1, k2 := keyIn(0, half/2), keyIn(half/2, half)
 	h1, h2 := sl.HandleKey(k1), sl.HandleKey(k2)
 
-	// Gen 2 splits a's slice in two; a keeps both halves, Since preserved.
+	// Gen 2 splits a's range in two; a keeps both halves, Since preserved.
 	publish(t, srv, sl, rangertest.Assignment(2,
-		rangertest.Slice(0, rangertest.Rep("a", 1)),
-		rangertest.Slice(half/2, rangertest.Rep("a", 1)),
-		rangertest.Slice(half, rangertest.Rep("b", 1))))
+		rangertest.RangeAssignment(0, rangertest.Rep("a", 1)),
+		rangertest.RangeAssignment(half/2, rangertest.Rep("a", 1)),
+		rangertest.RangeAssignment(half, rangertest.Rep("b", 1))))
 	if !h1.Continuous() || !h2.Continuous() {
 		t.Fatal("split that keeps ownership must keep handles continuous")
 	}
@@ -236,9 +236,9 @@ func TestHandleContinuousAcrossSplitKeepingOwnership(t *testing.T) {
 	}
 	// Moving only the second half away breaks only that half's handle.
 	publish(t, srv, sl, rangertest.Assignment(4,
-		rangertest.Slice(0, rangertest.Rep("a", 1)),
-		rangertest.Slice(half/2, rangertest.Rep("b", 4)),
-		rangertest.Slice(half, rangertest.Rep("b", 1))))
+		rangertest.RangeAssignment(0, rangertest.Rep("a", 1)),
+		rangertest.RangeAssignment(half/2, rangertest.Rep("b", 4)),
+		rangertest.RangeAssignment(half, rangertest.Rep("b", 1))))
 	if !h1.Continuous() || h2.Continuous() {
 		t.Fatalf("partial move: h1=%v h2=%v", h1.Continuous(), h2.Continuous())
 	}
@@ -250,8 +250,8 @@ func TestHandleSurvivesGrowingReplicaSet(t *testing.T) {
 	sl := start(t, srv, nil)
 	h := sl.HandleKey(keyIn(0, half))
 	publish(t, srv, sl, rangertest.Assignment(2,
-		rangertest.Slice(0, rangertest.Rep("a", 1), rangertest.Rep("b", 2)),
-		rangertest.Slice(half, rangertest.Rep("b", 1))))
+		rangertest.RangeAssignment(0, rangertest.Rep("a", 1), rangertest.Rep("b", 2)),
+		rangertest.RangeAssignment(half, rangertest.Rep("b", 1))))
 	if !h.Continuous() {
 		t.Fatal("another replica joining must not break continuity")
 	}
@@ -262,8 +262,8 @@ func rangesEqual(a, b []keyspace.Range) bool { return slices.Equal(a, b) }
 func TestOnChangeAcquiredReleased(t *testing.T) {
 	srv := rangertest.New(t)
 	srv.Publish(rangertest.Even(1, 1, "a", "b"))
-	cfg := slicelet.Config{Config: srv.Config(), TaskID: "a", Address: "a:80"}
-	sl, _ := slicelet.New(cfg)
+	cfg := rangelet.Config{Config: srv.Config(), TaskID: "a", Address: "a:80"}
+	sl, _ := rangelet.New(cfg)
 
 	type ev struct{ acquired, released []keyspace.Range }
 	evs := make(chan ev, 16)
@@ -292,33 +292,33 @@ func TestOnChangeAcquiredReleased(t *testing.T) {
 	// Initial call: everything owned is acquired.
 	expect(next(), []keyspace.Range{R(0, half)}, nil)
 
-	// Gen 2: a also takes the first quarter of b's half; two adjacent slices
+	// Gen 2: a also takes the first quarter of b's half; two adjacent ranges
 	// merge into one acquired range.
 	q := keyspace.Size / 4
 	srv.Publish(rangertest.Assignment(2,
-		rangertest.Slice(0, rangertest.Rep("a", 1)),
-		rangertest.Slice(half, rangertest.Rep("a", 2)),
-		rangertest.Slice(half+q, rangertest.Rep("b", 1))))
+		rangertest.RangeAssignment(0, rangertest.Rep("a", 1)),
+		rangertest.RangeAssignment(half, rangertest.Rep("a", 2)),
+		rangertest.RangeAssignment(half+q, rangertest.Rep("b", 1))))
 	expect(next(), []keyspace.Range{R(half, half+q)}, nil)
 
 	// Gen 3: a gives away [0,q) and the tail it just got.
 	srv.Publish(rangertest.Assignment(3,
-		rangertest.Slice(0, rangertest.Rep("b", 3)),
-		rangertest.Slice(q, rangertest.Rep("a", 1)),
-		rangertest.Slice(half, rangertest.Rep("b", 3)),
-		rangertest.Slice(half+q, rangertest.Rep("b", 1))))
+		rangertest.RangeAssignment(0, rangertest.Rep("b", 3)),
+		rangertest.RangeAssignment(q, rangertest.Rep("a", 1)),
+		rangertest.RangeAssignment(half, rangertest.Rep("b", 3)),
+		rangertest.RangeAssignment(half+q, rangertest.Rep("b", 1))))
 	expect(next(), nil, []keyspace.Range{R(0, q), R(half, half+q)})
 
 	// Gen 4: same ownership: no call at all. Gen 5: lost-and-regained [q,half)
 	// is both released and acquired.
 	srv.Publish(rangertest.Assignment(4,
-		rangertest.Slice(0, rangertest.Rep("b", 3)),
-		rangertest.Slice(q, rangertest.Rep("a", 1)),
-		rangertest.Slice(half, rangertest.Rep("b", 3))))
+		rangertest.RangeAssignment(0, rangertest.Rep("b", 3)),
+		rangertest.RangeAssignment(q, rangertest.Rep("a", 1)),
+		rangertest.RangeAssignment(half, rangertest.Rep("b", 3))))
 	srv.Publish(rangertest.Assignment(5,
-		rangertest.Slice(0, rangertest.Rep("b", 3)),
-		rangertest.Slice(q, rangertest.Rep("a", 5)),
-		rangertest.Slice(half, rangertest.Rep("b", 3))))
+		rangertest.RangeAssignment(0, rangertest.Rep("b", 3)),
+		rangertest.RangeAssignment(q, rangertest.Rep("a", 5)),
+		rangertest.RangeAssignment(half, rangertest.Rep("b", 3))))
 	expect(next(), []keyspace.Range{R(q, half)}, []keyspace.Range{R(q, half)})
 }
 
@@ -347,17 +347,17 @@ func lastReport(t *testing.T, srv *rangertest.Server, n int) *sharedv1.LoadRepor
 	return hbs[n-1].Request.GetLoad()
 }
 
-func sliceLoads(r *sharedv1.LoadReport) map[[2]uint64]float64 {
+func rangeLoads(r *sharedv1.LoadReport) map[[2]uint64]float64 {
 	m := map[[2]uint64]float64{}
-	for _, s := range r.GetSlices() {
+	for _, s := range r.GetRanges() {
 		m[[2]uint64{s.GetStart(), s.GetEnd()}] = s.GetLoad()
 	}
 	return m
 }
 
-func sliceSamples(r *sharedv1.LoadReport) map[[2]uint64]uint64 {
+func rangeSamples(r *sharedv1.LoadReport) map[[2]uint64]uint64 {
 	m := map[[2]uint64]uint64{}
-	for _, s := range r.GetSlices() {
+	for _, s := range r.GetRanges() {
 		m[[2]uint64{s.GetStart(), s.GetEnd()}] = s.GetSamples()
 	}
 	return m
@@ -367,9 +367,9 @@ func TestRecordLoadAndReport(t *testing.T) {
 	srv := rangertest.New(t)
 	srv.SetHeartbeatInterval(time.Hour) // heartbeats only when we Flush
 	srv.Publish(rangertest.Assignment(1,
-		rangertest.Slice(0, rangertest.Rep("a", 1)),
-		rangertest.Slice(half/2, rangertest.Rep("b", 1)),
-		rangertest.Slice(half, rangertest.Rep("a", 1))))
+		rangertest.RangeAssignment(0, rangertest.Rep("a", 1)),
+		rangertest.RangeAssignment(half/2, rangertest.Rep("b", 1)),
+		rangertest.RangeAssignment(half, rangertest.Rep("a", 1))))
 	sl := start(t, srv, nil)
 	if err := sl.Registered(testCtx(t)); err != nil {
 		t.Fatal(err)
@@ -403,33 +403,33 @@ func TestRecordLoadAndReport(t *testing.T) {
 	if !r.GetWindowEnd().AsTime().After(r.GetWindowStart().AsTime()) || r.GetWindowEnd().AsTime().Before(before) {
 		t.Fatalf("bad window %v..%v", r.GetWindowStart().AsTime(), r.GetWindowEnd().AsTime())
 	}
-	got := sliceLoads(r)
+	got := rangeLoads(r)
 	want := map[[2]uint64]float64{{0, half / 2}: 100, {half, keyspace.Size}: 3}
 	if len(got) != len(want) || got[[2]uint64{0, half / 2}] != 100 || got[[2]uint64{half, keyspace.Size}] != 3 {
-		t.Fatalf("slice loads %v, want %v", got, want)
+		t.Fatalf("range loads %v, want %v", got, want)
 	}
 	// One sample per accepted call: the 100 unit calls and the two split
 	// ones; misrouted, non-positive and zero-cost calls are not samples.
-	if gs := sliceSamples(r); len(gs) != 2 || gs[[2]uint64{0, half / 2}] != 100 || gs[[2]uint64{half, keyspace.Size}] != 2 {
-		t.Fatalf("slice samples %v, want 100 and 2", gs)
+	if gs := rangeSamples(r); len(gs) != 2 || gs[[2]uint64{0, half / 2}] != 100 || gs[[2]uint64{half, keyspace.Size}] != 2 {
+		t.Fatalf("range samples %v, want 100 and 2", gs)
 	}
 	// The next report starts from zero: window reset.
 	if err := sl.Flush(testCtx(t)); err != nil {
 		t.Fatal(err)
 	}
-	for k, l := range sliceLoads(lastReport(t, srv, base+2)) {
+	for k, l := range rangeLoads(lastReport(t, srv, base+2)) {
 		if l != 0 {
 			t.Fatalf("window not reset: %v=%v", k, l)
 		}
 	}
-	for k, n := range sliceSamples(lastReport(t, srv, base+2)) {
+	for k, n := range rangeSamples(lastReport(t, srv, base+2)) {
 		if n != 0 {
 			t.Fatalf("samples not reset: %v=%v", k, n)
 		}
 	}
-	// And owned-but-idle slices are still listed (as zero).
-	if n := len(lastReport(t, srv, base+2).GetSlices()); n != 2 {
-		t.Fatalf("idle report has %d slices, want 2", n)
+	// And owned-but-idle ranges are still listed (as zero).
+	if n := len(lastReport(t, srv, base+2).GetRanges()); n != 2 {
+		t.Fatalf("idle report has %d ranges, want 2", n)
 	}
 }
 
@@ -447,11 +447,11 @@ func TestLoadAcrossGenerationChange(t *testing.T) {
 	sl.RecordLoadKey(keyIn(0, q), 10)    // first quarter, under gen 1
 	sl.RecordLoadKey(keyIn(q, half), 20) // second quarter, under gen 1
 
-	// Gen 2 splits a's slice at q, and a loses the second quarter.
+	// Gen 2 splits a's range at q, and a loses the second quarter.
 	publish(t, srv, sl, rangertest.Assignment(2,
-		rangertest.Slice(0, rangertest.Rep("a", 1)),
-		rangertest.Slice(q, rangertest.Rep("b", 2)),
-		rangertest.Slice(half, rangertest.Rep("b", 1))))
+		rangertest.RangeAssignment(0, rangertest.Rep("a", 1)),
+		rangertest.RangeAssignment(q, rangertest.Rep("b", 2)),
+		rangertest.RangeAssignment(half, rangertest.Rep("b", 1))))
 	sl.RecordLoadKey(keyIn(0, q), 5) // under gen 2
 
 	if err := sl.Flush(testCtx(t)); err != nil {
@@ -461,10 +461,10 @@ func TestLoadAcrossGenerationChange(t *testing.T) {
 	if r.GetGeneration() != 2 {
 		t.Fatalf("generation %d, want 2", r.GetGeneration())
 	}
-	// Load measured under gen 1's slice [0,half) is spread over its pieces by
+	// Load measured under gen 1's range [0,half) is spread over its pieces by
 	// width: half goes to [0,q) and half to [q,half), plus the gen-2 load.
 	// Total must be conserved.
-	got := sliceLoads(r)
+	got := rangeLoads(r)
 	var total float64
 	for _, l := range got {
 		total += l
@@ -478,13 +478,13 @@ func TestLoadAcrossGenerationChange(t *testing.T) {
 	}
 	// The two gen-1 samples split by width like their load: one each way,
 	// plus the gen-2 sample in [0,q).
-	if gs := sliceSamples(r); gs[[2]uint64{0, q}] != 2 || gs[[2]uint64{q, half}] != 1 {
+	if gs := rangeSamples(r); gs[[2]uint64{0, q}] != 2 || gs[[2]uint64{q, half}] != 1 {
 		t.Fatalf("samples %v, want [0,q)=2 [q,half)=1", gs)
 	}
 	var prevEnd uint64
-	for _, s := range r.GetSlices() {
+	for _, s := range r.GetRanges() {
 		if s.GetStart() < prevEnd || s.GetStart() >= s.GetEnd() {
-			t.Fatalf("report ranges not sorted/disjoint: %v", r.GetSlices())
+			t.Fatalf("report ranges not sorted/disjoint: %v", r.GetRanges())
 		}
 		prevEnd = s.GetEnd()
 	}
@@ -535,7 +535,7 @@ func TestRecordLoadConcurrentExact(t *testing.T) {
 	}
 	hbs := srv.Heartbeats()
 	for _, hb := range hbs[base:] {
-		for _, s := range hb.Request.GetLoad().GetSlices() {
+		for _, s := range hb.Request.GetLoad().GetRanges() {
 			total += s.GetLoad()
 			samples += s.GetSamples()
 		}
@@ -551,7 +551,7 @@ func TestRecordLoadConcurrentExact(t *testing.T) {
 func TestHeartbeatRegistersAndHonorsInterval(t *testing.T) {
 	srv := rangertest.New(t, rangertest.WithHeartbeatInterval(20*time.Millisecond))
 	srv.Publish(rangertest.Even(1, 1, "a", "b"))
-	sl := start(t, srv, func(c *slicelet.Config) {
+	sl := start(t, srv, func(c *rangelet.Config) {
 		c.Capacity = 2.5
 		c.Zone = "z1"
 		c.Labels = map[string]string{"role": "cache"}
@@ -643,10 +643,10 @@ func TestFailedHeartbeatCarriesLoadForward(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := lastReport(t, srv, base+2)
-	if got := sliceLoads(r)[[2]uint64{0, half}]; got != 10 {
+	if got := rangeLoads(r)[[2]uint64{0, half}]; got != 10 {
 		t.Fatalf("carried load %v, want 10", got)
 	}
-	if got := sliceSamples(r)[[2]uint64{0, half}]; got != 2 {
+	if got := rangeSamples(r)[[2]uint64{0, half}]; got != 2 {
 		t.Fatalf("carried samples %d, want 2", got)
 	}
 }
@@ -725,18 +725,18 @@ func TestCloseWithServerDownReturnsError(t *testing.T) {
 
 func TestCloseBeforeStart(t *testing.T) {
 	srv := rangertest.New(t)
-	sl, _ := slicelet.New(slicelet.Config{Config: srv.Config(), TaskID: "a", Address: "a:80"})
+	sl, _ := rangelet.New(rangelet.Config{Config: srv.Config(), TaskID: "a", Address: "a:80"})
 	if err := sl.Close(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if len(srv.Deregistrations()) != 0 {
-		t.Fatal("never-started slicelet must not deregister")
+		t.Fatal("never-started rangelet must not deregister")
 	}
 }
 
 func TestStartTwiceFails(t *testing.T) {
 	srv := rangertest.New(t)
-	sl, _ := slicelet.New(slicelet.Config{Config: srv.Config(), TaskID: "a", Address: "a:80"})
+	sl, _ := rangelet.New(rangelet.Config{Config: srv.Config(), TaskID: "a", Address: "a:80"})
 	if err := sl.Start(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -749,13 +749,13 @@ func TestStartTwiceFails(t *testing.T) {
 func TestPrehashedPanicsOnRawKeys(t *testing.T) {
 	srv := rangertest.New(t)
 	srv.Publish(rangertest.Even(1, 1, "a", "b"))
-	sl := start(t, srv, func(c *slicelet.Config) { c.Prehashed = true })
+	sl := start(t, srv, func(c *rangelet.Config) { c.Prehashed = true })
 	if !sl.OwnsKey(0) {
-		t.Fatal("OwnsKey on prehashed slicelet")
+		t.Fatal("OwnsKey on prehashed rangelet")
 	}
 	defer func() {
 		if recover() == nil {
-			t.Fatal("Owns on a prehashed slicelet must panic")
+			t.Fatal("Owns on a prehashed rangelet must panic")
 		}
 	}()
 	sl.Owns([]byte("k"))
@@ -789,12 +789,12 @@ func TestWaitGeneration(t *testing.T) {
 func TestOwnerOf(t *testing.T) {
 	srv := rangertest.New(t)
 	srv.Publish(rangertest.Assignment(4,
-		rangertest.Slice(0, rangertest.Rep("a", 1), rangertest.Rep("c", 3)),
-		rangertest.Slice(half, rangertest.Rep("b", 2))))
+		rangertest.RangeAssignment(0, rangertest.Rep("a", 1), rangertest.Rep("c", 3)),
+		rangertest.RangeAssignment(half, rangertest.Rep("b", 2))))
 	sl := start(t, srv, nil)
 
 	got := sl.OwnerOfKey(keyIn(0, half))
-	want := []slicelet.Owner{{TaskID: "a", Address: "a:80", Since: 1}, {TaskID: "c", Address: "c:80", Since: 3}}
+	want := []rangelet.Owner{{TaskID: "a", Address: "a:80", Since: 1}, {TaskID: "c", Address: "c:80", Since: 3}}
 	if !slices.Equal(got, want) {
 		t.Fatalf("OwnerOfKey = %+v, want %+v", got, want)
 	}
@@ -817,16 +817,16 @@ func TestOwnerOf(t *testing.T) {
 
 func TestOwnerOfBeforeAssignmentAndPrehashed(t *testing.T) {
 	srv := rangertest.New(t)
-	sl, _ := slicelet.New(slicelet.Config{Config: srv.Config(), TaskID: "a", Address: "a:80"})
+	sl, _ := rangelet.New(rangelet.Config{Config: srv.Config(), TaskID: "a", Address: "a:80"})
 	if sl.OwnerOfKey(0) != nil {
 		t.Fatal("no assignment: want nil")
 	}
 	cfg := srv.Config()
 	cfg.Prehashed = true
-	ph, _ := slicelet.New(slicelet.Config{Config: cfg, TaskID: "a", Address: "a:80"})
+	ph, _ := rangelet.New(rangelet.Config{Config: cfg, TaskID: "a", Address: "a:80"})
 	defer func() {
 		if recover() == nil {
-			t.Fatal("OwnerOf on a prehashed slicelet must panic")
+			t.Fatal("OwnerOf on a prehashed rangelet must panic")
 		}
 	}()
 	ph.OwnerOf([]byte("k"))
@@ -843,17 +843,17 @@ func TestWaitReleased(t *testing.T) {
 	if err := sl.Drain(ctx); err != nil {
 		t.Fatal(err)
 	}
-	// Ranger moves part of a's slice away: still not released.
+	// Ranger moves part of a's range away: still not released.
 	srv.Publish(rangertest.Assignment(2,
-		rangertest.Slice(0, rangertest.Rep("a", 1)),
-		rangertest.Slice(half/2, rangertest.Rep("b", 2)),
-		rangertest.Slice(half, rangertest.Rep("b", 1))))
+		rangertest.RangeAssignment(0, rangertest.Rep("a", 1)),
+		rangertest.RangeAssignment(half/2, rangertest.Rep("b", 2)),
+		rangertest.RangeAssignment(half, rangertest.Rep("b", 1))))
 	if err := sl.WaitGeneration(ctx, 2); err != nil {
 		t.Fatal(err)
 	}
 	select {
 	case err := <-errc:
-		t.Fatalf("WaitReleased returned with slices still owned: %v", err)
+		t.Fatalf("WaitReleased returned with ranges still owned: %v", err)
 	case <-time.After(20 * time.Millisecond): // forge:lint-disable-line forge-test-fixed-sleep: negative assertion
 	}
 	srv.Publish(rangertest.Even(3, 3, "b"))
@@ -906,7 +906,7 @@ func TestCancelledStartContextWarnsOnce(t *testing.T) {
 	})
 	cfg := srv.Config()
 	cfg.Logger = slog.New(slog.NewTextHandler(w, &slog.HandlerOptions{Level: slog.LevelWarn}))
-	sl, _ := slicelet.New(slicelet.Config{Config: cfg, TaskID: "a", Address: "a:80"})
+	sl, _ := rangelet.New(rangelet.Config{Config: cfg, TaskID: "a", Address: "a:80"})
 	ctx, cancel := context.WithCancel(context.Background())
 	if err := sl.Start(ctx); err != nil {
 		t.Fatal(err)

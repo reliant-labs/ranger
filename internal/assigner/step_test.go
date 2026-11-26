@@ -133,7 +133,7 @@ func decodeLast(t *testing.T, w *world) *keyspace.Assignment {
 
 func ownerSet(a *keyspace.Assignment) map[keyspace.TaskID]int {
 	out := map[keyspace.TaskID]int{}
-	for _, s := range a.Slices {
+	for _, s := range a.Ranges {
 		for _, r := range s.Replicas {
 			out[r.Task]++
 		}
@@ -155,10 +155,10 @@ func TestStepBootstrap(t *testing.T) {
 	if got := ownerSet(a); len(got) != 3 {
 		t.Errorf("bootstrap owners = %v, want all 3 tasks", got)
 	}
-	if a.Stats.Reason != reasonBootstrap || a.Stats.KeyChurn != 1 || a.Stats.SliceCount != len(a.Slices) || a.Stats.TaskCount != 3 || a.Stats.Balancer != "weighted-move" {
+	if a.Stats.Reason != reasonBootstrap || a.Stats.KeyChurn != 1 || a.Stats.RangeCount != len(a.Ranges) || a.Stats.TaskCount != 3 || a.Stats.Balancer != "weighted-move" {
 		t.Errorf("stats = %+v", a.Stats)
 	}
-	for _, s := range a.Slices {
+	for _, s := range a.Ranges {
 		for _, rep := range s.Replicas {
 			if rep.Since != 1 {
 				t.Fatalf("since = %d, want 1", rep.Since)
@@ -230,14 +230,14 @@ func TestStepDepartureMovesOnlyOrphans(t *testing.T) {
 				t.Fatalf("gen %d reason %q", after.Generation, after.Stats.Reason)
 			}
 			if n := ownerSet(after)["c"]; n != 0 {
-				t.Errorf("departed task still holds %d slices", n)
+				t.Errorf("departed task still holds %d ranges", n)
 			}
-			// Membership-only: the survivors keep every slice they had.
+			// Membership-only: the survivors keep every range they had.
 			for _, id := range []keyspace.TaskID{"a", "b"} {
-				for _, i := range before.TaskSlices(id) {
-					rg := before.SliceRange(i)
+				for _, i := range before.TaskRanges(id) {
+					rg := before.Range(i)
 					j := after.Find(keyspace.Key(rg.Start))
-					if !after.Slices[j].HasTask(id) {
+					if !after.Ranges[j].HasTask(id) {
 						t.Errorf("task %s lost %v", id, rg)
 					}
 				}
@@ -249,7 +249,7 @@ func TestStepDepartureMovesOnlyOrphans(t *testing.T) {
 	}
 }
 
-func TestStepJoinerGetsSlices(t *testing.T) {
+func TestStepJoinerGetsRanges(t *testing.T) {
 	w, r := bootstrapped(t)
 	w.tasks = append(w.tasks, task("d", 0))
 	if err := r.step(t.Context(), trigMembership); err != nil {
@@ -260,7 +260,7 @@ func TestStepJoinerGetsSlices(t *testing.T) {
 		t.Errorf("reason %q", after.Stats.Reason)
 	}
 	if ownerSet(after)["d"] == 0 {
-		t.Error("joining task got no slices")
+		t.Error("joining task got no ranges")
 	}
 	if after.Stats.KeyChurn > 0.1 {
 		t.Errorf("join churned %v of the key space; the move budget is 9%%", after.Stats.KeyChurn)
@@ -335,7 +335,7 @@ func TestStepRebalanceNeedsLoad(t *testing.T) {
 func TestStepRequestedRebalanceUsesLoad(t *testing.T) {
 	w, r := bootstrapped(t)
 	a := decodeLast(t, w)
-	// Task a's slices are very hot, b's and c's nearly idle.
+	// Task a's ranges are very hot, b's and c's nearly idle.
 	now := time.Now()
 	var reports []store.LoadReport
 	for _, id := range []keyspace.TaskID{"a", "b", "c"} {
@@ -343,14 +343,14 @@ func TestStepRequestedRebalanceUsesLoad(t *testing.T) {
 		if id == "a" {
 			per = 1000
 		}
-		var slices []*sharedv1.SliceLoad
-		for _, i := range a.TaskSlices(id) {
-			rg := a.SliceRange(i)
-			slices = append(slices, &sharedv1.SliceLoad{Start: rg.Start, End: rg.End, Load: per})
+		var ranges []*sharedv1.Range
+		for _, i := range a.TaskRanges(id) {
+			rg := a.Range(i)
+			ranges = append(ranges, &sharedv1.Range{Start: rg.Start, End: rg.End, Load: per})
 		}
 		reports = append(reports, store.LoadReport{
 			TaskID: string(id), WindowStart: now.Add(-10 * time.Second), WindowEnd: now, Age: time.Second,
-			Report: &sharedv1.LoadReport{Generation: 1, Slices: slices},
+			Report: &sharedv1.LoadReport{Generation: 1, Ranges: ranges},
 		})
 	}
 	w.m.ListLoadReportsFunc = func(context.Context, string, time.Duration) ([]store.LoadReport, error) { return reports, nil }
@@ -366,7 +366,7 @@ func TestStepRequestedRebalanceUsesLoad(t *testing.T) {
 	}
 }
 
-// TestStepLoadWindowFollowsRebalanceInterval: the slicelet load source
+// TestStepLoadWindowFollowsRebalanceInterval: the rangelet load source
 // measures over the job's rebalance_interval (it reads back twice that, to
 // cover each task's newest report), not over one heartbeat.
 func TestStepLoadWindowFollowsRebalanceInterval(t *testing.T) {
@@ -415,7 +415,7 @@ func TestStepBadSpecPublishesNothing(t *testing.T) {
 func TestDecide(t *testing.T) {
 	prev := &keyspace.Assignment{
 		Tasks:  map[keyspace.TaskID]keyspace.Task{"a": {ID: "a"}},
-		Slices: []keyspace.Slice{{Start: 0, Replicas: []keyspace.Replica{{Task: "a"}}}},
+		Ranges: []keyspace.RangeAssignment{{Start: 0, Replicas: []keyspace.Replica{{Task: "a"}}}},
 	}
 	a, b := task("a", 0), task("b", 0)
 	cases := []struct {
@@ -476,7 +476,7 @@ func TestClassifyAndFingerprint(t *testing.T) {
 }
 
 func TestStepJoinFollowUpUntilNoTaskIdle(t *testing.T) {
-	params, err := structpb.NewStruct(map[string]any{"bootstrap_slices_per_task": 8.0, "move_churn": 0.05})
+	params, err := structpb.NewStruct(map[string]any{"bootstrap_ranges_per_task": 8.0, "move_churn": 0.05})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -489,7 +489,7 @@ func TestStepJoinFollowUpUntilNoTaskIdle(t *testing.T) {
 	if r.followUp {
 		t.Error("bootstrap asked for a follow-up")
 	}
-	// Two joiners; the budget moves one 1/24 slice per round.
+	// Two joiners; the budget moves one 1/24 range per round.
 	w.tasks = append(w.tasks, task("d", 0), task("e", 0))
 	rounds := 0
 	for trig := trigMembership; ; trig = trigMembership {
@@ -507,7 +507,7 @@ func TestStepJoinFollowUpUntilNoTaskIdle(t *testing.T) {
 	}
 	owners := ownerSet(decodeLast(t, w))
 	if owners["d"] == 0 || owners["e"] == 0 {
-		t.Errorf("after %d rounds owners = %v; every joiner should hold a slice", rounds, owners)
+		t.Errorf("after %d rounds owners = %v; every joiner should hold a range", rounds, owners)
 	}
 	if rounds < 2 {
 		t.Errorf("converged in %d round(s); the budget should have forced a follow-up", rounds)
@@ -516,9 +516,9 @@ func TestStepJoinFollowUpUntilNoTaskIdle(t *testing.T) {
 
 // TestStepTakeoverGrace: a new leader whose rows say every task went silent
 // (the whole control plane was down for longer than task_ttl) must not move
-// their slices before they have had a task_ttl to heartbeat to it.
+// their ranges before they have had a task_ttl to heartbeat to it.
 // Regression: after a restart the first task to reconnect was handed every
-// slice (key churn 0.68 in the walkthrough), and the rest moved back as the
+// range (key churn 0.68 in the walkthrough), and the rest moved back as the
 // other tasks reconnected.
 func TestStepTakeoverGrace(t *testing.T) {
 	w, old := bootstrapped(t)

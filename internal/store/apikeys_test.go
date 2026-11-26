@@ -21,7 +21,7 @@ func TestAPIKeyCreateValidateRevoke(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	scoped, err := h.st.CreateAPIKey(h.ctx, store.CreateAPIKeyInput{Name: "slicelet", Role: store.RoleDataplane, JobID: job})
+	scoped, err := h.st.CreateAPIKey(h.ctx, store.CreateAPIKeyInput{Name: "rangelet", Role: store.RoleDataplane, JobID: job})
 	if err != nil {
 		t.Fatal(err)
 	}

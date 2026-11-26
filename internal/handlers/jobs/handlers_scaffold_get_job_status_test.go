@@ -32,10 +32,10 @@ func dataplanePrincipal(jobID string) testkit.ClaimsOption {
 	})
 }
 
-func clerkPrincipal(jobID string) testkit.ClaimsOption {
+func routingPrincipal(jobID string) testkit.ClaimsOption {
 	return testkit.WithClaims(auth.Claims{
-		Role: "clerk", Roles: []string{"clerk"}, OrgID: jobID,
-		Credential: auth.APIKeyCredential("clerk1234"),
+		Role: "routing", Roles: []string{"routing"}, OrgID: jobID,
+		Credential: auth.APIKeyCredential("routing1234"),
 	})
 }
 
@@ -62,7 +62,7 @@ func statusConfig() *config.Config {
 	}}
 }
 
-// statusStore is a store holding one job with a lease, a two-slice assignment
+// statusStore is a store holding one job with a lease, a two-range assignment
 // over three tasks and their reports.
 func statusStore() *store.MockService {
 	created := time.Unix(1_700_000_000, 0)
@@ -84,7 +84,7 @@ func statusStore() *store.MockService {
 		a := &keyspace.Assignment{
 			JobID: statusJobID, Generation: 7,
 			Tasks: map[keyspace.TaskID]keyspace.Task{"a": {ID: "a"}, "b": {ID: "b"}},
-			Slices: []keyspace.Slice{
+			Ranges: []keyspace.RangeAssignment{
 				{Start: 0, Replicas: []keyspace.Replica{{Task: "a", Since: 7}}},
 				{Start: half, Replicas: []keyspace.Replica{{Task: "a", Since: 7}, {Task: "b", Since: 7}}},
 			},
@@ -93,7 +93,7 @@ func statusStore() *store.MockService {
 		if err != nil {
 			panic(err)
 		}
-		pa.Stats = &sharedv1.AssignmentStats{Imbalance: 1.1, SliceCount: 2, TaskCount: 2, Reason: "membership"}
+		pa.Stats = &sharedv1.AssignmentStats{Imbalance: 1.1, RangeCount: 2, TaskCount: 2, Reason: "membership"}
 		return pa, store.AssignmentMeta{JobID: statusJobID, Generation: 7, CreatedAt: created.Add(2 * time.Hour)}, nil
 	}
 	start := time.Unix(1_700_000_100, 0)
@@ -107,10 +107,10 @@ func statusStore() *store.MockService {
 	m.ListLoadReportsFunc = func(context.Context, string, time.Duration) ([]store.LoadReport, error) {
 		return []store.LoadReport{
 			{TaskID: "a", WindowStart: start, WindowEnd: start.Add(10 * time.Second), Report: &sharedv1.LoadReport{
-				Slices: []*sharedv1.SliceLoad{{Start: 0, End: half, Load: 30}, {Start: half, End: 1 << 63, Load: 20}},
+				Ranges: []*sharedv1.Range{{Start: 0, End: half, Load: 30}, {Start: half, End: 1 << 63, Load: 20}},
 			}},
 			{TaskID: "b", WindowStart: start, WindowEnd: start, Report: &sharedv1.LoadReport{
-				Slices: []*sharedv1.SliceLoad{{Start: 0, End: 1 << 63, Load: 99}},
+				Ranges: []*sharedv1.Range{{Start: 0, End: 1 << 63, Load: 99}},
 			}},
 		}, nil
 	}
@@ -150,9 +150,9 @@ func TestGetJobStatus_Auth(t *testing.T) {
 		{"dataplane for this job", []jobs.TestOption{jobs.WithPrincipal(dataplanePrincipal(statusJobID))}, 0},
 		{"dataplane for every job", []jobs.TestOption{jobs.WithPrincipal(dataplanePrincipal(""))}, 0},
 		{"dataplane for another job", []jobs.TestOption{jobs.WithPrincipal(dataplanePrincipal("job-2"))}, connect.CodePermissionDenied},
-		{"clerk for this job", []jobs.TestOption{jobs.WithPrincipal(clerkPrincipal(statusJobID))}, 0},
-		{"clerk for every job", []jobs.TestOption{jobs.WithPrincipal(clerkPrincipal(""))}, 0},
-		{"clerk for another job", []jobs.TestOption{jobs.WithPrincipal(clerkPrincipal("job-2"))}, connect.CodePermissionDenied},
+		{"routing for this job", []jobs.TestOption{jobs.WithPrincipal(routingPrincipal(statusJobID))}, 0},
+		{"routing for every job", []jobs.TestOption{jobs.WithPrincipal(routingPrincipal(""))}, 0},
+		{"routing for another job", []jobs.TestOption{jobs.WithPrincipal(routingPrincipal("job-2"))}, connect.CodePermissionDenied},
 		{"token without admin role", []jobs.TestOption{jobs.WithPrincipal(testkit.WithRoles("viewer"))}, connect.CodePermissionDenied},
 		{"anonymous", []jobs.TestOption{jobs.WithoutPrincipal()}, connect.CodeUnauthenticated},
 	}
@@ -205,7 +205,7 @@ func TestGetJobStatus_Assembles(t *testing.T) {
 		id        string
 		live      bool
 		draining  bool
-		slices    uint32
+		ranges    uint32
 		load      float64
 		zone      string
 		capacity  float64
@@ -219,7 +219,7 @@ func TestGetJobStatus_Assembles(t *testing.T) {
 	}
 	for _, tc := range tests {
 		ts := byID[tc.id]
-		if ts.GetLive() != tc.live || ts.GetDraining() != tc.draining || ts.GetSliceCount() != tc.slices || ts.GetLoad() != tc.load ||
+		if ts.GetLive() != tc.live || ts.GetDraining() != tc.draining || ts.GetRangeCount() != tc.ranges || ts.GetLoad() != tc.load ||
 			ts.GetZone() != tc.zone || ts.GetCapacity() != tc.capacity || ts.GetAddress() != tc.address || ts.GetIncarnation() != tc.inc ||
 			(ts.GetLastHeartbeatAt() != nil) != tc.hasHBTime {
 			t.Errorf("task %s = %v", tc.id, ts)
@@ -281,8 +281,8 @@ func TestGetJobStatus_Unled_NoAssignment(t *testing.T) {
 				t.Errorf("response = %v, want no leader, generation, stats", resp)
 			}
 			for _, ts := range resp.GetTasks() {
-				if ts.GetSliceCount() != 0 {
-					t.Errorf("task %s slice_count = %d without an assignment", ts.GetTaskId(), ts.GetSliceCount())
+				if ts.GetRangeCount() != 0 {
+					t.Errorf("task %s range_count = %d without an assignment", ts.GetTaskId(), ts.GetRangeCount())
 				}
 			}
 		})
@@ -338,7 +338,7 @@ func TestGetJobStatus_IncarnationsAreAdminOnly(t *testing.T) {
 		{"admin", nil, true},
 		{"dataplane", []jobs.TestOption{jobs.WithPrincipal(dataplanePrincipal(statusJobID))}, false},
 		{"unscoped dataplane", []jobs.TestOption{jobs.WithPrincipal(dataplanePrincipal(""))}, false},
-		{"clerk", []jobs.TestOption{jobs.WithPrincipal(clerkPrincipal(statusJobID))}, false},
+		{"routing", []jobs.TestOption{jobs.WithPrincipal(routingPrincipal(statusJobID))}, false},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -362,11 +362,11 @@ func TestGetJobStatus_IncarnationsAreAdminOnly(t *testing.T) {
 	}
 }
 
-// TestGetJobStatus_SliceCountsLargeAssignment checks the per-task counts on
-// an assignment where every task holds a different, known number of slices.
-func TestGetJobStatus_SliceCountsLargeAssignment(t *testing.T) {
+// TestGetJobStatus_RangeCountsLargeAssignment checks the per-task counts on
+// an assignment where every task holds a different, known number of ranges.
+func TestGetJobStatus_RangeCountsLargeAssignment(t *testing.T) {
 	t.Parallel()
-	const nTasks, nSlices = 300, 6000
+	const nTasks, nRanges = 300, 6000
 	a := &keyspace.Assignment{
 		JobID: statusJobID, Generation: 3,
 		Tasks: make(map[keyspace.TaskID]keyspace.Task, nTasks),
@@ -376,9 +376,9 @@ func TestGetJobStatus_SliceCountsLargeAssignment(t *testing.T) {
 	for i := 0; i < nTasks; i++ {
 		a.Tasks[tid(i)] = keyspace.Task{ID: tid(i)}
 	}
-	step := keyspace.Size / nSlices
-	for i := 0; i < nSlices; i++ {
-		// Slice i is held by task i%nTasks, and every 7th slice also by the
+	step := keyspace.Size / nRanges
+	for i := 0; i < nRanges; i++ {
+		// RangeAssignment i is held by task i%nTasks, and every 7th range also by the
 		// next task: tasks end up with unequal counts.
 		reps := []keyspace.Replica{{Task: tid(i % nTasks), Since: 3}}
 		want[string(tid(i%nTasks))]++
@@ -387,7 +387,7 @@ func TestGetJobStatus_SliceCountsLargeAssignment(t *testing.T) {
 			reps = append(reps, keyspace.Replica{Task: next, Since: 3})
 			want[string(next)]++
 		}
-		a.Slices = append(a.Slices, keyspace.Slice{Start: uint64(i) * step, Replicas: reps})
+		a.Ranges = append(a.Ranges, keyspace.RangeAssignment{Start: uint64(i) * step, Replicas: reps})
 	}
 	pa, err := a.ToProto()
 	if err != nil {
@@ -413,8 +413,8 @@ func TestGetJobStatus_SliceCountsLargeAssignment(t *testing.T) {
 		t.Fatalf("tasks = %d, want %d", len(resp.GetTasks()), nTasks+1)
 	}
 	for _, ts := range resp.GetTasks() {
-		if got := ts.GetSliceCount(); got != want[ts.GetTaskId()] {
-			t.Errorf("task %s slice_count = %d, want %d", ts.GetTaskId(), got, want[ts.GetTaskId()])
+		if got := ts.GetRangeCount(); got != want[ts.GetTaskId()] {
+			t.Errorf("task %s range_count = %d, want %d", ts.GetTaskId(), got, want[ts.GetTaskId()])
 		}
 	}
 }

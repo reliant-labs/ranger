@@ -21,7 +21,7 @@ type Scenario struct {
 	Description string `json:"description,omitempty"`
 	// Tasks is the initial task count.
 	Tasks int `json:"tasks"`
-	// MaxReplicas bounds replicas per slice (min_replicas is 1).
+	// MaxReplicas bounds replicas per range (min_replicas is 1).
 	MaxReplicas int `json:"max_replicas"`
 	// Rounds is the number of rebalances after the bootstrap.
 	Rounds   int      `json:"rounds"`

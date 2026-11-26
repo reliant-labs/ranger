@@ -1,26 +1,26 @@
-package slicelet_test
+package rangelet_test
 
 import (
 	"context"
 	"testing"
 
 	"github.com/reliant-labs/ranger/pkg/keyspace"
+	"github.com/reliant-labs/ranger/pkg/rangelet"
 	"github.com/reliant-labs/ranger/pkg/rangerclient/rangertest"
-	"github.com/reliant-labs/ranger/pkg/slicelet"
 )
 
-func benchSlicelet(b *testing.B) *slicelet.Slicelet {
+func benchRangelet(b *testing.B) *rangelet.Rangelet {
 	b.Helper()
 	srv := rangertest.New(b)
-	// 4096 slices round-robin over 8 tasks: the slicelet owns 512.
-	const slices, tasks = 4096, 8
-	step := keyspace.Size / slices
-	ss := make([]keyspace.Slice, slices)
+	// 4096 ranges round-robin over 8 tasks: the rangelet owns 512.
+	const ranges, tasks = 4096, 8
+	step := keyspace.Size / ranges
+	ss := make([]keyspace.RangeAssignment, ranges)
 	for i := range ss {
-		ss[i] = rangertest.Slice(uint64(i)*step, rangertest.Rep(string(rune('a'+i%tasks)), 1))
+		ss[i] = rangertest.RangeAssignment(uint64(i)*step, rangertest.Rep(string(rune('a'+i%tasks)), 1))
 	}
 	srv.Publish(rangertest.Assignment(1, ss...))
-	sl, err := slicelet.New(slicelet.Config{Config: srv.Config(), TaskID: "a", Address: "a:80"})
+	sl, err := rangelet.New(rangelet.Config{Config: srv.Config(), TaskID: "a", Address: "a:80"})
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -34,8 +34,8 @@ func benchSlicelet(b *testing.B) *slicelet.Slicelet {
 	return sl
 }
 
-// ownedKeys returns keys the slicelet owns, so benchmarks measure the hit path.
-func ownedKeys(sl *slicelet.Slicelet, n int) []keyspace.Key {
+// ownedKeys returns keys the rangelet owns, so benchmarks measure the hit path.
+func ownedKeys(sl *rangelet.Rangelet, n int) []keyspace.Key {
 	var ks []keyspace.Key
 	for k := uint64(1); len(ks) < n; k = k*6364136223846793005 + 1442695040888963407 {
 		if key := keyspace.FromUint64(k); sl.OwnsKey(key) {
@@ -46,7 +46,7 @@ func ownedKeys(sl *slicelet.Slicelet, n int) []keyspace.Key {
 }
 
 func BenchmarkOwnsKey(b *testing.B) {
-	sl := benchSlicelet(b)
+	sl := benchRangelet(b)
 	ks := ownedKeys(sl, 1024)
 	b.ReportAllocs()
 	b.ResetTimer()
@@ -60,7 +60,7 @@ func BenchmarkOwnsKey(b *testing.B) {
 }
 
 func BenchmarkOwnsString(b *testing.B) {
-	sl := benchSlicelet(b)
+	sl := benchRangelet(b)
 	b.ReportAllocs()
 	b.RunParallel(func(pb *testing.PB) {
 		for pb.Next() {
@@ -70,7 +70,7 @@ func BenchmarkOwnsString(b *testing.B) {
 }
 
 func BenchmarkHandleContinuous(b *testing.B) {
-	sl := benchSlicelet(b)
+	sl := benchRangelet(b)
 	ks := ownedKeys(sl, 1024)
 	b.ReportAllocs()
 	b.ResetTimer()
@@ -84,7 +84,7 @@ func BenchmarkHandleContinuous(b *testing.B) {
 }
 
 func BenchmarkRecordLoadKey(b *testing.B) {
-	sl := benchSlicelet(b)
+	sl := benchRangelet(b)
 	ks := ownedKeys(sl, 1024)
 	b.Run("serial", func(b *testing.B) {
 		b.ReportAllocs()

@@ -430,9 +430,9 @@
               "type_name": "shared.v1.AssignmentStats"
             },
             {
-              "name": "slices",
+              "name": "ranges",
               "kind": "message",
-              "type_name": "shared.v1.SliceTable"
+              "type_name": "shared.v1.RangeTable"
             }
           ],
           "shared.v1.AssignmentStats": [
@@ -449,7 +449,7 @@
               "kind": "double"
             },
             {
-              "name": "slice_count",
+              "name": "range_count",
               "kind": "uint32"
             },
             {
@@ -475,7 +475,7 @@
               "kind": "string"
             }
           ],
-          "shared.v1.SliceTable": [
+          "shared.v1.RangeTable": [
             {
               "name": "start_deltas",
               "kind": "uint64",
@@ -519,7 +519,7 @@
           "shared.v1.Assignment": "shared/v1/types.proto",
           "shared.v1.AssignmentStats": "shared/v1/types.proto",
           "shared.v1.JobRef": "shared/v1/types.proto",
-          "shared.v1.SliceTable": "shared/v1/types.proto"
+          "shared.v1.RangeTable": "shared/v1/types.proto"
         },
         "Enums": {
           "shared.v1.ReplicaState": [
@@ -1173,7 +1173,7 @@
               "type_name": "google.protobuf.Timestamp"
             },
             {
-              "name": "slice_count",
+              "name": "range_count",
               "kind": "uint32"
             },
             {
@@ -1214,7 +1214,7 @@
               "kind": "double"
             },
             {
-              "name": "slice_count",
+              "name": "range_count",
               "kind": "uint32"
             },
             {
@@ -1589,13 +1589,13 @@
               "type_name": "google.protobuf.Timestamp"
             },
             {
-              "name": "slices",
+              "name": "ranges",
               "kind": "message",
-              "type_name": "shared.v1.SliceLoad",
+              "type_name": "shared.v1.Range",
               "repeated": true
             }
           ],
-          "shared.v1.SliceLoad": [
+          "shared.v1.Range": [
             {
               "name": "start",
               "kind": "uint64"
@@ -1621,7 +1621,7 @@
           "services.tasks.v1.HeartbeatResponse": "services/tasks/v1/tasks.proto",
           "shared.v1.JobRef": "shared/v1/types.proto",
           "shared.v1.LoadReport": "shared/v1/types.proto",
-          "shared.v1.SliceLoad": "shared/v1/types.proto"
+          "shared.v1.Range": "shared/v1/types.proto"
         },
         "Enums": {
           "services.tasks.v1.TaskState": [

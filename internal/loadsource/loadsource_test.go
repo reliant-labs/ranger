@@ -10,7 +10,7 @@ import (
 
 func TestNames(t *testing.T) {
 	got := loadsource.Names()
-	for _, want := range []string{"none", "prometheus", "slicelet"} {
+	for _, want := range []string{"none", "prometheus", "rangelet"} {
 		if !slices.Contains(got, want) {
 			t.Errorf("Names() = %v, missing %q", got, want)
 		}
@@ -19,7 +19,7 @@ func TestNames(t *testing.T) {
 
 func TestNewDefaultAndUnknown(t *testing.T) {
 	if _, err := loadsource.New("", nil, loadsource.Env{}); err != nil {
-		t.Fatalf("New(\"\") = %v, want the slicelet default", err)
+		t.Fatalf("New(\"\") = %v, want the rangelet default", err)
 	}
 	_, err := loadsource.New("bogus", nil, loadsource.Env{})
 	if !errors.Is(err, loadsource.ErrUnknown) {
@@ -37,9 +37,9 @@ func TestValidate(t *testing.T) {
 	}{
 		{name: "none ok", source: "none"},
 		{name: "none rejects params", source: "none", params: loadsource.Params{"x": 1.0}, wantErr: true},
-		{name: "slicelet ok with zero env", source: "slicelet"},
+		{name: "rangelet ok with zero env", source: "rangelet"},
 		{name: "default source ok", source: ""},
-		{name: "slicelet rejects params", source: "slicelet", params: loadsource.Params{"url": "http://p"}, wantErr: true},
+		{name: "rangelet rejects params", source: "rangelet", params: loadsource.Params{"url": "http://p"}, wantErr: true},
 		{name: "prometheus url from env", source: "prometheus", params: loadsource.Params{"query": "up"}, env: loadsource.Env{PrometheusURL: "http://p:9090"}},
 		{name: "prometheus url from params", source: "prometheus", params: loadsource.Params{"query": "up", "url": "https://p"}, env: loadsource.Env{PrometheusAllowedHosts: "p"}},
 		{name: "prometheus url from params, host not allowed", source: "prometheus", params: loadsource.Params{"query": "up", "url": "https://p"}, wantErr: true},

@@ -1,0 +1,41 @@
+replicaCount: 2
+
+image:
+  repository: ghcr.io/reliant-labs/ranger
+  tag: "" # Defaults to the chart's appVersion. Override for unpublished builds.
+  digest: "" # Optional; takes precedence over tag.
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+
+database:
+  existingSecret: "" # Required. Create it in the release namespace before installing.
+  secretKey: DATABASE_URL
+
+migration:
+  enabled: true
+  activeDeadlineSeconds: 300
+  # Optional separate credentials for schema changes; otherwise use database.existingSecret.
+  existingSecret: ""
+  secretKey: DATABASE_URL
+
+service:
+  port: 8080
+
+# ClusterIP only by default. For external clients, use TLS and configure the
+# installed ingress controller for streaming and long-lived connections.
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  host: ""
+  tlsSecret: ""
+
+podDisruptionBudget:
+  enabled: true # Created only with two or more replicas.
+
+# Additional environment variables for the server (standard Kubernetes EnvVar objects).
+extraEnv: []
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi

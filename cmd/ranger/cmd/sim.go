@@ -116,7 +116,7 @@ not hold before the run ended. Definitions are in docs/simulation.md.`,
 	f.Float64Var(&custom.hotWidth, "hot-width", 0.001, "hotrange/hotspot: width of the hot range, as a fraction of the key space")
 	f.IntVar(&custom.shiftEvery, "shift-every", 10, "hotspot: rounds between hot-range moves")
 	f.IntVar(&custom.tasks, "tasks", 100, "custom: initial task count")
-	f.IntVar(&custom.replicas, "replicas", 1, "custom: max replicas per slice")
+	f.IntVar(&custom.replicas, "replicas", 1, "custom: max replicas per range")
 	f.IntVar(&custom.rounds, "rounds", 60, "custom: rebalancing rounds after the bootstrap")
 	f.Int64Var(&custom.seed, "seed", 1, "seed for noise and for hot-range placement")
 	f.StringVar(&custom.capacities, "capacities", "", "custom: comma-separated task capacities, cycled over tasks (e.g. 1,2,4)")
@@ -124,7 +124,7 @@ not hold before the run ended. Definitions are in docs/simulation.md.`,
 	f.Float64Var(&custom.joinFrac, "join-frac", 0.5, "custom: tasks joining at --join-at, as a fraction of --tasks")
 	f.IntVar(&custom.leaveAt, "leave-at", 0, "custom: round at which tasks leave")
 	f.Float64Var(&custom.leaveFrac, "leave-frac", 0.2, "custom: tasks leaving at --leave-at, as a fraction of --tasks")
-	f.IntVar(&custom.windowRounds, "window-rounds", 1, "load window in rounds: the balancer sees the last N rounds of measurements averaged (the slicelet load source's `window` over rebalance_interval); applies to catalog scenarios too")
+	f.IntVar(&custom.windowRounds, "window-rounds", 1, "load window in rounds: the balancer sees the last N rounds of measurements averaged (the rangelet load source's `window` over rebalance_interval); applies to catalog scenarios too")
 	f.Float64Var(&custom.noiseRate, "noise-rate", 0, "custom: sample measurements as Poisson request counts at this many requests per task per round (0: exact)")
 	return c
 }

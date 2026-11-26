@@ -17,7 +17,7 @@ func load(gen uint64, start, end uint64, v float64) *sharedv1.LoadReport {
 		Generation:  gen,
 		WindowStart: timestamppb.New(now.Add(-10 * time.Second)),
 		WindowEnd:   timestamppb.New(now),
-		Slices:      []*sharedv1.SliceLoad{{Start: start, End: end, Load: v}},
+		Ranges:      []*sharedv1.Range{{Start: start, End: end, Load: v}},
 	}
 }
 
@@ -126,7 +126,7 @@ func TestHeartbeatLoadUpsert(t *testing.T) {
 		t.Fatalf("reports = %v, %v", reports, err)
 	}
 	r := reports[0]
-	if r.TaskID != "pod-0" || r.Generation != 3 || len(r.Report.GetSlices()) != 1 || r.Report.GetSlices()[0].GetLoad() != 10 {
+	if r.TaskID != "pod-0" || r.Generation != 3 || len(r.Report.GetRanges()) != 1 || r.Report.GetRanges()[0].GetLoad() != 10 {
 		t.Errorf("report = %+v", r)
 	}
 	if r.WindowEnd.Before(r.WindowStart) || r.Age < 0 || r.Age > time.Minute {
@@ -134,12 +134,12 @@ func TestHeartbeatLoadUpsert(t *testing.T) {
 	}
 
 	// A report whose window overlaps the stored one replaces it (a window
-	// the slicelet re-sent folded into a later one).
+	// the rangelet re-sent folded into a later one).
 	if _, err := h.st.Heartbeat(h.ctx, job, in, load(4, 0, 1<<62, 99)); err != nil {
 		t.Fatal(err)
 	}
 	reports, _ = h.st.ListLoadReports(h.ctx, job, 0)
-	if len(reports) != 1 || reports[0].Generation != 4 || reports[0].Report.GetSlices()[0].GetLoad() != 99 {
+	if len(reports) != 1 || reports[0].Generation != 4 || reports[0].Report.GetRanges()[0].GetLoad() != 99 {
 		t.Errorf("after replace = %+v", reports)
 	}
 }
@@ -150,7 +150,7 @@ func reportAt(gen uint64, end time.Time, length time.Duration, v float64) *share
 		Generation:  gen,
 		WindowStart: timestamppb.New(end.Add(-length)),
 		WindowEnd:   timestamppb.New(end),
-		Slices:      []*sharedv1.SliceLoad{{Start: 0, End: 1 << 62, Load: v}},
+		Ranges:      []*sharedv1.Range{{Start: 0, End: 1 << 62, Load: v}},
 	}
 }
 
@@ -175,12 +175,12 @@ func TestHeartbeatLoadHistory(t *testing.T) {
 		t.Fatalf("reports = %+v, %v; want 4", reports, err)
 	}
 	for i, want := range []float64{0, 1, 2, 7} {
-		if got := reports[i].Report.GetSlices()[0].GetLoad(); got != want {
+		if got := reports[i].Report.GetRanges()[0].GetLoad(); got != want {
 			t.Errorf("report %d (%s) load %v, want %v", i, reports[i].TaskID, got, want)
 		}
 	}
 
-	// A report overlapping earlier windows supersedes them: the slicelet
+	// A report overlapping earlier windows supersedes them: the rangelet
 	// folds a window it believes unsent into the next one.
 	if _, err := h.st.Heartbeat(h.ctx, job, in, reportAt(2, t0.Add(20*time.Second), 12*time.Second, 9)); err != nil {
 		t.Fatal(err)
@@ -189,7 +189,7 @@ func TestHeartbeatLoadHistory(t *testing.T) {
 	var mine []float64
 	for _, r := range reports {
 		if r.TaskID == "pod-0" {
-			mine = append(mine, r.Report.GetSlices()[0].GetLoad())
+			mine = append(mine, r.Report.GetRanges()[0].GetLoad())
 		}
 	}
 	if len(mine) != 2 || mine[0] != 0 || mine[1] != 9 {

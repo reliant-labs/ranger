@@ -1,5 +1,5 @@
 // Command server is one task of the kvcache example: an in-memory key-value
-// cache that joins a Ranger job through an embedded Slicelet and serves only
+// cache that joins a Ranger job through an embedded Rangelet and serves only
 // the keys Ranger assigned to it.
 //
 //	GET /kv/{key}   200 value | 404 miss | 421 not the owner
@@ -20,8 +20,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/reliant-labs/ranger/pkg/rangelet"
 	"github.com/reliant-labs/ranger/pkg/rangerclient"
-	"github.com/reliant-labs/ranger/pkg/slicelet"
 )
 
 func main() {
@@ -49,8 +49,8 @@ func run() error {
 		listen    = flag.String("listen", envOr("LISTEN_ADDR", ":9000"), "HTTP listen address (env LISTEN_ADDR)")
 		advertise = flag.String("advertise", os.Getenv("ADVERTISE_ADDR"), "host:port clients use to reach this task (env ADVERTISE_ADDR, default localhost + listen port)")
 		capacity  = flag.Float64("capacity", 1, "relative capacity of this task")
-		drain     = flag.Duration("drain-wait", 5*time.Second, "how long to wait for slices to move away on shutdown")
-		linger    = flag.Duration("linger", time.Second, "how long to keep answering (421 + owner hint) after the slices moved away, so clients still on the old generation are redirected instead of refused")
+		drain     = flag.Duration("drain-wait", 5*time.Second, "how long to wait for ranges to move away on shutdown")
+		linger    = flag.Duration("linger", time.Second, "how long to keep answering (421 + owner hint) after the ranges moved away, so clients still on the old generation are redirected instead of refused")
 	)
 	flag.Parse()
 
@@ -65,7 +65,7 @@ func run() error {
 		addr = net.JoinHostPort("localhost", port)
 	}
 
-	sl, err := slicelet.New(slicelet.Config{
+	sl, err := rangelet.New(rangelet.Config{
 		Config: rangerclient.Config{
 			Target: *target,
 			APIKey: *apiKey,
@@ -77,7 +77,7 @@ func run() error {
 		Capacity: *capacity,
 	})
 	if err != nil {
-		return fmt.Errorf("create slicelet: %w", err)
+		return fmt.Errorf("create rangelet: %w", err)
 	}
 	cache := newKV(sl, log) // registers OnChange before Start, so the first call is not missed
 
@@ -89,36 +89,36 @@ func run() error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	// serve returns slicelet.ErrSuperseded if a newer process took over this
+	// serve returns rangelet.ErrSuperseded if a newer process took over this
 	// task ID; main then exits non-zero so a supervisor restarts or alerts.
 	return serve(ctx, sl, cache.Handler(), l, shutdownTimes{drain: *drain, linger: *linger}, log)
 }
 
 // shutdownTimes bounds a graceful shutdown.
 type shutdownTimes struct {
-	drain  time.Duration // wait at most this long for the slices to move away
+	drain  time.Duration // wait at most this long for the ranges to move away
 	linger time.Duration // then keep answering this long before stopping
 }
 
 // serve runs the task until ctx is done (the shutdown signal), then shuts
-// down gracefully: it asks Ranger to move its slices away while it keeps
+// down gracefully: it asks Ranger to move its ranges away while it keeps
 // serving, waits up to drain for them to leave, lingers so clients that have
 // not seen the new generation yet get a 421 naming the new owner rather than
 // a refused connection, then stops serving and deregisters.
 //
 // If Ranger reports that a newer process registered under this task ID
-// (sl.Done closes with sl.Err() == slicelet.ErrSuperseded), this process no
+// (sl.Done closes with sl.Err() == rangelet.ErrSuperseded), this process no
 // longer owns any key: serve stops serving at once, skips the drain (there is
 // nothing to hand off, and deregistering would evict the newer process) and
 // returns the error, so the process exits non-zero.
 //
-// ctx is only the shutdown signal, not the Slicelet's lifetime. Start's
+// ctx is only the shutdown signal, not the Rangelet's lifetime. Start's
 // context stops heartbeats and the assignment watch when it ends, and a drain
 // needs both (the DRAINING heartbeats, and the new generation that moves the
-// slices away), so the Slicelet runs until Close instead.
-func serve(ctx context.Context, sl *slicelet.Slicelet, h http.Handler, l net.Listener, times shutdownTimes, log *slog.Logger) error {
+// ranges away), so the Rangelet runs until Close instead.
+func serve(ctx context.Context, sl *rangelet.Rangelet, h http.Handler, l net.Listener, times shutdownTimes, log *slog.Logger) error {
 	if err := sl.Start(context.WithoutCancel(ctx)); err != nil {
-		return fmt.Errorf("start slicelet: %w", err)
+		return fmt.Errorf("start rangelet: %w", err)
 	}
 
 	srv := &http.Server{Handler: h, ReadHeaderTimeout: 5 * time.Second}
@@ -148,9 +148,9 @@ func serve(ctx context.Context, sl *slicelet.Slicelet, h http.Handler, l net.Lis
 	}
 	released, stopWaiting := context.WithTimeout(shutdown, times.drain)
 	if err := sl.WaitReleased(released); err != nil {
-		log.WarnContext(shutdown, "slices were not all released in time; shutting down anyway", "err", err)
+		log.WarnContext(shutdown, "ranges were not all released in time; shutting down anyway", "err", err)
 	} else {
-		log.InfoContext(shutdown, "all slices moved away")
+		log.InfoContext(shutdown, "all ranges moved away")
 		// Clients learn of the new generation a moment after we do.
 		lingered := time.NewTimer(times.linger)
 		select {
@@ -165,7 +165,7 @@ func serve(ctx context.Context, sl *slicelet.Slicelet, h http.Handler, l net.Lis
 		log.WarnContext(shutdown, "http shutdown", "err", err)
 	}
 	if err := sl.Close(shutdown); err != nil {
-		log.WarnContext(shutdown, "close slicelet", "err", err)
+		log.WarnContext(shutdown, "close rangelet", "err", err)
 	}
 	return nil
 }

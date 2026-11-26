@@ -9,7 +9,7 @@ import (
 	"sync"
 
 	"github.com/reliant-labs/ranger/pkg/keyspace"
-	"github.com/reliant-labs/ranger/pkg/slicelet"
+	"github.com/reliant-labs/ranger/pkg/rangelet"
 )
 
 // OwnerHeader carries the address of the task that owns a key, on a 421
@@ -20,22 +20,22 @@ const OwnerHeader = "X-Ranger-Owner"
 const maxValueBytes = 1 << 20
 
 // kv is the sharded cache: an in-memory map that serves only the keys its
-// Slicelet says this task owns.
+// Rangelet says this task owns.
 type kv struct {
-	sl  *slicelet.Slicelet
+	sl  *rangelet.Rangelet
 	log *slog.Logger
 
 	mu   sync.RWMutex
 	data map[string][]byte
 }
 
-func newKV(sl *slicelet.Slicelet, log *slog.Logger) *kv {
+func newKV(sl *rangelet.Rangelet, log *slog.Logger) *kv {
 	k := &kv{sl: sl, log: log, data: make(map[string][]byte)}
 	sl.OnChange(k.onChange)
 	return k
 }
 
-// onChange is the Slicelet's onChangedSlices callback. A cache must forget
+// onChange is the Rangelet's ownership-change callback. A cache must forget
 // keys it no longer owns, or it would later serve stale values if the range
 // came back; a range lost and regained is reported as released and acquired
 // together for exactly that reason.

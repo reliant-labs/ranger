@@ -13,7 +13,7 @@
 // A runner reacts to three triggers (see runner):
 //
 //   - membership: a task joined, restarted, changed, drained, deregistered
-//     or went silent past task_ttl — the slices of departed tasks move at
+//     or went silent past task_ttl — the ranges of departed tasks move at
 //     once (balancer MembershipOnly), and a joiner triggers a full balance;
 //   - every rebalance_interval: a full, load-driven balance;
 //   - RequestRebalance: a full balance now.

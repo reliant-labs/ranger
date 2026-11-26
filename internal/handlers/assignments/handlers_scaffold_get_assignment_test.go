@@ -44,10 +44,10 @@ func dataplanePrincipal(jobID string) testkit.ClaimsOption {
 	})
 }
 
-func clerkPrincipal(jobID string) testkit.ClaimsOption {
+func routingPrincipal(jobID string) testkit.ClaimsOption {
 	return testkit.WithClaims(auth.Claims{
-		Role: "clerk", Roles: []string{"clerk"}, OrgID: jobID,
-		Credential: auth.APIKeyCredential("clerk5678"),
+		Role: "routing", Roles: []string{"routing"}, OrgID: jobID,
+		Credential: auth.APIKeyCredential("routing5678"),
 	})
 }
 
@@ -64,9 +64,9 @@ var principals = []struct {
 	{"dataplane for this job", []assignments.TestOption{assignments.WithPrincipal(dataplanePrincipal(testJobID))}, 0, connect.CodePermissionDenied},
 	{"dataplane for every job", []assignments.TestOption{assignments.WithPrincipal(dataplanePrincipal(""))}, 0, connect.CodePermissionDenied},
 	{"dataplane for another job", []assignments.TestOption{assignments.WithPrincipal(dataplanePrincipal("job-2"))}, connect.CodePermissionDenied, connect.CodePermissionDenied},
-	{"clerk for this job", []assignments.TestOption{assignments.WithPrincipal(clerkPrincipal(testJobID))}, 0, connect.CodePermissionDenied},
-	{"clerk for every job", []assignments.TestOption{assignments.WithPrincipal(clerkPrincipal(""))}, 0, connect.CodePermissionDenied},
-	{"clerk for another job", []assignments.TestOption{assignments.WithPrincipal(clerkPrincipal("job-2"))}, connect.CodePermissionDenied, connect.CodePermissionDenied},
+	{"routing for this job", []assignments.TestOption{assignments.WithPrincipal(routingPrincipal(testJobID))}, 0, connect.CodePermissionDenied},
+	{"routing for every job", []assignments.TestOption{assignments.WithPrincipal(routingPrincipal(""))}, 0, connect.CodePermissionDenied},
+	{"routing for another job", []assignments.TestOption{assignments.WithPrincipal(routingPrincipal("job-2"))}, connect.CodePermissionDenied, connect.CodePermissionDenied},
 	{"token without admin role", []assignments.TestOption{assignments.WithPrincipal(testkit.WithRoles("viewer"))}, connect.CodePermissionDenied, connect.CodePermissionDenied},
 	{"anonymous", []assignments.TestOption{assignments.WithoutPrincipal()}, connect.CodeUnauthenticated, connect.CodeUnauthenticated},
 }

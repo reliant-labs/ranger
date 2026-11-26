@@ -63,13 +63,13 @@ func (h *harness) expireLease(t *testing.T, jobID string) {
 	h.exec(t, `UPDATE job_leases SET expires_at = now() - interval '1 second' WHERE job_id = $1`, jobID)
 }
 
-// assignment builds a valid wire assignment with one slice per task, each
-// task serving the slice at its index.
+// assignment builds a valid wire assignment with one range per task, each
+// task serving the range at its index.
 func assignment(gen uint64, taskIDs ...string) *sharedv1.Assignment {
 	a := &sharedv1.Assignment{
 		Generation: gen,
 		Stats:      &sharedv1.AssignmentStats{Imbalance: 1.25, KeyChurn: 0.5, TotalLoad: 42, Balancer: "test-balancer", Reason: "test"},
-		Slices:     &sharedv1.SliceTable{},
+		Ranges:     &sharedv1.RangeTable{},
 	}
 	for i, id := range taskIDs {
 		a.Tasks = append(a.Tasks, &sharedv1.AssignedTask{TaskId: id, Incarnation: "inc", Address: fmt.Sprintf("10.0.0.%d:80", i)})
@@ -77,10 +77,10 @@ func assignment(gen uint64, taskIDs ...string) *sharedv1.Assignment {
 		if i > 0 {
 			delta = 1 << 61
 		}
-		a.Slices.StartDeltas = append(a.Slices.StartDeltas, delta)
-		a.Slices.ReplicaCounts = append(a.Slices.ReplicaCounts, 1)
-		a.Slices.ReplicaTasks = append(a.Slices.ReplicaTasks, uint32(i))
-		a.Slices.ReplicaSince = append(a.Slices.ReplicaSince, 0)
+		a.Ranges.StartDeltas = append(a.Ranges.StartDeltas, delta)
+		a.Ranges.ReplicaCounts = append(a.Ranges.ReplicaCounts, 1)
+		a.Ranges.ReplicaTasks = append(a.Ranges.ReplicaTasks, uint32(i))
+		a.Ranges.ReplicaSince = append(a.Ranges.ReplicaSince, 0)
 	}
 	return a
 }

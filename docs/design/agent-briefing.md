@@ -15,14 +15,14 @@ truth). Paper digest with the algorithm and constants:
   nested module `github.com/reliant-labs/ranger/gen` (go.work joins them).
 - Key space is 63-bit: keys in `[0, 2^63)`, `keyspace.Size = 1<<63` is the
   exclusive end. Default hash = low 63 bits of XXH64 seed 0.
-- Assignment = sorted slice starts (first = 0), replicas per slice. Go model:
-  `pkg/keyspace` (`Assignment`, `Slice`, `Replica{Task TaskID, Since}`,
+- Assignment = sorted range starts (first = 0), replicas per range. Go model:
+  `pkg/keyspace` (`Assignment`, `RangeAssignment`, `Replica{Task TaskID, Since}`,
   `Task`, `Range`, `RangeLoad`, `Find/Lookup/Validate/Clone/Overlay/KeyChurn/StampSince`,
   `ToProto/FromProto/LoadFromProto`). Use these; do not define parallel types.
 - Balancer contract: `pkg/balancer/balancer.go` (`Input`, `Result`,
   `Balancer`, `Params`, `Register/New/Names`, `Default = "weighted-move"`).
 - Wire API (already generated, in `gen/`):
-  - `proto/shared/v1/types.proto` → `sharedv1` (JobRef, Assignment, Slice, SliceReplica, AssignedTask, AssignmentStats, LoadReport, SliceLoad, enums HashFunction/ConsistencyMode/ReplicaState)
+  - `proto/shared/v1/types.proto` → `sharedv1` (JobRef, Assignment, RangeTable, AssignedTask, AssignmentStats, LoadReport, Range, enums HashFunction/ConsistencyMode/ReplicaState)
   - `proto/services/jobs/v1/jobs.proto` → `jobsv1` (Job entity w/ JobSpec JSONB + generated CRUD; GetJobStatus)
   - `proto/services/assignments/v1/assignments.proto` → `assignmentsv1` (GetAssignment, WatchAssignment server-stream, ListGenerations, RequestRebalance)
   - `proto/services/tasks/v1/tasks.proto` → `tasksv1` (Heartbeat, Deregister)
@@ -36,7 +36,7 @@ truth). Paper digest with the algorithm and constants:
   `reliant forge generate` (safe anytime; parallel runs queue on a lock — never delete `.forge/forge.lock`).
 - Iterate with `task test:short -- ./pkg/<pkg>/...` (or `./internal/<pkg>/...`). Never add `-count=1`/`-race`, never set GOCACHE.
   A test slower than ~2s calls `testkit.Slow(t, "<why>")` first.
-- Lint your slice: `reliant forge lint --scope <dir> --quiet` (verdict is the last line; never pipe through head).
+- Lint your changes: `reliant forge lint --scope <dir> --quiet` (verdict is the last line; never pipe through head).
 - Look up forge library APIs with `reliant forge project libraries <pkg>`; skills with `reliant forge skill load <name>`.
 - Long commands (> ~2 min): run in background + shell_wait.
 - Other agents work in this checkout at the same time. Touch only the files you own. Do not run `git checkout/stash/reset`, do not commit.

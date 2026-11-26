@@ -446,5 +446,5 @@ func (w *Watcher) apply(p *sharedv1.Assignment) {
 	if old == nil {
 		close(w.ready)
 	}
-	w.conn.Logger.Debug("assignment updated", "generation", a.Generation, "slices", len(a.Slices), "tasks", len(a.Tasks))
+	w.conn.Logger.Debug("assignment updated", "generation", a.Generation, "ranges", len(a.Ranges), "tasks", len(a.Tasks))
 }

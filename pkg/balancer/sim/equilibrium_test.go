@@ -157,13 +157,13 @@ func TestFingerprint(t *testing.T) {
 	if sim.Fingerprint(a) == sim.Fingerprint(tr.Bootstrap) {
 		t.Error("a changed assignment kept its fingerprint")
 	}
-	// Splitting a slice without moving keys keeps the fingerprint.
+	// Splitting a range without moving keys keeps the fingerprint.
 	split := a.Clone()
-	r := split.SliceRange(0)
+	r := split.Range(0)
 	mid := r.Start + r.Width()/2
-	s0 := split.Slices[0]
-	s1 := keyspace.Slice{Start: mid, Replicas: append([]keyspace.Replica(nil), s0.Replicas...)}
-	split.Slices = append([]keyspace.Slice{s0, s1}, split.Slices[1:]...)
+	s0 := split.Ranges[0]
+	s1 := keyspace.RangeAssignment{Start: mid, Replicas: append([]keyspace.Replica(nil), s0.Replicas...)}
+	split.Ranges = append([]keyspace.RangeAssignment{s0, s1}, split.Ranges[1:]...)
 	if err := split.Validate(); err != nil {
 		t.Fatal(err)
 	}

@@ -91,7 +91,7 @@ message JobSpec {
   // How tasks report liveness: "heartbeat" (default).
   string membership_source = 8;
   google.protobuf.Struct membership_source_params = 9;
-  // Where load comes from: "slicelet" (default), "prometheus", "none".
+  // Where load comes from: "rangelet" (default), "prometheus", "none".
   string load_source = 10;
   google.protobuf.Struct load_source_params = 11;
   shared.v1.ConsistencyMode consistency = 12;
@@ -115,6 +115,8 @@ message GetJobStatusResponse {
 
 // TaskStatus is one task as the control plane sees it.
 message TaskStatus {
+  reserved "slice_count";
+
   string task_id = 1;
   string incarnation = 2;
   string address = 3;
@@ -123,8 +125,8 @@ message TaskStatus {
   bool live = 6;
   bool draining = 7;
   google.protobuf.Timestamp last_heartbeat_at = 8;
-  // Slices and load assigned to the task in the current generation.
-  uint32 slice_count = 9;
+  // Ranges and load assigned to the task in the current generation.
+  uint32 range_count = 9;
   double load = 10;
 }
 

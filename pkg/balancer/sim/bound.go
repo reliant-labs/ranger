@@ -8,11 +8,11 @@ import (
 )
 
 // LowerBound is a lower bound on the imbalance any assignment of w's round
-// load over tasks can reach with at most maxReplicas replicas per slice,
+// load over tasks can reach with at most maxReplicas replicas per range,
 // counting only what no balancer can work around: a single key cannot be
 // split.
 //
-// The hottest key (Granular.HottestKey, h) lands in one slice whose load is
+// The hottest key (Granular.HottestKey, h) lands in one range whose load is
 // shared equally by its R = min(maxReplicas, len(tasks)) replicas, on R
 // distinct tasks. One of them has utilization at least h/R divided by its
 // capacity, so at best (the R largest tasks) the maximum utilization is

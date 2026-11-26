@@ -18,22 +18,22 @@ var epoch = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 // report is a report received age ago, ending then on the task's clock
 // (epoch standing for "now"): a task whose clock agrees with the database's
 // and whose heartbeats arrive at once.
-func report(task string, window time.Duration, age time.Duration, slices ...*sharedv1.SliceLoad) store.LoadReport {
+func report(task string, window time.Duration, age time.Duration, ranges ...*sharedv1.Range) store.LoadReport {
 	return store.LoadReport{
 		TaskID:      task,
 		WindowStart: epoch.Add(-age - window),
 		WindowEnd:   epoch.Add(-age),
 		Age:         age,
-		Report:      &sharedv1.LoadReport{Slices: slices},
+		Report:      &sharedv1.LoadReport{Ranges: ranges},
 	}
 }
 
-func sliceLoad(start, end uint64, load float64) *sharedv1.SliceLoad {
-	return &sharedv1.SliceLoad{Start: start, End: end, Load: load}
+func rangeLoad(start, end uint64, load float64) *sharedv1.Range {
+	return &sharedv1.Range{Start: start, End: end, Load: load}
 }
 
-func sliceLoadN(start, end uint64, load float64, samples uint64) *sharedv1.SliceLoad {
-	return &sharedv1.SliceLoad{Start: start, End: end, Load: load, Samples: samples}
+func rangeLoadN(start, end uint64, load float64, samples uint64) *sharedv1.Range {
+	return &sharedv1.Range{Start: start, End: end, Load: load, Samples: samples}
 }
 
 func liveTasks(ids ...string) []store.Task {
@@ -56,7 +56,7 @@ func sameLoads(t *testing.T, got, want []keyspace.RangeLoad) {
 	}
 }
 
-func TestSliceletLoad(t *testing.T) {
+func TestRangeletLoad(t *testing.T) {
 	tests := []struct {
 		name    string
 		env     loadsource.Env
@@ -68,8 +68,8 @@ func TestSliceletLoad(t *testing.T) {
 			name:  "normalizes to a rate",
 			tasks: liveTasks("a", "b"),
 			reports: []store.LoadReport{
-				report("a", 30*time.Second, 2*time.Second, sliceLoad(0, 100, 300)),
-				report("b", 30*time.Second, 2*time.Second, sliceLoad(100, 200, 60)),
+				report("a", 30*time.Second, 2*time.Second, rangeLoad(0, 100, 300)),
+				report("b", 30*time.Second, 2*time.Second, rangeLoad(100, 200, 60)),
 			},
 			want: []keyspace.RangeLoad{
 				{Range: keyspace.Range{Start: 0, End: 100}, Load: 10},
@@ -83,8 +83,8 @@ func TestSliceletLoad(t *testing.T) {
 			name:  "common divisor",
 			tasks: liveTasks("a", "b"),
 			reports: []store.LoadReport{
-				report("a", 10*time.Second, time.Second, sliceLoad(0, 100, 100)),
-				report("b", 30*time.Second, time.Second, sliceLoad(100, 200, 60)),
+				report("a", 10*time.Second, time.Second, rangeLoad(0, 100, 100)),
+				report("b", 30*time.Second, time.Second, rangeLoad(100, 200, 60)),
 			},
 			want: []keyspace.RangeLoad{
 				{Range: keyspace.Range{Start: 0, End: 100}, Load: 100.0 / 30},
@@ -95,8 +95,8 @@ func TestSliceletLoad(t *testing.T) {
 			name:  "dead tasks are dropped",
 			tasks: liveTasks("a"),
 			reports: []store.LoadReport{
-				report("a", time.Second, 0, sliceLoad(0, 10, 1)),
-				report("gone", time.Second, 0, sliceLoad(10, 20, 5)),
+				report("a", time.Second, 0, rangeLoad(0, 10, 1)),
+				report("gone", time.Second, 0, rangeLoad(10, 20, 5)),
 			},
 			want: []keyspace.RangeLoad{{Range: keyspace.Range{Start: 0, End: 10}, Load: 1}},
 		},
@@ -105,8 +105,8 @@ func TestSliceletLoad(t *testing.T) {
 			env:   loadsource.Env{LoadWindow: 5 * time.Minute},
 			tasks: liveTasks("a", "b"),
 			reports: []store.LoadReport{
-				report("a", time.Second, 4*time.Minute, sliceLoad(0, 10, 1)),
-				report("b", time.Second, 5*time.Minute, sliceLoad(10, 20, 5)),
+				report("a", time.Second, 4*time.Minute, rangeLoad(0, 10, 1)),
+				report("b", time.Second, 5*time.Minute, rangeLoad(10, 20, 5)),
 			},
 			want: []keyspace.RangeLoad{{Range: keyspace.Range{Start: 0, End: 10}, Load: 1}},
 		},
@@ -115,8 +115,8 @@ func TestSliceletLoad(t *testing.T) {
 			env:   loadsource.Env{MaxReportAge: 10 * time.Second},
 			tasks: liveTasks("a", "b"),
 			reports: []store.LoadReport{
-				report("a", time.Second, 9*time.Second, sliceLoad(0, 10, 1)),
-				report("b", time.Second, 11*time.Second, sliceLoad(10, 20, 5)),
+				report("a", time.Second, 9*time.Second, rangeLoad(0, 10, 1)),
+				report("b", time.Second, 11*time.Second, rangeLoad(10, 20, 5)),
 			},
 			want: []keyspace.RangeLoad{{Range: keyspace.Range{Start: 0, End: 10}, Load: 1}},
 		},
@@ -124,10 +124,10 @@ func TestSliceletLoad(t *testing.T) {
 			name:  "bad windows and nil reports are skipped",
 			tasks: liveTasks("a", "b", "c", "d"),
 			reports: []store.LoadReport{
-				report("a", 0, 0, sliceLoad(0, 10, 1)),
-				report("b", -time.Second, 0, sliceLoad(0, 10, 1)),
+				report("a", 0, 0, rangeLoad(0, 10, 1)),
+				report("b", -time.Second, 0, rangeLoad(0, 10, 1)),
 				{TaskID: "c", WindowStart: epoch, WindowEnd: epoch.Add(time.Second)},
-				report("d", time.Second, 0, sliceLoad(0, 10, 4)),
+				report("d", time.Second, 0, rangeLoad(0, 10, 4)),
 			},
 			want: []keyspace.RangeLoad{{Range: keyspace.Range{Start: 0, End: 10}, Load: 4}},
 		},
@@ -135,8 +135,8 @@ func TestSliceletLoad(t *testing.T) {
 			name:  "overlapping ranges are kept and malformed ranges dropped",
 			tasks: liveTasks("a", "b"),
 			reports: []store.LoadReport{
-				report("a", 2*time.Second, 0, sliceLoad(0, 10, 4), sliceLoad(20, 10, 9), sliceLoad(0, 5, -1)),
-				report("b", 2*time.Second, 0, sliceLoad(0, 10, 2)),
+				report("a", 2*time.Second, 0, rangeLoad(0, 10, 4), rangeLoad(20, 10, 9), rangeLoad(0, 5, -1)),
+				report("b", 2*time.Second, 0, rangeLoad(0, 10, 2)),
 			},
 			want: []keyspace.RangeLoad{
 				{Range: keyspace.Range{Start: 0, End: 10}, Load: 2},
@@ -155,7 +155,7 @@ func TestSliceletLoad(t *testing.T) {
 			}}
 			env := tc.env
 			env.Store = mock
-			src, err := loadsource.New("slicelet", nil, env)
+			src, err := loadsource.New("rangelet", nil, env)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -168,10 +168,10 @@ func TestSliceletLoad(t *testing.T) {
 	}
 }
 
-func TestSliceletErrors(t *testing.T) {
+func TestRangeletErrors(t *testing.T) {
 	t.Run("store error is wrapped", func(t *testing.T) {
 		boom := errors.New("boom")
-		src, err := loadsource.New("slicelet", nil, loadsource.Env{Store: &store.MockService{
+		src, err := loadsource.New("rangelet", nil, loadsource.Env{Store: &store.MockService{
 			ListLoadReportsFunc: func(context.Context, string, time.Duration) ([]store.LoadReport, error) { return nil, boom },
 		}})
 		if err != nil {
@@ -182,7 +182,7 @@ func TestSliceletErrors(t *testing.T) {
 		}
 	})
 	t.Run("nil store fails at load, not at construction", func(t *testing.T) {
-		src, err := loadsource.New("slicelet", nil, loadsource.Env{})
+		src, err := loadsource.New("rangelet", nil, loadsource.Env{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -205,15 +205,15 @@ func TestNoneLoad(t *testing.T) {
 
 // at is a report of task covering [end+length, end] seconds before now by the
 // database's clock (Age end).
-func at(task string, endAgo, length time.Duration, slices ...*sharedv1.SliceLoad) store.LoadReport {
-	return report(task, length, endAgo, slices...)
+func at(task string, endAgo, length time.Duration, ranges ...*sharedv1.Range) store.LoadReport {
+	return report(task, length, endAgo, ranges...)
 }
 
-// TestSliceletPlacementIgnoresDeliveryJitter: reports are placed by the
+// TestRangeletPlacementIgnoresDeliveryJitter: reports are placed by the
 // task's own clock, mapped onto the database's by its fastest delivery, so
 // heartbeats that arrived late (or a task whose clock is off) still cover
 // the window exactly.
-func TestSliceletPlacementIgnoresDeliveryJitter(t *testing.T) {
+func TestRangeletPlacementIgnoresDeliveryJitter(t *testing.T) {
 	r := keyspace.Range{Start: 0, End: 100}
 	env := loadsource.Env{LoadWindow: 2 * time.Second}
 	// Ten 200ms reports at 100/s (20 each). Task "a" is on time; task "b"
@@ -221,9 +221,9 @@ func TestSliceletPlacementIgnoresDeliveryJitter(t *testing.T) {
 	var rs []store.LoadReport
 	for i := range 10 {
 		end := time.Duration(i) * 200 * time.Millisecond
-		rs = append(rs, at("a", end, 200*time.Millisecond, sliceLoad(0, 100, 20)))
+		rs = append(rs, at("a", end, 200*time.Millisecond, rangeLoad(0, 100, 20)))
 		late := time.Duration(i%4) * 50 * time.Millisecond
-		b := at("b", end, 200*time.Millisecond, sliceLoad(100, 200, 20))
+		b := at("b", end, 200*time.Millisecond, rangeLoad(100, 200, 20))
 		b.Age -= late
 		b.WindowStart, b.WindowEnd = b.WindowStart.Add(7*time.Second), b.WindowEnd.Add(7*time.Second)
 		rs = append(rs, b)
@@ -239,7 +239,7 @@ func loadWith(t *testing.T, p loadsource.Params, env loadsource.Env, tasks []sto
 	env.Store = &store.MockService{ListLoadReportsFunc: func(context.Context, string, time.Duration) ([]store.LoadReport, error) {
 		return reports, nil
 	}}
-	src, err := loadsource.New("slicelet", p, env)
+	src, err := loadsource.New("rangelet", p, env)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -270,7 +270,7 @@ func totalSamples(loads []keyspace.RangeLoad, r keyspace.Range) float64 {
 	return s
 }
 
-func TestSliceletWindow(t *testing.T) {
+func TestRangeletWindow(t *testing.T) {
 	r1 := keyspace.Range{Start: 0, End: 100}
 	r2 := keyspace.Range{Start: 100, End: 200}
 	env := loadsource.Env{LoadWindow: 20 * time.Second}
@@ -279,7 +279,7 @@ func TestSliceletWindow(t *testing.T) {
 		// Four 5s reports at 10 req/s, newest ending now: 10/s.
 		var rs []store.LoadReport
 		for i := range 4 {
-			rs = append(rs, at("a", time.Duration(i)*5*time.Second, 5*time.Second, sliceLoad(0, 100, 50)))
+			rs = append(rs, at("a", time.Duration(i)*5*time.Second, 5*time.Second, rangeLoad(0, 100, 50)))
 		}
 		if got := total(loadWith(t, nil, env, liveTasks("a"), rs...), r1); math.Abs(got-10) > 1e-9 {
 			t.Errorf("rate %v, want 10", got)
@@ -290,9 +290,9 @@ func TestSliceletWindow(t *testing.T) {
 		// half of the one straddling its start (a report counts as uniform
 		// over its own duration), and none of the oldest.
 		rs := []store.LoadReport{
-			at("a", 0, 10*time.Second, sliceLoad(0, 100, 30)),
-			at("a", 10*time.Second, 20*time.Second, sliceLoad(0, 100, 50)),
-			at("a", 30*time.Second, 20*time.Second, sliceLoad(0, 100, 20)),
+			at("a", 0, 10*time.Second, rangeLoad(0, 100, 30)),
+			at("a", 10*time.Second, 20*time.Second, rangeLoad(0, 100, 50)),
+			at("a", 30*time.Second, 20*time.Second, rangeLoad(0, 100, 20)),
 		}
 		// Window [0, 20s]: all of the first (30), half of the second (25).
 		if got := total(loadWith(t, nil, env, liveTasks("a"), rs...), r1); math.Abs(got-55.0/20) > 1e-9 {
@@ -306,15 +306,15 @@ func TestSliceletWindow(t *testing.T) {
 		// ago for both. Per-task anchoring would read a as 7.5/s (it would
 		// include the latest 3s of the higher rate) against b's 6.75/s.
 		rs := []store.LoadReport{
-			at("a", 0, 5*time.Second, sliceLoad(0, 100, 50)),
-			at("a", 5*time.Second, 5*time.Second, sliceLoad(0, 100, 50)),
-			at("a", 10*time.Second, 5*time.Second, sliceLoad(0, 100, 25)),
-			at("a", 15*time.Second, 5*time.Second, sliceLoad(0, 100, 25)),
-			at("a", 20*time.Second, 5*time.Second, sliceLoad(0, 100, 25)),
-			at("b", 3*time.Second, 5*time.Second, sliceLoad(100, 200, 50)),
-			at("b", 8*time.Second, 5*time.Second, sliceLoad(100, 200, 35)),
-			at("b", 13*time.Second, 5*time.Second, sliceLoad(100, 200, 25)),
-			at("b", 18*time.Second, 5*time.Second, sliceLoad(100, 200, 25)),
+			at("a", 0, 5*time.Second, rangeLoad(0, 100, 50)),
+			at("a", 5*time.Second, 5*time.Second, rangeLoad(0, 100, 50)),
+			at("a", 10*time.Second, 5*time.Second, rangeLoad(0, 100, 25)),
+			at("a", 15*time.Second, 5*time.Second, rangeLoad(0, 100, 25)),
+			at("a", 20*time.Second, 5*time.Second, rangeLoad(0, 100, 25)),
+			at("b", 3*time.Second, 5*time.Second, rangeLoad(100, 200, 50)),
+			at("b", 8*time.Second, 5*time.Second, rangeLoad(100, 200, 35)),
+			at("b", 13*time.Second, 5*time.Second, rangeLoad(100, 200, 25)),
+			at("b", 18*time.Second, 5*time.Second, rangeLoad(100, 200, 25)),
 		}
 		got := loadWith(t, nil, env, liveTasks("a", "b"), rs...)
 		if a, b := total(got, r1), total(got, r2); math.Abs(a-6.75) > 1e-9 || math.Abs(b-6.75) > 1e-9 {
@@ -326,8 +326,8 @@ func TestSliceletWindow(t *testing.T) {
 		// window, so a's fresh data is not discarded wholesale; b, whose
 		// reports lie outside [20s, 40s] ago, contributes nothing.
 		rs := []store.LoadReport{
-			at("a", 20*time.Second, 20*time.Second, sliceLoad(0, 100, 100)),
-			at("b", 3*time.Minute, 20*time.Second, sliceLoad(100, 200, 100)),
+			at("a", 20*time.Second, 20*time.Second, rangeLoad(0, 100, 100)),
+			at("b", 3*time.Minute, 20*time.Second, rangeLoad(100, 200, 100)),
 		}
 		got := loadWith(t, nil, env, liveTasks("a", "b"), rs...)
 		if a, b := total(got, r1), total(got, r2); math.Abs(a-5) > 1e-9 || b != 0 {
@@ -337,10 +337,10 @@ func TestSliceletWindow(t *testing.T) {
 	t.Run("keys that moved mid-window add up", func(t *testing.T) {
 		// r1 at 6/s: on a for the older 12s, on b for the newest 8s.
 		rs := []store.LoadReport{
-			at("a", 8*time.Second, 12*time.Second, sliceLoad(0, 100, 72)),
-			at("a", 0, 8*time.Second, sliceLoad(100, 200, 8)),
-			at("b", 0, 8*time.Second, sliceLoad(0, 100, 48)),
-			at("b", 8*time.Second, 12*time.Second, sliceLoad(100, 200, 12)),
+			at("a", 8*time.Second, 12*time.Second, rangeLoad(0, 100, 72)),
+			at("a", 0, 8*time.Second, rangeLoad(100, 200, 8)),
+			at("b", 0, 8*time.Second, rangeLoad(0, 100, 48)),
+			at("b", 8*time.Second, 12*time.Second, rangeLoad(100, 200, 12)),
 		}
 		if got := total(loadWith(t, nil, env, liveTasks("a", "b"), rs...), r1); math.Abs(got-6) > 1e-9 {
 			t.Errorf("moved range rate %v, want 6", got)
@@ -351,9 +351,9 @@ func TestSliceletWindow(t *testing.T) {
 		// samples) and half of the second (50 load, 10 samples): 5 samples,
 		// not divided by the 20s duration like the rate.
 		rs := []store.LoadReport{
-			at("a", 0, 10*time.Second, sliceLoadN(0, 100, 30, 6)),
-			at("a", 10*time.Second, 20*time.Second, sliceLoadN(0, 100, 50, 10)),
-			at("a", 30*time.Second, 20*time.Second, sliceLoadN(0, 100, 20, 4)),
+			at("a", 0, 10*time.Second, rangeLoadN(0, 100, 30, 6)),
+			at("a", 10*time.Second, 20*time.Second, rangeLoadN(0, 100, 50, 10)),
+			at("a", 30*time.Second, 20*time.Second, rangeLoadN(0, 100, 20, 4)),
 		}
 		got := loadWith(t, nil, env, liveTasks("a"), rs...)
 		if s := totalSamples(got, r1); math.Abs(s-11) > 1e-9 {
@@ -364,15 +364,15 @@ func TestSliceletWindow(t *testing.T) {
 		}
 	})
 	t.Run("reports without samples stay unknown", func(t *testing.T) {
-		got := loadWith(t, nil, env, liveTasks("a"), at("a", 0, 10*time.Second, sliceLoad(0, 100, 30)))
+		got := loadWith(t, nil, env, liveTasks("a"), at("a", 0, 10*time.Second, rangeLoad(0, 100, 30)))
 		if s := totalSamples(got, r1); s != 0 {
 			t.Errorf("samples %v, want 0", s)
 		}
 	})
 	t.Run("window parameter overrides the default", func(t *testing.T) {
 		rs := []store.LoadReport{
-			at("a", 0, 5*time.Second, sliceLoad(0, 100, 50)),
-			at("a", 5*time.Second, 5*time.Second, sliceLoad(0, 100, 0)),
+			at("a", 0, 5*time.Second, rangeLoad(0, 100, 50)),
+			at("a", 5*time.Second, 5*time.Second, rangeLoad(0, 100, 0)),
 		}
 		got := total(loadWith(t, loadsource.Params{"window": "5s"}, env, liveTasks("a"), rs...), r1)
 		if math.Abs(got-10) > 1e-9 {
@@ -408,7 +408,7 @@ func TestLoadWindow(t *testing.T) {
 			t.Errorf("%s: LoadWindow = %v, %v; want %v (error %v)", tc.name, got, err, tc.want, tc.wantErr)
 		}
 	}
-	if _, err := loadsource.New("slicelet", loadsource.Params{"windw": "1m"}, loadsource.Env{}); err == nil {
+	if _, err := loadsource.New("rangelet", loadsource.Params{"windw": "1m"}, loadsource.Env{}); err == nil {
 		t.Error("a misspelled parameter was accepted")
 	}
 }

@@ -290,7 +290,7 @@ func TestMovesNoKeys(t *testing.T) {
 	mk := func(owners ...string) *keyspace.Assignment {
 		a := &keyspace.Assignment{Tasks: map[keyspace.TaskID]keyspace.Task{}}
 		for i, o := range owners {
-			a.Slices = append(a.Slices, keyspace.Slice{Start: uint64(i), Replicas: []keyspace.Replica{{Task: keyspace.TaskID(o)}}})
+			a.Ranges = append(a.Ranges, keyspace.RangeAssignment{Start: uint64(i), Replicas: []keyspace.Replica{{Task: keyspace.TaskID(o)}}})
 			a.Tasks[keyspace.TaskID(o)] = keyspace.Task{ID: keyspace.TaskID(o)}
 		}
 		return a
@@ -305,10 +305,10 @@ func TestMovesNoKeys(t *testing.T) {
 		t.Error("a changed owner reported as moving no keys")
 	}
 	if movesNoKeys(mk("a", "b"), mk("a", "b", "b")) {
-		t.Error("a changed slice count reported as moving no keys")
+		t.Error("a changed range count reported as moving no keys")
 	}
 	cut := mk("a", "b")
-	cut.Slices[1].Start = 99
+	cut.Ranges[1].Start = 99
 	if movesNoKeys(mk("a", "b"), cut) {
 		t.Error("a moved boundary reported as moving no keys")
 	}
@@ -386,7 +386,7 @@ func TestSlowLoadSourceDoesNotBlockDeparture(t *testing.T) {
 	}
 	last := lw.lastPublished()
 	if ownerSet(mustDecode(t, last))["c"] != 0 {
-		t.Error("the departed task still holds slices")
+		t.Error("the departed task still holds ranges")
 	}
 }
 

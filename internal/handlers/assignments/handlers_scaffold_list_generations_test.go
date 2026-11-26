@@ -73,8 +73,8 @@ func TestListGenerations_Summaries(t *testing.T) {
 	st := jobStore()
 	st.ListGenerationsFunc = func(context.Context, string, int, uint64) ([]store.AssignmentMeta, error) {
 		return []store.AssignmentMeta{
-			{Generation: 3, Leader: "replica-a", CreatedAt: created, Imbalance: 1.25, KeyChurn: 0.5, TotalLoad: 640, Balancer: "weighted-move", SliceCount: 8, TaskCount: 4, Reason: "rebalance"},
-			{Generation: 2, Leader: "replica-b", Imbalance: 1, SliceCount: 4, TaskCount: 2, Reason: "membership"},
+			{Generation: 3, Leader: "replica-a", CreatedAt: created, Imbalance: 1.25, KeyChurn: 0.5, TotalLoad: 640, Balancer: "weighted-move", RangeCount: 8, TaskCount: 4, Reason: "rebalance"},
+			{Generation: 2, Leader: "replica-b", Imbalance: 1, RangeCount: 4, TaskCount: 2, Reason: "membership"},
 		}, nil
 	}
 	resp, err := newClient(t, st, &distributor.MockService{}).ListGenerations(t.Context(), &pb.ListGenerationsRequest{Job: ref()})
@@ -88,7 +88,7 @@ func TestListGenerations_Summaries(t *testing.T) {
 	g := gens[0]
 	s := g.GetStats()
 	if g.GetLeader() != "replica-a" || !g.GetCreatedAt().AsTime().Equal(created) ||
-		s.GetImbalance() != 1.25 || s.GetKeyChurn() != 0.5 || s.GetSliceCount() != 8 || s.GetTaskCount() != 4 || s.GetReason() != "rebalance" ||
+		s.GetImbalance() != 1.25 || s.GetKeyChurn() != 0.5 || s.GetRangeCount() != 8 || s.GetTaskCount() != 4 || s.GetReason() != "rebalance" ||
 		s.GetTotalLoad() != 640 || s.GetBalancer() != "weighted-move" {
 		t.Errorf("summary = %v", g)
 	}

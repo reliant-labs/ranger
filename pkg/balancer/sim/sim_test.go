@@ -52,7 +52,7 @@ func run(t testing.TB, cfg sim.Config) *sim.Trace {
 
 // invariants checks, after every round, what the control plane relies on.
 // sim.Run already applies balancer.CheckResult to every call; this re-checks
-// the published assignment and the slices-per-task bounds.
+// the published assignment and the ranges-per-task bounds.
 func checkTrace(t *testing.T, tr *sim.Trace, cfg weightedmove.Config) {
 	t.Helper()
 	for _, r := range tr.Rounds {
@@ -62,8 +62,8 @@ func checkTrace(t *testing.T, tr *sim.Trace, cfg weightedmove.Config) {
 		if r.Churn < 0 || r.Churn > 1 || r.RepairChurn > r.Churn+1e-12 {
 			t.Fatalf("round %d: churn %v repair %v", r.Round, r.Churn, r.RepairChurn)
 		}
-		if r.Slices < 1 {
-			t.Fatalf("round %d: %d slices", r.Round, r.Slices)
+		if r.Ranges < 1 {
+			t.Fatalf("round %d: %d ranges", r.Round, r.Ranges)
 		}
 	}
 	if err := tr.Final.Validate(); err != nil {
@@ -110,7 +110,7 @@ func TestZipfWeightedMoveBeatsUniform(t *testing.T) {
 }
 
 func TestShiftingHotspotRecovers(t *testing.T) {
-	testkit.Slow(t, "32 rounds of 20 tasks x 150 slices x 2 balancers")
+	testkit.Slow(t, "32 rounds of 20 tasks x 150 ranges x 2 balancers")
 	// The hot range moves every 8 rounds; weighted-move must pull the
 	// imbalance back down within a few rounds each time; uniform never does.
 	const period = 8
@@ -141,7 +141,7 @@ func TestShiftingHotspotRecovers(t *testing.T) {
 }
 
 func TestChurnWithinBudget(t *testing.T) {
-	testkit.Slow(t, "three 20-round simulations with hundreds of slices per task")
+	testkit.Slow(t, "three 20-round simulations with hundreds of ranges per task")
 	cfg := weightedmove.DefaultConfig()
 	budget := cfg.MergeChurn + cfg.MoveChurn
 	for _, tc := range []struct {
@@ -157,7 +157,7 @@ func TestChurnWithinBudget(t *testing.T) {
 			tr := run(t, sim.Config{Balancer: wm(t, nil), Workload: tc.w, Tasks: tasksN(12), Rounds: 20, MaxReplicas: tc.maxR})
 			checkTrace(t, tr, cfg)
 			// A pure replica removal is budgeted at width x lost/|replicas| but
-			// shows up in key churn as a whole slice, so with replication the
+			// shows up in key churn as a whole range, so with replication the
 			// observed churn can be up to MaxReplicas times the budget.
 			limit := budget*float64(tc.maxR) + 1e-9
 			for _, r := range tr.Rounds {
@@ -198,8 +198,8 @@ func TestMembershipChurnAndOrphanRepair(t *testing.T) {
 			// After the joins the new tasks must end up carrying load.
 			final := tr.Final
 			for _, id := range []keyspace.TaskID{"t010", "t011", "t012", "t013"} {
-				if len(final.TaskSlices(id)) == 0 {
-					t.Errorf("joined task %s never got a slice", id)
+				if len(final.TaskRanges(id)) == 0 {
+					t.Errorf("joined task %s never got a range", id)
 				}
 			}
 			if _, ok := final.Tasks["t003"]; ok {
@@ -211,7 +211,7 @@ func TestMembershipChurnAndOrphanRepair(t *testing.T) {
 
 func TestMembershipOnlyMovesOnlyOrphans(t *testing.T) {
 	// Run a few full rounds to get a non-trivial assignment, then have tasks
-	// leave with MembershipOnly: only slices that lost a replica may change.
+	// leave with MembershipOnly: only ranges that lost a replica may change.
 	for _, maxR := range []int{1, 3} {
 		cfg := sim.Config{
 			Balancer: wm(t, nil), Workload: sim.Zipf(3000, 1.0, 0.05, 500), Tasks: tasksN(12), Rounds: 12, MaxReplicas: maxR,
@@ -234,7 +234,7 @@ func TestMembershipOnlyMovesOnlyOrphans(t *testing.T) {
 }
 
 func TestMembershipOnlyDirect(t *testing.T) {
-	// Direct, slice-by-slice check of the MembershipOnly contract.
+	// Direct, range-by-range check of the MembershipOnly contract.
 	b := wm(t, nil)
 	tasks := tasksN(8)
 	in := balancer.Input{Tasks: tasks, MinReplicas: 1, MaxReplicas: 2}
@@ -248,8 +248,8 @@ func TestMembershipOnlyDirect(t *testing.T) {
 	for c := 0; c < 50; c++ {
 		in.Previous = prev
 		in.Load = nil
-		for i := range prev.Slices {
-			in.Load = append(in.Load, keyspace.RangeLoad{Range: prev.SliceRange(i), Load: r.Float64() * 100})
+		for i := range prev.Ranges {
+			in.Load = append(in.Load, keyspace.RangeLoad{Range: prev.Range(i), Load: r.Float64() * 100})
 		}
 		in.MembershipOnly = true
 		live := tasksN(8)
@@ -271,11 +271,11 @@ func TestMembershipOnlyDirect(t *testing.T) {
 			t.Fatal(err)
 		}
 		a := res.Assignment
-		if len(a.Slices) != len(prev.Slices) {
-			t.Fatalf("case %d: slice count changed", c)
+		if len(a.Ranges) != len(prev.Ranges) {
+			t.Fatalf("case %d: range count changed", c)
 		}
-		for i, s := range prev.Slices {
-			if a.Slices[i].Start != s.Start {
+		for i, s := range prev.Ranges {
+			if a.Ranges[i].Start != s.Start {
 				t.Fatalf("case %d: boundary moved", c)
 			}
 			lost := false
@@ -284,12 +284,12 @@ func TestMembershipOnlyDirect(t *testing.T) {
 			}
 			if !lost {
 				for _, rep := range s.Replicas {
-					if !a.Slices[i].HasTask(rep.Task) {
-						t.Fatalf("case %d: slice %d changed though no replica left", c, i)
+					if !a.Ranges[i].HasTask(rep.Task) {
+						t.Fatalf("case %d: range %d changed though no replica left", c, i)
 					}
 				}
-				if len(a.Slices[i].Replicas) != len(s.Replicas) {
-					t.Fatalf("case %d: slice %d replica count changed", c, i)
+				if len(a.Ranges[i].Replicas) != len(s.Replicas) {
+					t.Fatalf("case %d: range %d replica count changed", c, i)
 				}
 			}
 		}
@@ -302,8 +302,8 @@ func TestMembershipOnlyDirect(t *testing.T) {
 	}
 }
 
-func TestSlicesPerTaskStayInBounds(t *testing.T) {
-	testkit.Slow(t, "30 rounds of 10 tasks with hundreds of slices per task")
+func TestRangesPerTaskStayInBounds(t *testing.T) {
+	testkit.Slow(t, "30 rounds of 10 tasks with hundreds of ranges per task")
 	cfg := weightedmove.DefaultConfig()
 	for _, tc := range []struct {
 		name string
@@ -318,24 +318,24 @@ func TestSlicesPerTaskStayInBounds(t *testing.T) {
 			tr := run(t, sim.Config{Balancer: wm(t, nil), Workload: tc.w, Tasks: tasksN(n), Rounds: 30, MaxReplicas: 2})
 			checkTrace(t, tr, cfg)
 			for _, r := range tr.Rounds {
-				per := float64(r.Slices) / float64(r.Tasks)
+				per := float64(r.Ranges) / float64(r.Tasks)
 				// Bootstrap starts at 50/task; splitting stops at the cap and
 				// merging at the floor.
-				if per > float64(cfg.SplitSlicesPerTask)+1e-9 {
-					t.Fatalf("round %d: %.1f slices/task exceeds the split cap %d", r.Round, per, cfg.SplitSlicesPerTask)
+				if per > float64(cfg.SplitRangesPerTask)+1e-9 {
+					t.Fatalf("round %d: %.1f ranges/task exceeds the split cap %d", r.Round, per, cfg.SplitRangesPerTask)
 				}
-				if per < float64(cfg.MergeSlicesPerTask)-1e-9 {
-					t.Fatalf("round %d: %.1f slices/task below the merge floor %d", r.Round, per, cfg.MergeSlicesPerTask)
+				if per < float64(cfg.MergeRangesPerTask)-1e-9 {
+					t.Fatalf("round %d: %.1f ranges/task below the merge floor %d", r.Round, per, cfg.MergeRangesPerTask)
 				}
 			}
 		})
 	}
 }
 
-func TestMaxTotalSlicesHoldsAcrossRuns(t *testing.T) {
-	testkit.Slow(t, "skewed 40-round runs under tight slice caps")
+func TestMaxTotalRangesHoldsAcrossRuns(t *testing.T) {
+	testkit.Slow(t, "skewed 40-round runs under tight range caps")
 	// However the workload pushes toward splitting, and however many tasks
-	// join, an assignment never exceeds max_total_slices (nor does the
+	// join, an assignment never exceeds max_total_ranges (nor does the
 	// balancer ever fail CheckResult, which sim.Run applies every round).
 	for _, tc := range []struct {
 		name string
@@ -348,16 +348,16 @@ func TestMaxTotalSlicesHoldsAcrossRuns(t *testing.T) {
 			t.Run(fmt.Sprintf("%s/%v", tc.name, maxTotal), func(t *testing.T) {
 				events := map[int]sim.Event{10: {Join: []keyspace.Task{{ID: "x1", Incarnation: "i1"}, {ID: "x2", Incarnation: "i1"}}}, 25: {Leave: []keyspace.TaskID{"t001"}}}
 				tr := run(t, sim.Config{
-					Balancer: wm(t, balancer.Params{"max_total_slices": maxTotal, "bootstrap_slices_per_task": 10.0, "merge_slices_per_task": 10.0}),
+					Balancer: wm(t, balancer.Params{"max_total_ranges": maxTotal, "bootstrap_ranges_per_task": 10.0, "merge_ranges_per_task": 10.0}),
 					Workload: tc.w, Tasks: tasksN(8), Rounds: 40, MaxReplicas: 2, Events: events,
 				})
 				checkTrace(t, tr, weightedmove.DefaultConfig())
-				if got := len(tr.Bootstrap.Slices); got > int(maxTotal) {
-					t.Errorf("bootstrap: %d slices over the cap %v", got, maxTotal)
+				if got := len(tr.Bootstrap.Ranges); got > int(maxTotal) {
+					t.Errorf("bootstrap: %d ranges over the cap %v", got, maxTotal)
 				}
 				for _, r := range tr.Rounds {
-					if r.Slices > int(maxTotal) {
-						t.Fatalf("round %d: %d slices over the cap %v", r.Round, r.Slices, maxTotal)
+					if r.Ranges > int(maxTotal) {
+						t.Fatalf("round %d: %d ranges over the cap %v", r.Round, r.Ranges, maxTotal)
 					}
 				}
 			})
@@ -389,12 +389,12 @@ func TestHeterogeneousCapacity(t *testing.T) {
 		t.Errorf("capacity-normalized imbalance %.3f", got)
 	}
 	// Big tasks carry about twice the load of small ones.
-	per := make([]float64, len(tr.Final.Slices))
+	per := make([]float64, len(tr.Final.Ranges))
 	w := sim.Zipf(10000, 0.8, 0.2, 1000)
 	for i := range per {
-		per[i] = w.Load(0, tr.Final.SliceRange(i))
+		per[i] = w.Load(0, tr.Final.Range(i))
 	}
-	loads := balancer.TaskLoads(tr.Final.Slices, per)
+	loads := balancer.TaskLoads(tr.Final.Ranges, per)
 	var big, small float64
 	for i, tk := range tasks {
 		if i < 5 {
@@ -415,7 +415,7 @@ func TestSinceContinuityAcrossRounds(t *testing.T) {
 	tr := run(t, cfg)
 	final := tr.Final
 	old := 0
-	for _, s := range final.Slices {
+	for _, s := range final.Ranges {
 		for _, r := range s.Replicas {
 			if r.Since < 1 || r.Since > final.Generation {
 				t.Fatalf("Since %d outside [1,%d]", r.Since, final.Generation)
