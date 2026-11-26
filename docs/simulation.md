@@ -215,12 +215,12 @@ of the key space, with at most one correction over the 0.5% steady threshold.
 
 | Phase                             | Rounds to target | Rounds to steady | Seconds to confirm steady |
 | --------------------------------- | ---------------- | ---------------- | ------------------------- |
-| Bootstrap skew                    | 2                | 1–5              | 6–10                      |
-| Hot keys move (`user:` → `acct:`) | 3–8              | 15–21            | 20–26                     |
-| One task leaves                   | 1–2              | 2–7              | 7–12                      |
+| Bootstrap skew                    | 2                | 1–3              | 6–8                       |
+| Hot keys move (`user:` → `acct:`) | 2–3              | 2–10             | 7–15                      |
+| One task leaves                   | 1                | 1–3              | 6–8                       |
 
 Five local runs with `-race` and `GOMAXPROCS=2` passed the tighter churn
-assertion. Final imbalance was 1.024–1.054; runs took 45–55 seconds each.
+assertion. Final imbalance was 1.021–1.055; runs took 31–39 seconds each.
 
 ## What the results say
 

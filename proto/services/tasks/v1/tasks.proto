@@ -22,6 +22,7 @@ service TasksService {
   // each call may carry a load report.
   rpc Heartbeat(HeartbeatRequest) returns (HeartbeatResponse) {
     option (forge.v1.method) = {
+      // Periodic reports are telemetry, not operator activity.
       activity: {none: "liveness and load telemetry sent every few seconds by every task; membership changes surface as assignment generations"}
     };
   }
@@ -30,6 +31,7 @@ service TasksService {
   // reassigned without waiting out the task TTL.
   rpc Deregister(DeregisterRequest) returns (DeregisterResponse) {
     option (forge.v1.method) = {
+      // Membership changes surface through assignment history.
       activity: {none: "a task leaving is recorded as the next assignment generation (reason membership)"}
     };
   }

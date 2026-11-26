@@ -35,6 +35,7 @@ service AssignmentsService {
   // of at the next interval.
   rpc RequestRebalance(RequestRebalanceRequest) returns (RequestRebalanceResponse) {
     option (forge.v1.method) = {
+      // Assignment history already records the outcome.
       activity: {none: "the outcome is recorded as an assignment generation with reason requested"}
     };
   }
