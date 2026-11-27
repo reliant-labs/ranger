@@ -1,5 +1,9 @@
 # Ranger
 
+<p align="center">
+  <img src="docs/assets/ranger-mascot.png" alt="Ranger mascot: a blue gopher dressed as a park ranger" width="300" />
+</p>
+
 Ranger is an open-source auto-sharder: it splits an application's key space
 into **ranges**, assigns the ranges to the application's server tasks, and keeps
 that assignment balanced against measured load while bounding how many keys
