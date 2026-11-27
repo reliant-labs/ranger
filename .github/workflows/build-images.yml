@@ -52,6 +52,9 @@ jobs:
         with:
           context: .
           target: production
+          # Refresh the base and APK metadata even if CI enables layer caching.
+          pull: true
+          no-cache-filters: production
           push: true
           tags: ${{ steps.image.outputs.name }}:${{ steps.image.outputs.tag }}
           build-args: |
