@@ -34,12 +34,12 @@
 #   gh secret set FORGE_CONTROL_PLANE_TOKEN
 # (The control plane refuses token minting to a CLI login: `forge cloud token
 # create` under `forge login` exits 9 with reason person_session_required.)
-name: Release
+name: Deploy to Reliant hosting (optional)
 
+# Distribution tags publish the self-hosted image through build-images.yml.
+# This separate workflow is only for operators who have configured hosting.
 on:
-  push:
-    tags: ["v*"] # a tag names WHAT a release is …
-  workflow_dispatch: # … and a human may re-drive any stage
+  workflow_dispatch:
     inputs:
       version:
         description: "Release version to cut and promote (e.g. v1.4.0)"
