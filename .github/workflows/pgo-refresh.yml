@@ -57,9 +57,9 @@ jobs:
       - name: No FORGE_OBS_TOKEN, nothing to pull
         if: env.FORGE_CONTROL_PLANE_TOKEN == ''
         run: echo "::notice::FORGE_OBS_TOKEN is not set, so there are no prod profiles to pull. Mint a token with deploy:read,obs:read and run gh secret set FORGE_OBS_TOKEN to turn this on."
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         if: env.FORGE_CONTROL_PLANE_TOKEN != ''
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         if: env.FORGE_CONTROL_PLANE_TOKEN != ''
         with:
           go-version-file: go.mod
