@@ -83,6 +83,29 @@ jobs:
           docker pull "$IMAGE"
           docker run --rm "$IMAGE" version
           echo "Published $IMAGE" >> "$GITHUB_STEP_SUMMARY"
+      - name: Install k3d for the registry smoke test
+        env:
+          K3D_VERSION: v5.9.0
+        run: |
+          set -euo pipefail
+          work=$(mktemp -d)
+          trap 'rm -rf "$work"' EXIT
+          cd "$work"
+          base="https://github.com/k3d-io/k3d/releases/download/$K3D_VERSION"
+          curl --retry 3 -fsSLO "$base/k3d-linux-amd64"
+          curl --retry 3 -fsSLO "$base/checksums.txt"
+          awk '$2 == "_dist/k3d-linux-amd64" {print $1, " k3d-linux-amd64"}' checksums.txt | sha256sum --check --strict
+          sudo install -m 0755 k3d-linux-amd64 /usr/local/bin/k3d
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.19.0
+      - uses: azure/setup-kubectl@v4
+        with:
+          version: v1.35.5
+      - name: Test the published digest in k3d
+        env:
+          RANGER_TEST_IMAGE: ${{ steps.image.outputs.name }}@${{ steps.push.outputs.digest }}
+        run: scripts/test-helm-k3d.sh
       - name: Install project-pinned Forge for vulnerability scanning
         run: |
           set -euo pipefail
