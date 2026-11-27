@@ -6,6 +6,7 @@ cd "$(dirname "$0")/.."
 cluster=${K3D_CLUSTER:-ranger-helm-$$}
 namespace=ranger
 image="ranger:helm-smoke-$cluster"
+source_image=${RANGER_TEST_IMAGE:-} # Optional registry digest; otherwise build this checkout.
 postgres=${POSTGRES_IMAGE:-postgres:16-alpine}
 work=$(mktemp -d "${TMPDIR:-/tmp}/ranger-helm.XXXXXX")
 pids=()
@@ -49,7 +50,12 @@ k3d cluster create "$cluster" "${subnet[@]}" --kubeconfig-update-default=false \
   --kubeconfig-switch-context=false --api-port "127.0.0.1:$api_port" --no-lb \
   --k3s-arg '--disable=traefik@server:*' --wait --timeout 180s
 k3d kubeconfig get "$cluster" > "$KUBECONFIG"
-docker build --provenance=false --target production -t "$image" .
+if [[ -n $source_image ]]; then
+  docker pull "$source_image"
+  docker tag "$source_image" "$image"
+else
+  docker build --provenance=false --target production -t "$image" .
+fi
 built=true
 platform=$(docker version --format '{{.Server.Os}}/{{.Server.Arch}}')
 docker image inspect "$postgres" >/dev/null 2>&1 || docker pull --platform "$platform" "$postgres"
