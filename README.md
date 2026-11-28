@@ -15,6 +15,8 @@ they own. It is a from-scratch reimplementation of Google's
 (Adya et al., OSDI 2016), as a Go service plus client/server SDKs, with
 Postgres as its only dependency. Apache-2.0.
 
+**Status: experimental.** Ranger balances range assignments, not application data. It does not replicate data or guarantee exclusive ownership during failover. See [Security](SECURITY.md) for the task credential trust boundary.
+
 ## Why not consistent hashing?
 
 Slicer's authors ran load-aware consistent hashing in production for 18

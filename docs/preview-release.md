@@ -23,6 +23,6 @@ Keep the repository and GHCR package private during rehearsal. A version tag tri
 
 ## Public launch decision
 
-Review the intended public tree and history separately. Removing private working notes from the current tree does not remove them from existing commits, pull requests, or Actions artifacts. Use a vetted fresh snapshot if private material must stay private; do not flip visibility on an unaudited repository. Review GHCR package visibility separately from repository visibility.
+Review the intended public tree, Git history, and pull requests before changing repository visibility. Removing working notes from the current tree does not remove them from history. Review GHCR package visibility separately from repository visibility.
 
 Describe this as experimental. Ranger provides eventual range affinity, not exclusive ownership or data replication. A job's task keys trust all task processes for that job. Clients with a cached assignment can keep routing during a Ranger outage; that cached assignment cannot route around a concurrent task failure until membership is reconciled. See [Security](../SECURITY.md).

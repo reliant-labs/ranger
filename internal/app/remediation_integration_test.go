@@ -1,10 +1,8 @@
 package app_test
 
-// End-to-end regressions for the v0.1 review (docs/review/v0.1-review.md):
-// a 1,500-task assignment delivered over the real stack (H1), a job deleted
-// and recreated under its name while watched and a history restored to an
-// older generation under a live leader (H2), and two processes heartbeating
-// under one task id (M1). They reuse the harness of
+// End-to-end regressions cover a 1,500-task assignment delivered over the real
+// stack, job recreation while clients watch, a history restore under a live
+// leader, and two processes heartbeating under one task ID. They reuse the harness of
 // controlplane_integration_test.go: real Postgres, the real composition
 // graph, the real SDK.
 
