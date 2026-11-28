@@ -171,8 +171,9 @@ CMD ["server"]
 # ── Production stage (default) ──
 FROM alpine:3.24 AS production
 
-# Named time zones must work without the builder's GOROOT zoneinfo archive.
-RUN apk --no-cache add ca-certificates tzdata
+# The base tag can lag security fixes already shipped by the Alpine branch.
+# Upgrade installed runtime packages, and include named zones and trusted CAs.
+RUN apk --no-cache upgrade && apk --no-cache add ca-certificates tzdata
 
 WORKDIR /app
 
