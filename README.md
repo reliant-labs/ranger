@@ -4,6 +4,8 @@
   <img src="docs/assets/ranger-mascot.png" alt="Ranger mascot: a blue gopher dressed as a park ranger" width="300" />
 </p>
 
+The Ranger mascot adapts the [Go gopher](https://go.dev/doc/gopher/), designed by Renée French and licensed [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The adaptation adds park-ranger clothing and accessories.
+
 Ranger is an open-source auto-sharder: it splits an application's key space
 into **ranges**, assigns the ranges to the application's server tasks, and keeps
 that assignment balanced against measured load while bounding how many keys
