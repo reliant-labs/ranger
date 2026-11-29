@@ -260,7 +260,7 @@ func (p *processor) unroutable(r *route, pol Policy, why reason, k keyspace.Key,
 }
 
 // key turns an extracted value into a range key: hashed with the job's hash,
-// or parsed as a 63-bit integer for a PREHASHED job. ok is false for an empty
+// or parsed as a 63-bit integer for a PREHASHED job (parsePrehashed). ok is false for an empty
 // value or an unparsable prehashed one.
 func (j *job) key(raw []byte) (keyspace.Key, bool) {
 	if len(raw) == 0 {
@@ -269,7 +269,19 @@ func (j *job) key(raw []byte) (keyspace.Key, bool) {
 	if !j.prehashed {
 		return keyspace.Hash(raw), true
 	}
-	n, err := strconv.ParseUint(string(raw), 0, 63)
+	return parsePrehashed(raw)
+}
+
+// parsePrehashed parses a PREHASHED key: decimal, or hexadecimal with a 0x
+// prefix, below 2^63. Nothing else: strconv's base-0 syntax would also take a
+// leading 0 as octal ("010" is 8), 0b/0o prefixes and underscores, so the
+// same digits an application means as decimal could route elsewhere.
+func parsePrehashed(raw []byte) (keyspace.Key, bool) {
+	s, base := string(raw), 10
+	if len(s) > 2 && s[0] == '0' && (s[1] == 'x' || s[1] == 'X') {
+		s, base = s[2:], 16
+	}
+	n, err := strconv.ParseUint(s, base, 63)
 	if err != nil {
 		return 0, false
 	}

@@ -2,11 +2,14 @@ package extproc
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -19,6 +22,7 @@ import (
 	"google.golang.org/grpc/test/bufconn"
 
 	"github.com/reliant-labs/ranger/pkg/keyspace"
+	"github.com/reliant-labs/ranger/pkg/rangerclient"
 	"github.com/reliant-labs/ranger/pkg/rangerclient/rangertest"
 	"github.com/reliant-labs/ranger/pkg/routing"
 )
@@ -59,6 +63,7 @@ func newHarness(t *testing.T) *harness {
 			cfg.ReportInterval = 50 * time.Millisecond // report load quickly
 			return routing.New(cfg)
 		},
+		CheckJob: func(context.Context, string, string) error { return nil }, // the fake has no JobsService
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -275,7 +280,7 @@ func TestAdminHandler(t *testing.T) {
 	h := newHarness(t)
 	ts := httptest.NewServer(h.srv.adminHandler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, "metrics\n")
-	})))
+	}), false))
 	defer ts.Close()
 	get := func(path string) (int, string) {
 		resp, err := http.Get(ts.URL + path) //nolint:noctx // test
@@ -299,6 +304,147 @@ func TestAdminHandler(t *testing.T) {
 	}
 	if code, body := get("/metrics"); code != 200 || body != "metrics\n" {
 		t.Fatalf("/metrics = %d %q", code, body)
+	}
+	if code, _ := get("/debug/pprof/"); code != 404 {
+		t.Fatalf("/debug/pprof/ without the pprof option = %d, want 404", code)
+	}
+	withPprof := httptest.NewServer(h.srv.adminHandler(nil, true))
+	defer withPprof.Close()
+	resp, err := http.Get(withPprof.URL + "/debug/pprof/") //nolint:noctx // test
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("/debug/pprof/ with the pprof option = %d", resp.StatusCode)
+	}
+}
+
+// stuckRouter never gets an assignment, like a job whose tasks never come.
+type stuckRouter struct{}
+
+func (stuckRouter) RouteKey(keyspace.Key) (routing.Route, bool) { return routing.Route{}, false }
+func (stuckRouter) Start(context.Context) error                 { return nil }
+func (stuckRouter) Ready(ctx context.Context) error             { <-ctx.Done(); return ctx.Err() }
+func (stuckRouter) Close()                                      {}
+func (stuckRouter) OnChange(func(old, cur *keyspace.Assignment)) func() {
+	return func() {}
+}
+
+func TestStartRefusesUnusableJob(t *testing.T) {
+	f, err := ParseFile([]byte(`
+jobs: [{name: test/job}, {name: test/missing}]
+routes: [{name: kv, job: test/job, key: [{header: x-k}]}, {name: m, job: test/missing, key: [{header: x-k}]}]`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fake := rangertest.New(t)
+	srv, err := New(Options{Routes: f, Ranger: fake.Config(), Logger: slog.New(slog.DiscardHandler),
+		CheckJob: func(_ context.Context, _, name string) error {
+			if name == "missing" {
+				return fmt.Errorf("%w: not_found: job not found", ErrJobUnusable)
+			}
+			return errors.New("connection refused") // transient: logged, not fatal
+		}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = srv.Start(testCtx(t))
+	if !errors.Is(err, ErrJobUnusable) || !strings.Contains(err.Error(), "test/missing") || strings.Contains(err.Error(), "test/job:") {
+		t.Fatalf("Start = %v, want ErrJobUnusable naming only test/missing", err)
+	}
+}
+
+func TestReadyDespiteOneStuckJob(t *testing.T) {
+	f, err := ParseFile([]byte(`
+jobs: [{name: test/job}, {name: test/stuck}]
+routes:
+  - {name: kv, job: test/job, match: {path_prefix: /kv/}, key: [{path_segment: 1}]}
+  - {name: st, job: test/stuck, match: {path_prefix: /st/}, key: [{path_segment: 1}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fake := rangertest.New(t)
+	srv, err := New(Options{
+		Routes: f, Ranger: fake.Config(), Logger: slog.New(slog.DiscardHandler), ReadyTimeout: 200 * time.Millisecond,
+		CheckJob: func(context.Context, string, string) error { return nil },
+		NewRouter: func(cfg routing.Config) (Router, error) {
+			if cfg.Job.Name == "stuck" {
+				return stuckRouter{}, nil
+			}
+			cfg.Picker = rendezvousPicker
+			return routing.New(cfg)
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := srv.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	fake.Publish(ipAssignment(1, "10.0.0.1:80"))
+	if err := srv.Ready(testCtx(t)); err != nil {
+		t.Fatalf("one stuck job kept the server unready: %v", err)
+	}
+	if w := srv.waiting(); len(w) != 1 || w[0] != "test/stuck" {
+		t.Fatalf("waiting = %v, want [test/stuck]", w)
+	}
+	if d := srv.proc.decide("", hdrs(":path", "/kv/k1"), nil); d.outcome != outcomeRouted || d.dest != "10.0.0.1:80" {
+		t.Fatalf("healthy job's route = %+v, want routed", d)
+	}
+	if d := srv.proc.decide("", hdrs(":path", "/st/k1"), nil); d.outcome != outcomeFallback || d.reason != reasonNoAssignment {
+		t.Fatalf("stuck job's route = %+v, want a fallback", d)
+	}
+	ts := httptest.NewServer(srv.adminHandler(nil, false))
+	defer ts.Close()
+	resp, err := http.Get(ts.URL + "/readyz") //nolint:noctx // test
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != 200 || !strings.Contains(string(b), "degraded") {
+		t.Fatalf("/readyz = %d %q, want 200 naming the degraded job", resp.StatusCode, b)
+	}
+}
+
+func TestJobChecker(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-API-Key") != "k" {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = io.WriteString(w, `{"code":"unauthenticated","message":"bad key"}`)
+			return
+		}
+		b, _ := io.ReadAll(r.Body)
+		switch {
+		case strings.Contains(string(b), `"missing"`):
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = io.WriteString(w, `{"code":"not_found","message":"job not found"}`)
+		case strings.Contains(string(b), `"busy"`):
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = io.WriteString(w, `{"code":"unavailable","message":"later"}`)
+		default:
+			_, _ = io.WriteString(w, `{}`)
+		}
+	}))
+	defer ts.Close()
+	check := newJobChecker(rangerclient.Config{Target: ts.URL, APIKey: "k"})
+	ctx := testCtx(t)
+	if err := check(ctx, "default", "kv"); err != nil {
+		t.Errorf("existing job: %v", err)
+	}
+	if err := check(ctx, "default", "missing"); !errors.Is(err, ErrJobUnusable) {
+		t.Errorf("missing job: %v, want ErrJobUnusable", err)
+	}
+	if err := check(ctx, "default", "busy"); err == nil || errors.Is(err, ErrJobUnusable) {
+		t.Errorf("unavailable control plane: %v, want a transient error", err)
+	}
+	bad := newJobChecker(rangerclient.Config{Target: ts.URL, APIKey: "wrong"})
+	if err := bad(ctx, "default", "kv"); !errors.Is(err, ErrJobUnusable) {
+		t.Errorf("bad key: %v, want ErrJobUnusable", err)
 	}
 }
 

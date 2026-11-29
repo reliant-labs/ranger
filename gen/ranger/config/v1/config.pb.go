@@ -808,19 +808,23 @@ func (x *RangerConfig) GetMaxLoadReporters() int32 {
 // route table (which jobs, how keys are extracted) is a file, routes_file,
 // because it is structured.
 type ExtprocConfig struct {
-	state           protoimpl.MessageState `protogen:"open.v1"`
-	ListenAddr      string                 `protobuf:"bytes,1,opt,name=listen_addr,json=listenAddr,proto3" json:"listen_addr,omitempty"`
-	AdminAddr       string                 `protobuf:"bytes,2,opt,name=admin_addr,json=adminAddr,proto3" json:"admin_addr,omitempty"`
-	RangerUrl       string                 `protobuf:"bytes,3,opt,name=ranger_url,json=rangerUrl,proto3" json:"ranger_url,omitempty"`
-	ApiKey          string                 `protobuf:"bytes,4,opt,name=api_key,json=apiKey,proto3" json:"api_key,omitempty"`
-	RoutesFile      string                 `protobuf:"bytes,5,opt,name=routes_file,json=routesFile,proto3" json:"routes_file,omitempty"`
-	TlsCertPath     string                 `protobuf:"bytes,6,opt,name=tls_cert_path,json=tlsCertPath,proto3" json:"tls_cert_path,omitempty"`
-	TlsKeyPath      string                 `protobuf:"bytes,7,opt,name=tls_key_path,json=tlsKeyPath,proto3" json:"tls_key_path,omitempty"`
-	ResolveInterval *durationpb.Duration   `protobuf:"bytes,8,opt,name=resolve_interval,json=resolveInterval,proto3" json:"resolve_interval,omitempty"`
-	LogLevel        string                 `protobuf:"bytes,9,opt,name=log_level,json=logLevel,proto3" json:"log_level,omitempty"`
-	OtlpEndpoint    string                 `protobuf:"bytes,10,opt,name=otlp_endpoint,json=otlpEndpoint,proto3" json:"otlp_endpoint,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	state                protoimpl.MessageState `protogen:"open.v1"`
+	ListenAddr           string                 `protobuf:"bytes,1,opt,name=listen_addr,json=listenAddr,proto3" json:"listen_addr,omitempty"`
+	AdminAddr            string                 `protobuf:"bytes,2,opt,name=admin_addr,json=adminAddr,proto3" json:"admin_addr,omitempty"`
+	RangerUrl            string                 `protobuf:"bytes,3,opt,name=ranger_url,json=rangerUrl,proto3" json:"ranger_url,omitempty"`
+	ApiKey               string                 `protobuf:"bytes,4,opt,name=api_key,json=apiKey,proto3" json:"api_key,omitempty"`
+	RoutesFile           string                 `protobuf:"bytes,5,opt,name=routes_file,json=routesFile,proto3" json:"routes_file,omitempty"`
+	TlsCertPath          string                 `protobuf:"bytes,6,opt,name=tls_cert_path,json=tlsCertPath,proto3" json:"tls_cert_path,omitempty"`
+	TlsKeyPath           string                 `protobuf:"bytes,7,opt,name=tls_key_path,json=tlsKeyPath,proto3" json:"tls_key_path,omitempty"`
+	ResolveInterval      *durationpb.Duration   `protobuf:"bytes,8,opt,name=resolve_interval,json=resolveInterval,proto3" json:"resolve_interval,omitempty"`
+	LogLevel             string                 `protobuf:"bytes,9,opt,name=log_level,json=logLevel,proto3" json:"log_level,omitempty"`
+	OtlpEndpoint         string                 `protobuf:"bytes,10,opt,name=otlp_endpoint,json=otlpEndpoint,proto3" json:"otlp_endpoint,omitempty"`
+	TlsClientCaPath      string                 `protobuf:"bytes,11,opt,name=tls_client_ca_path,json=tlsClientCaPath,proto3" json:"tls_client_ca_path,omitempty"`
+	AdminPprof           bool                   `protobuf:"varint,12,opt,name=admin_pprof,json=adminPprof,proto3" json:"admin_pprof,omitempty"`
+	MaxConcurrentStreams int32                  `protobuf:"varint,13,opt,name=max_concurrent_streams,json=maxConcurrentStreams,proto3" json:"max_concurrent_streams,omitempty"`
+	ReadyTimeout         *durationpb.Duration   `protobuf:"bytes,14,opt,name=ready_timeout,json=readyTimeout,proto3" json:"ready_timeout,omitempty"`
+	unknownFields        protoimpl.UnknownFields
+	sizeCache            protoimpl.SizeCache
 }
 
 func (x *ExtprocConfig) Reset() {
@@ -921,6 +925,34 @@ func (x *ExtprocConfig) GetOtlpEndpoint() string {
 		return x.OtlpEndpoint
 	}
 	return ""
+}
+
+func (x *ExtprocConfig) GetTlsClientCaPath() string {
+	if x != nil {
+		return x.TlsClientCaPath
+	}
+	return ""
+}
+
+func (x *ExtprocConfig) GetAdminPprof() bool {
+	if x != nil {
+		return x.AdminPprof
+	}
+	return false
+}
+
+func (x *ExtprocConfig) GetMaxConcurrentStreams() int32 {
+	if x != nil {
+		return x.MaxConcurrentStreams
+	}
+	return 0
+}
+
+func (x *ExtprocConfig) GetReadyTimeout() *durationpb.Duration {
+	if x != nil {
+		return x.ReadyTimeout
+	}
+	return nil
 }
 
 // SidecarConfig is `ranger sidecar`'s own surface: heartbeat-only membership
@@ -1271,7 +1303,7 @@ const file_ranger_config_v1_config_proto_rawDesc = "" +
 	"\x18prometheus_allowed_hosts\x18\x13 \x01(\tB\xc9\x02\x82\xce\x18\xc4\x02\n" +
 	"\x1fRANGER_PROMETHEUS_ALLOWED_HOSTS\x12\x1franger-prometheus-allowed-hosts*\xff\x01Comma-separated hosts (host or host:port) a job's prometheus load source may query besides the host of prometheus_url. A job's load_source_params url naming any other host is refused, so the control plane cannot be pointed at arbitrary internal addresses.R\x16prometheusAllowedHosts\x12\xc4\x03\n" +
 	"\x12max_load_reporters\x18\x14 \x01(\x05B\x95\x03\x82\xce\x18\x90\x03\n" +
-	"\x19RANGER_MAX_LOAD_REPORTERS\x12\x19ranger-max-load-reporters\x1a\x03256*\xd2\x02Most distinct router incarnations (reporter_id plus incarnation) that may have a load report inside load_report_max_age for one job; a new one past that is refused with ResourceExhausted, so a leaking proxy deployment cannot grow router_load_reports without bound. 0 means the default. Routers are told to report every heartbeat_interval.R\x10maxLoadReporters\"\x9c\x10\n" +
+	"\x19RANGER_MAX_LOAD_REPORTERS\x12\x19ranger-max-load-reporters\x1a\x03256*\xd2\x02Most distinct router incarnations (reporter_id plus incarnation) that may have a load report inside load_report_max_age for one job; a new one past that is refused with ResourceExhausted, so a leaking proxy deployment cannot grow router_load_reports without bound. 0 means the default. Routers are told to report every heartbeat_interval.R\x10maxLoadReporters\"\x9b\x1a\n" +
 	"\rExtprocConfig\x12\xc6\x01\n" +
 	"\vlisten_addr\x18\x01 \x01(\tB\xa4\x01\x82\xce\x18\x9f\x01\n" +
 	"\x1aRANGER_EXTPROC_LISTEN_ADDR\x12\vlisten-addr\x1a\x05:9002*mAddress the ext_proc gRPC server (envoy.service.ext_proc.v3.ExternalProcessor and grpc.health.v1) listens on.R\n" +
@@ -1300,7 +1332,16 @@ const file_ranger_config_v1_config_proto_rawDesc = "" +
 	"\x18RANGER_EXTPROC_LOG_LEVEL\x12\tlog-level\x1a\x04info*%Log level (debug, info, warn, error).R\blogLevel\x12\xc3\x01\n" +
 	"\rotlp_endpoint\x18\n" +
 	" \x01(\tB\x9d\x01\x82\xce\x18\x98\x01\n" +
-	"\x1cRANGER_EXTPROC_OTLP_ENDPOINT\x12\rotlp-endpoint*iOTLP endpoint for traces and metrics; empty exports nothing (the admin listener's /metrics still serves).R\fotlpEndpoint:\x15\xca\xc1\x18\x11\n" +
+	"\x1cRANGER_EXTPROC_OTLP_ENDPOINT\x12\rotlp-endpoint*iOTLP endpoint for traces and metrics; empty exports nothing (the admin listener's /metrics still serves).R\fotlpEndpoint\x12\xad\x02\n" +
+	"\x12tls_client_ca_path\x18\v \x01(\tB\xff\x01\x82\xce\x18\xfa\x01\n" +
+	"\x1cRANGER_EXTPROC_TLS_CLIENT_CA\x12\rtls-client-ca*\xca\x01PEM CA bundle; with tls_cert_path and tls_key_path set, the ext_proc listener requires and verifies a client certificate signed by it (mutual TLS), so only Envoys holding such a certificate can call it.R\x0ftlsClientCaPath\x12\xe8\x01\n" +
+	"\vadmin_pprof\x18\f \x01(\bB\xc6\x01\x82\xce\x18\xc1\x01\n" +
+	"\x1aRANGER_EXTPROC_ADMIN_PPROF\x12\vadmin-pprof\x1a\x05false*\x8e\x01Serve /debug/pprof on the admin listener. Off by default: profiles reveal memory contents and the admin port is often reachable on the pod IP.R\n" +
+	"adminPprof\x12\xbc\x02\n" +
+	"\x16max_concurrent_streams\x18\r \x01(\x05B\x85\x02\x82\xce\x18\x80\x02\n" +
+	"%RANGER_EXTPROC_MAX_CONCURRENT_STREAMS\x12\x16max-concurrent-streams\x1a\x041024*\xb8\x01Most ext_proc streams (in-flight requests) one Envoy connection may hold, 1 to 65536. Envoy opens another connection at the limit, so this bounds per-connection memory, not throughput.R\x14maxConcurrentStreams\x12\xa2\x03\n" +
+	"\rready_timeout\x18\x0e \x01(\v2\x19.google.protobuf.DurationB\xe1\x02\x82\xce\x18\xdc\x02\n" +
+	"\x1cRANGER_EXTPROC_READY_TIMEOUT\x12\rready-timeout\x1a\x0330s*\xa7\x02How long readiness waits for every job's first assignment. Past it the process is ready with the jobs it has; a job still waiting is logged as an error and reported by ranger_extproc_jobs_waiting, and its routes fall back. A job that does not exist or the key may not read fails startup instead.R\freadyTimeout:\x15\xca\xc1\x18\x11\n" +
 	"\x06ranger\x12\aextproc\"\x8e\x14\n" +
 	"\rSidecarConfig\x12`\n" +
 	"\n" +
@@ -1388,15 +1429,16 @@ var file_ranger_config_v1_config_proto_depIdxs = []int32{
 	4,  // 18: ranger.config.v1.RangerConfig.watch_keepalive_interval:type_name -> google.protobuf.Duration
 	4,  // 19: ranger.config.v1.RangerConfig.min_membership_publish_interval:type_name -> google.protobuf.Duration
 	4,  // 20: ranger.config.v1.ExtprocConfig.resolve_interval:type_name -> google.protobuf.Duration
-	4,  // 21: ranger.config.v1.SidecarConfig.app_ready_interval:type_name -> google.protobuf.Duration
-	4,  // 22: ranger.config.v1.SidecarConfig.app_unready_drain:type_name -> google.protobuf.Duration
-	4,  // 23: ranger.config.v1.SidecarConfig.drain_timeout:type_name -> google.protobuf.Duration
-	4,  // 24: ranger.config.v1.SidecarConfig.linger:type_name -> google.protobuf.Duration
-	25, // [25:25] is the sub-list for method output_type
-	25, // [25:25] is the sub-list for method input_type
-	25, // [25:25] is the sub-list for extension type_name
-	25, // [25:25] is the sub-list for extension extendee
-	0,  // [0:25] is the sub-list for field type_name
+	4,  // 21: ranger.config.v1.ExtprocConfig.ready_timeout:type_name -> google.protobuf.Duration
+	4,  // 22: ranger.config.v1.SidecarConfig.app_ready_interval:type_name -> google.protobuf.Duration
+	4,  // 23: ranger.config.v1.SidecarConfig.app_unready_drain:type_name -> google.protobuf.Duration
+	4,  // 24: ranger.config.v1.SidecarConfig.drain_timeout:type_name -> google.protobuf.Duration
+	4,  // 25: ranger.config.v1.SidecarConfig.linger:type_name -> google.protobuf.Duration
+	26, // [26:26] is the sub-list for method output_type
+	26, // [26:26] is the sub-list for method input_type
+	26, // [26:26] is the sub-list for extension type_name
+	26, // [26:26] is the sub-list for extension extendee
+	0,  // [0:26] is the sub-list for field type_name
 }
 
 func init() { file_ranger_config_v1_config_proto_init() }

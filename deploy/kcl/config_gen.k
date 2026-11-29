@@ -328,7 +328,7 @@ appConfigEnvMap = lambda c: AppConfig, config_secrets: [str] -> {str: str | forg
 }
 
 # forge:section schema ExtprocConfig
-# forge:hash=58041506d33eb7163ee356250d5bf4cf116bee7e9a27efc0e9c508ae1d6bbafc
+# forge:hash=347a42d59dd13fe4908a9f8175e933ca198e2c9d5c52020c9ee2e08c496da927
 schema ExtprocConfig:
     # Address the ext_proc gRPC server (envoy.service.ext_proc.v3.ExternalProcessor and grpc.health.v1) listens on.
     listen_addr: str = ":9002"
@@ -350,6 +350,14 @@ schema ExtprocConfig:
     log_level: str = "info"
     # OTLP endpoint for traces and metrics; empty exports nothing (the admin listener's /metrics still serves).
     otlp_endpoint: str = ""
+    # PEM CA bundle; with tls_cert_path and tls_key_path set, the ext_proc listener requires and verifies a client certificate signed by it (mutual TLS), so only Envoys holding such a certificate can call it.
+    tls_client_ca_path: str = ""
+    # Serve /debug/pprof on the admin listener. Off by default: profiles reveal memory contents and the admin port is often reachable on the pod IP.
+    admin_pprof: bool = False
+    # Most ext_proc streams (in-flight requests) one Envoy connection may hold, 1 to 65536. Envoy opens another connection at the limit, so this bounds per-connection memory, not throughput.
+    max_concurrent_streams: int = 1024
+    # How long readiness waits for every job's first assignment. Past it the process is ready with the jobs it has; a job still waiting is logged as an error and reported by ranger_extproc_jobs_waiting, and its routes fall back. A job that does not exist or the key may not read fails startup instead.
+    ready_timeout: str = "30s"
 
     check:
         listen_addr != "", "listen_addr = \"\" cannot reach the process: an empty RANGER_EXTPROC_LISTEN_ADDR counts as unset, so it would load the default \":9002\" — set a value, or pass --listen-addr= in the workload's args to make it empty"
@@ -357,6 +365,7 @@ schema ExtprocConfig:
         ranger_url != "", "ranger_url = \"\" cannot reach the process: an empty RANGER_URL counts as unset, so it would load the default \"http://localhost:8080\" — set a value, or pass --ranger= in the workload's args to make it empty"
         resolve_interval != "", "resolve_interval = \"\" cannot reach the process: an empty RANGER_EXTPROC_RESOLVE_INTERVAL counts as unset, so it would load the default \"30s\" — set a value"
         log_level != "", "log_level = \"\" cannot reach the process: an empty RANGER_EXTPROC_LOG_LEVEL counts as unset, so it would load the default \"info\" — set a value, or pass --log-level= in the workload's args to make it empty"
+        ready_timeout != "", "ready_timeout = \"\" cannot reach the process: an empty RANGER_EXTPROC_READY_TIMEOUT counts as unset, so it would load the default \"30s\" — set a value"
 
 # forge:section env-map extprocConfigEnvMap
 # forge:hash=e053be985c8f360b121fdb0c57828fe8fcb1666117f3aaa883eb78c9eed29cb8
@@ -411,7 +420,7 @@ extprocConfigEnvMap = lambda c: ExtprocConfig, config_secrets: [str] -> {str: st
         "extprocConfigEnvMap: config_secrets names ${[_n for _n in config_secrets if _n not in _sensitive]}, which is not a `sensitive` field of ExtprocConfig. Sensitive fields: ${sorted([_k for _k in _sensitive])}. Add `sensitive: true` to the field's (forge.v1.config) annotation in its config proto, or drop the name from this workload's config_secrets."
     {
         # forge:section extprocConfigEnvMap values (root)
-        # forge:hash=e446baf5b3f5a9e0df6b513fcba53e451323e27b598cec452c9f2de49e414db5
+        # forge:hash=3b910de96f0c2dceb97247e581a65d5a4853860f06881bb07e76f05a050d9523
         "RANGER_EXTPROC_LISTEN_ADDR" = c.listen_addr
         "RANGER_EXTPROC_ADMIN_ADDR" = c.admin_addr
         "RANGER_URL" = c.ranger_url
@@ -421,6 +430,10 @@ extprocConfigEnvMap = lambda c: ExtprocConfig, config_secrets: [str] -> {str: st
         "RANGER_EXTPROC_RESOLVE_INTERVAL" = c.resolve_interval
         "RANGER_EXTPROC_LOG_LEVEL" = c.log_level
         "RANGER_EXTPROC_OTLP_ENDPOINT" = c.otlp_endpoint
+        "RANGER_EXTPROC_TLS_CLIENT_CA" = c.tls_client_ca_path
+        "RANGER_EXTPROC_ADMIN_PPROF" = "true" if c.admin_pprof else "false"
+        "RANGER_EXTPROC_MAX_CONCURRENT_STREAMS" = str(c.max_concurrent_streams)
+        "RANGER_EXTPROC_READY_TIMEOUT" = c.ready_timeout
 
         # forge:section extprocConfigEnvMap values (end)
         # forge:hash=a86a51b7f4372008c0b301273e22732f217244dd5842d2b911a12caa5faa228c

@@ -69,6 +69,7 @@ routes:
 			cfg.ReportInterval = 5 * time.Second
 			return routing.New(cfg)
 		},
+		CheckJob: func(context.Context, string, string) error { return nil }, // the fake has no JobsService
 	})
 	if err != nil {
 		b.Fatal(err)

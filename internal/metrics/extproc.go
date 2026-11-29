@@ -3,6 +3,7 @@ package metrics
 import (
 	"context"
 	"errors"
+	"sync"
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
@@ -63,13 +64,25 @@ var (
 		Since:       "v0.2.0",
 	}
 
+	extprocJobsWaitingSpec = metrics.Spec{
+		Name:        "ranger_extproc_jobs_waiting",
+		Type:        metrics.Gauge,
+		Unit:        "{job}",
+		Description: "1 for each configured job ranger extproc has no assignment for yet (its routes fall back); 0 once it has one. Alert on any job stuck at 1.",
+		Attributes:  []metrics.Attribute{jobAttr},
+		Since:       "v0.2.0",
+	}
+
+	extprocWaitingMu sync.Mutex
+	extprocWaiting   = map[string]bool{}
+
 	extprocRequests metric.Int64Counter
 	extprocDuration metric.Float64Histogram
 	extprocStreams  metric.Int64UpDownCounter
 )
 
 func init() {
-	for _, s := range []metrics.Spec{extprocRequestsSpec, extprocDurationSpec, extprocStreamsSpec} {
+	for _, s := range []metrics.Spec{extprocRequestsSpec, extprocDurationSpec, extprocStreamsSpec, extprocJobsWaitingSpec} {
 		if err := metrics.Default().Describe(s); err != nil {
 			panic(err)
 		}
@@ -83,9 +96,33 @@ func init() {
 		metric.WithExplicitBucketBoundaries(extprocDurationSpec.Buckets...))
 	extprocStreams, err3 = meter.Int64UpDownCounter(extprocStreamsSpec.Name,
 		metric.WithUnit(extprocStreamsSpec.Unit), metric.WithDescription(extprocStreamsSpec.Description))
-	if err := errors.Join(err1, err2, err3); err != nil {
+	waiting, err4 := meter.Int64ObservableGauge(extprocJobsWaitingSpec.Name,
+		metric.WithUnit(extprocJobsWaitingSpec.Unit), metric.WithDescription(extprocJobsWaitingSpec.Description))
+	if err := errors.Join(err1, err2, err3, err4); err != nil {
 		panic(err)
 	}
+	if _, err := meter.RegisterCallback(func(_ context.Context, o metric.Observer) error {
+		extprocWaitingMu.Lock()
+		defer extprocWaitingMu.Unlock()
+		for job, w := range extprocWaiting {
+			v := int64(0)
+			if w {
+				v = 1
+			}
+			o.ObserveInt64(waiting, v, metric.WithAttributes(attribute.String("job", job)))
+		}
+		return nil
+	}, waiting); err != nil {
+		panic(err)
+	}
+}
+
+// SetExtprocJobWaiting records whether ranger extproc is still waiting for
+// job's first assignment.
+func SetExtprocJobWaiting(job string, waiting bool) {
+	extprocWaitingMu.Lock()
+	extprocWaiting[job] = waiting
+	extprocWaitingMu.Unlock()
 }
 
 // ExtprocOutcome is a precomputed (job, outcome, reason) attribute set.

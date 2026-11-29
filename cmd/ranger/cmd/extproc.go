@@ -3,8 +3,11 @@ package cmd
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
+	"errors"
 	"fmt"
 	"net"
+	"os"
 	"os/signal"
 	"syscall"
 
@@ -70,19 +73,20 @@ its key. The API key comes from RANGER_API_KEY only. See docs/envoy.md.`,
 					Logger: log,
 				},
 				ResolveInterval: cfg.GetResolveInterval().AsDuration(),
+				ReadyTimeout:    cfg.GetReadyTimeout().AsDuration(),
 				Logger:          log,
 			})
 			if err != nil {
 				return err
 			}
 
-			l := extproc.Listeners{Metrics: metricsHandler}
-			if cert, key := cfg.GetTlsCertPath(), cfg.GetTlsKeyPath(); cert != "" || key != "" {
-				pair, err := tls.LoadX509KeyPair(cert, key)
-				if err != nil {
-					return fmt.Errorf("extproc: load TLS key pair: %w", err)
-				}
-				l.TLS = &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12, NextProtos: []string{"h2"}}
+			streams := cfg.GetMaxConcurrentStreams()
+			if streams < 1 || streams > extproc.MaxConcurrentStreamsLimit {
+				return fmt.Errorf("extproc: --max-concurrent-streams %d must be between 1 and %d", streams, extproc.MaxConcurrentStreamsLimit)
+			}
+			l := extproc.Listeners{Metrics: metricsHandler, Pprof: cfg.GetAdminPprof(), MaxConcurrentStreams: uint32(streams)}
+			if l.TLS, err = extprocTLS(cfg.GetTlsCertPath(), cfg.GetTlsKeyPath(), cfg.GetTlsClientCaPath()); err != nil {
+				return err
 			}
 			var lc net.ListenConfig
 			if l.GRPC, err = lc.Listen(ctx, "tcp", cfg.GetListenAddr()); err != nil {
@@ -98,4 +102,33 @@ its key. The API key comes from RANGER_API_KEY only. See docs/envoy.md.`,
 	}
 	config.RegisterExtprocConfigFlags(c)
 	return c
+}
+
+// extprocTLS builds the ext_proc listener's TLS config: nil (plaintext h2c)
+// with no certificate, server TLS with one, and mutual TLS — a client
+// certificate signed by clientCA required and verified — with a client CA too.
+func extprocTLS(cert, key, clientCA string) (*tls.Config, error) {
+	if cert == "" && key == "" {
+		if clientCA != "" {
+			return nil, errors.New("extproc: --tls-client-ca needs --tls-cert and --tls-key")
+		}
+		return nil, nil
+	}
+	pair, err := tls.LoadX509KeyPair(cert, key)
+	if err != nil {
+		return nil, fmt.Errorf("extproc: load TLS key pair: %w", err)
+	}
+	c := &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12, NextProtos: []string{"h2"}}
+	if clientCA != "" {
+		pem, err := os.ReadFile(clientCA) //nolint:gosec // the operator names the CA bundle
+		if err != nil {
+			return nil, fmt.Errorf("extproc: read client CA: %w", err)
+		}
+		pool := x509.NewCertPool()
+		if !pool.AppendCertsFromPEM(pem) {
+			return nil, fmt.Errorf("extproc: %s holds no PEM certificate", clientCA)
+		}
+		c.ClientCAs, c.ClientAuth = pool, tls.RequireAndVerifyClientCert
+	}
+	return c, nil
 }

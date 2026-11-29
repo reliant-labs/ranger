@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -38,6 +39,10 @@ type resolver struct {
 
 	m    atomic.Pointer[map[string]string]
 	kick chan struct{}
+
+	passMu sync.Mutex
+	passes uint64        // completed passes
+	passed chan struct{} // closed and replaced when a pass completes
 }
 
 func newResolver(lookup lookupFunc, sources func() []string, interval time.Duration, log *slog.Logger) *resolver {
@@ -47,7 +52,7 @@ func newResolver(lookup lookupFunc, sources func() []string, interval time.Durat
 		}
 	}
 	r := &resolver{lookup: lookup, sources: sources, interval: max(interval, minResolveInterval), log: log,
-		kick: make(chan struct{}, 1)}
+		kick: make(chan struct{}, 1), passed: make(chan struct{})}
 	empty := map[string]string{}
 	r.m.Store(&empty)
 	return r
@@ -143,6 +148,38 @@ func (r *resolver) pass(ctx context.Context) {
 		}
 	}
 	r.m.Store(&next)
+	r.passMu.Lock()
+	r.passes++
+	close(r.passed)
+	r.passed = make(chan struct{})
+	r.passMu.Unlock()
+}
+
+// waitPass triggers a pass and waits until a pass that started after the
+// call has completed (so it saw the sources as they are now), or ctx ends.
+func (r *resolver) waitPass(ctx context.Context) error {
+	r.passMu.Lock()
+	target := r.passes + 2 // a pass in flight may predate the call; the one after it does not
+	r.passMu.Unlock()
+	r.trigger()
+	for {
+		r.passMu.Lock()
+		n, ch := r.passes, r.passed
+		r.passMu.Unlock()
+		if n >= target {
+			return nil
+		}
+		// A pass in flight when we triggered may consume the kick before
+		// reading the sources; ask again so a later pass runs.
+		if n == target-1 {
+			r.trigger()
+		}
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 }
 
 // pickIP prefers an IPv4 address, the family Envoy's DNS clusters resolve by

@@ -250,6 +250,35 @@ routes: [{name: r, job: p, key: [{header: x-k}]}]`, twoRanges(addrs), nil)
 	}
 }
 
+func TestParsePrehashed(t *testing.T) {
+	for _, tc := range []struct {
+		in   string
+		want uint64
+		ok   bool
+	}{
+		{"0", 0, true},
+		{"42", 42, true},
+		{"010", 10, true}, // decimal, never octal
+		{"0x10", 16, true},
+		{"0XfF", 255, true},
+		{"9223372036854775807", 1<<63 - 1, true},
+		{"9223372036854775808", 0, false}, // 2^63
+		{"0x8000000000000000", 0, false},
+		{"0b101", 0, false},
+		{"0o17", 0, false},
+		{"1_000", 0, false},
+		{"0x", 0, false},
+		{"-1", 0, false},
+		{"+1", 0, false},
+		{" 1", 0, false},
+	} {
+		got, ok := parsePrehashed([]byte(tc.in))
+		if ok != tc.ok || (ok && uint64(got) != tc.want) {
+			t.Errorf("parsePrehashed(%q) = %d, %v; want %d, %v", tc.in, got, ok, tc.want, tc.ok)
+		}
+	}
+}
+
 func TestDecideRecordsLoad(t *testing.T) {
 	fx := newProcFixture(t, `
 jobs: [{name: kv}]

@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/pprof"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -41,6 +42,32 @@ const (
 // per HTTP request Envoy is proxying) before closing them.
 const gracefulStopTimeout = 10 * time.Second
 
+const (
+	// DefaultReadyTimeout is how long the server waits for every job's first
+	// assignment before declaring itself ready anyway (see Options.ReadyTimeout).
+	DefaultReadyTimeout = 30 * time.Second
+	// DefaultMaxConcurrentStreams bounds the ext_proc streams (in-flight
+	// requests) one Envoy connection may hold. Envoy's connection pool opens
+	// another connection when it reaches the limit, so it bounds per-connection
+	// memory without capping throughput.
+	DefaultMaxConcurrentStreams = 1024
+	// MaxConcurrentStreamsLimit is the largest limit accepted.
+	MaxConcurrentStreamsLimit = 65536
+	// closeTimeout bounds Close: every Router flushes its last load report
+	// concurrently under this one deadline.
+	closeTimeout = 3 * time.Second
+	// checkJobTimeout bounds the startup check of one job.
+	checkJobTimeout = 10 * time.Second
+	// firstResolveTimeout bounds the wait for the first address resolution
+	// pass before readiness.
+	firstResolveTimeout = 10 * time.Second
+)
+
+// ErrJobUnusable is returned by Start when a configured job does not exist or
+// the API key may not read it: a configuration error no retry will fix, so
+// the process exits instead of starting degraded.
+var ErrJobUnusable = errors.New("extproc: configured job is unusable")
+
 // Router is what the server needs of a routing.Router; tests substitute a
 // fake.
 type Router interface {
@@ -66,6 +93,19 @@ type Options struct {
 	// Logger receives operational logs. Nil uses slog.Default().
 	Logger *slog.Logger
 
+	// ReadyTimeout bounds how long readiness waits for every job's first
+	// assignment. Past it the server is ready with the jobs it has, and each
+	// job still waiting is logged as an error and shown by the
+	// ranger_extproc_jobs_waiting gauge (its routes fall back meanwhile), so
+	// one job that never gets an assignment cannot keep routing off for the
+	// others. Zero means DefaultReadyTimeout; negative waits forever.
+	ReadyTimeout time.Duration
+	// CheckJob verifies at Start that a job exists and the key may read it;
+	// an error wrapping ErrJobUnusable fails Start, any other error is logged
+	// (the control plane may simply be unreachable: the Router retries). Nil
+	// checks with JobsService.GetJobStatus against Ranger.Target.
+	CheckJob func(ctx context.Context, namespace, name string) error
+
 	// NewRouter builds a job's Router. Nil uses routing.New with a
 	// rendezvous picker, so each key keeps to one replica.
 	NewRouter func(cfg routing.Config) (Router, error)
@@ -88,9 +128,15 @@ type Server struct {
 	resolver *resolver
 	health   *health.Server
 
-	readyMu  sync.Mutex
-	notReady map[string]bool // jobs without an assignment yet
-	ready    chan struct{}   // closed when every job has one
+	readyTimeout time.Duration
+	checkJob     func(ctx context.Context, namespace, name string) error
+
+	readyMu   sync.Mutex
+	notReady  map[string]bool // jobs without an assignment yet
+	allJobs   chan struct{}   // closed when every job has one
+	ready     chan struct{}   // closed when the server declared itself ready
+	isReady   bool            // ready was closed
+	closeOnce sync.Once
 }
 
 // New builds a Server from opts. It does not touch the network; Run (or
@@ -114,10 +160,19 @@ func New(opts Options) (*Server, error) {
 		}
 	}
 	s := &Server{
-		log:      log,
-		health:   health.NewServer(),
-		notReady: map[string]bool{},
-		ready:    make(chan struct{}),
+		log:          log,
+		health:       health.NewServer(),
+		readyTimeout: opts.ReadyTimeout,
+		checkJob:     opts.CheckJob,
+		notReady:     map[string]bool{},
+		allJobs:      make(chan struct{}),
+		ready:        make(chan struct{}),
+	}
+	if s.readyTimeout == 0 {
+		s.readyTimeout = DefaultReadyTimeout
+	}
+	if s.checkJob == nil {
+		s.checkJob = newJobChecker(opts.Ranger)
 	}
 	// A job reports load (the router load source) when any of its routes
 	// records load; that needs a proxy-role key.
@@ -182,9 +237,30 @@ func (s *Server) setReadiness(st healthpb.HealthCheckResponse_ServingStatus) {
 	s.health.SetServingStatus("", st)
 }
 
-// Start begins following every job's assignment and resolving task
-// addresses, in the background, until ctx ends. ctx must outlive the Server.
+// Start checks every configured job, then begins following every job's
+// assignment and resolving task addresses, in the background, until ctx
+// ends. ctx must outlive the Server. A job that does not exist or that the
+// key may not read fails Start with ErrJobUnusable.
 func (s *Server) Start(ctx context.Context) error {
+	var unusable []error
+	for _, j := range s.jobs {
+		ns, name, _ := parseJobName(j.name)
+		cctx, cancel := context.WithTimeout(ctx, checkJobTimeout)
+		err := s.checkJob(cctx, ns, name)
+		cancel()
+		switch {
+		case errors.Is(err, ErrJobUnusable):
+			unusable = append(unusable, fmt.Errorf("job %s: %w", j.name, err))
+		case err != nil:
+			s.log.WarnContext(ctx, "cannot check job at startup; following it anyway", "job", j.name, "error", err)
+		}
+	}
+	if len(unusable) > 0 {
+		return errors.Join(unusable...)
+	}
+	for _, j := range s.jobs {
+		metrics.SetExtprocJobWaiting(j.name, true)
+	}
 	for i, rt := range s.routers {
 		name := s.jobs[i].name
 		rt.OnChange(func(_, _ *keyspace.Assignment) { s.resolver.trigger() })
@@ -198,7 +274,41 @@ func (s *Server) Start(ctx context.Context) error {
 		}()
 	}
 	go s.resolver.run(ctx)
+	go s.becomeReady(ctx)
 	return nil
+}
+
+// becomeReady declares the server ready once every job has an assignment,
+// or ReadyTimeout has passed, and the task addresses those assignments name
+// have been resolved once — otherwise the first requests for host-named
+// tasks would all fall back.
+func (s *Server) becomeReady(ctx context.Context) {
+	var timeout <-chan time.Time
+	if s.readyTimeout > 0 {
+		t := time.NewTimer(s.readyTimeout)
+		defer t.Stop()
+		timeout = t.C
+	}
+	select {
+	case <-s.allJobs:
+	case <-timeout:
+		for _, name := range s.waiting() {
+			s.log.ErrorContext(ctx, "job still has no assignment; serving the other jobs, its routes fall back until it gets one",
+				"job", name, "waited", s.readyTimeout)
+		}
+	case <-ctx.Done():
+		return
+	}
+	rctx, cancel := context.WithTimeout(ctx, firstResolveTimeout)
+	_ = s.resolver.waitPass(rctx)
+	cancel()
+	s.readyMu.Lock()
+	defer s.readyMu.Unlock()
+	if ctx.Err() == nil && !s.isReady {
+		s.isReady = true
+		s.setReadiness(healthpb.HealthCheckResponse_SERVING)
+		close(s.ready)
+	}
 }
 
 func (s *Server) jobReady(name string) {
@@ -208,14 +318,15 @@ func (s *Server) jobReady(name string) {
 		return
 	}
 	delete(s.notReady, name)
+	metrics.SetExtprocJobWaiting(name, false)
 	s.log.Info("job has an assignment", "job", name)
 	if len(s.notReady) == 0 {
-		s.setReadiness(healthpb.HealthCheckResponse_SERVING)
-		close(s.ready)
+		close(s.allJobs)
 	}
 }
 
-// Ready blocks until every job has an assignment or ctx ends.
+// Ready blocks until the server is ready (every job has an assignment, or
+// Options.ReadyTimeout passed) or ctx ends.
 func (s *Server) Ready(ctx context.Context) error {
 	select {
 	case <-s.ready:
@@ -233,15 +344,29 @@ func (s *Server) waiting() []string {
 	for n := range s.notReady {
 		out = append(out, n)
 	}
+	slices.Sort(out)
 	return out
 }
 
-// Close stops following assignments; routing keeps working on the last
-// ones, but Close is meant for shutdown.
+// Close stops following assignments and flushes the last load reports;
+// routing keeps working on the last assignments, but Close is meant for
+// shutdown. The Routers close concurrently under one deadline (closeTimeout),
+// so many jobs do not add up their flush timeouts. Close is idempotent.
 func (s *Server) Close() {
-	for _, rt := range s.routers {
-		rt.Close()
-	}
+	s.closeOnce.Do(func() {
+		var wg sync.WaitGroup
+		for _, rt := range s.routers {
+			wg.Add(1)
+			go func() { defer wg.Done(); rt.Close() }()
+		}
+		done := make(chan struct{})
+		go func() { wg.Wait(); close(done) }()
+		select {
+		case <-done:
+		case <-time.After(closeTimeout):
+			s.log.Warn("routers did not close within the deadline; their last load reports may be lost", "timeout", closeTimeout)
+		}
+	})
 }
 
 // Register registers the ext_proc and health services on g.
@@ -310,10 +435,17 @@ type Listeners struct {
 	// Admin serves /healthz, /readyz, /metrics and /debug/pprof; nil serves
 	// no admin listener.
 	Admin net.Listener
-	// TLS, when set, makes GRPC serve TLS instead of plaintext HTTP/2.
+	// TLS, when set, makes GRPC serve TLS instead of plaintext HTTP/2; with
+	// ClientCAs and RequireAndVerifyClientCert it is mutual TLS.
 	TLS *tls.Config
 	// Metrics is served at /metrics on Admin when set.
 	Metrics http.Handler
+	// Pprof serves /debug/pprof on Admin. Off by default: profiles reveal
+	// memory contents, and the admin port is often reachable on the pod IP.
+	Pprof bool
+	// MaxConcurrentStreams bounds the streams one Envoy connection may hold;
+	// zero means DefaultMaxConcurrentStreams.
+	MaxConcurrentStreams uint32
 }
 
 // Run starts the server and serves until ctx ends, then stops gracefully:
@@ -323,12 +455,20 @@ func (s *Server) Run(ctx context.Context, l Listeners) error {
 	if l.GRPC == nil {
 		return errors.New("extproc: Listeners.GRPC is required")
 	}
+	maxStreams := l.MaxConcurrentStreams
+	switch {
+	case maxStreams == 0:
+		maxStreams = DefaultMaxConcurrentStreams
+	case maxStreams > MaxConcurrentStreamsLimit:
+		return fmt.Errorf("extproc: max concurrent streams %d exceeds %d", maxStreams, MaxConcurrentStreamsLimit)
+	}
 	if err := s.Start(ctx); err != nil {
 		return err
 	}
 	defer s.Close()
 
 	opts := []grpc.ServerOption{
+		grpc.MaxConcurrentStreams(maxStreams),
 		// Envoy keeps one long-lived HTTP/2 connection per worker and opens
 		// a stream per request; let it ping idle connections.
 		grpc.KeepaliveEnforcementPolicy(keepalive.EnforcementPolicy{MinTime: 5 * time.Second, PermitWithoutStream: true}),
@@ -344,14 +484,15 @@ func (s *Server) Run(ctx context.Context, l Listeners) error {
 	go func() { errc <- g.Serve(l.GRPC) }()
 	var admin *http.Server
 	if l.Admin != nil {
-		admin = &http.Server{Handler: s.adminHandler(l.Metrics), ReadHeaderTimeout: 5 * time.Second}
+		admin = &http.Server{Handler: s.adminHandler(l.Metrics, l.Pprof), ReadHeaderTimeout: 5 * time.Second}
 		go func() {
 			if err := admin.Serve(l.Admin); err != nil && !errors.Is(err, http.ErrServerClosed) {
 				errc <- err
 			}
 		}()
 	}
-	s.log.InfoContext(ctx, "ext_proc server listening", "grpc", l.GRPC.Addr().String(), "tls", l.TLS != nil)
+	s.log.InfoContext(ctx, "ext_proc server listening", "grpc", l.GRPC.Addr().String(), "tls", l.TLS != nil,
+		"mtls", l.TLS != nil && l.TLS.ClientAuth == tls.RequireAndVerifyClientCert, "max_concurrent_streams", maxStreams)
 
 	var err error
 	select {
@@ -374,26 +515,35 @@ func (s *Server) Run(ctx context.Context, l Listeners) error {
 	return err
 }
 
-// adminHandler serves the probes, metrics and pprof. Do not expose it
-// outside the pod: pprof reveals memory contents.
-func (s *Server) adminHandler(metricsHandler http.Handler) http.Handler {
+// adminHandler serves the probes, metrics and, when enabled, pprof (which
+// reveals memory contents: keep the admin port inside the pod network).
+func (s *Server) adminHandler(metricsHandler http.Handler, withPprof bool) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, "ok\n")
 	})
 	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, _ *http.Request) {
-		if w8 := s.waiting(); len(w8) > 0 {
+		s.readyMu.Lock()
+		ready := s.isReady
+		s.readyMu.Unlock()
+		w8 := s.waiting()
+		switch {
+		case !ready:
 			w.WriteHeader(http.StatusServiceUnavailable)
 			_, _ = io.WriteString(w, "waiting for an assignment: "+strings.Join(w8, ", ")+"\n")
-			return
+		case len(w8) > 0:
+			_, _ = io.WriteString(w, "ok (degraded; waiting for an assignment: "+strings.Join(w8, ", ")+")\n")
+		default:
+			_, _ = io.WriteString(w, "ok\n")
 		}
-		_, _ = io.WriteString(w, "ok\n")
 	})
 	if metricsHandler != nil {
 		mux.Handle("GET /metrics", metricsHandler)
 	}
-	mux.HandleFunc("/debug/pprof/", pprof.Index)
-	mux.HandleFunc("/debug/pprof/profile", pprof.Profile)
-	mux.HandleFunc("/debug/pprof/trace", pprof.Trace)
+	if withPprof {
+		mux.HandleFunc("/debug/pprof/", pprof.Index)
+		mux.HandleFunc("/debug/pprof/profile", pprof.Profile)
+		mux.HandleFunc("/debug/pprof/trace", pprof.Trace)
+	}
 	return mux
 }
