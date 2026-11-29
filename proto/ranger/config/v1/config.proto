@@ -722,3 +722,81 @@ message RangerConfig {
     description: "Comma-separated hosts (host or host:port) a job's prometheus load source may query besides the host of prometheus_url. A job's load_source_params url naming any other host is refused, so the control plane cannot be pointed at arbitrary internal addresses."
   }];
 }
+
+// ExtprocConfig is `ranger extproc`'s own surface: the Envoy ext_proc
+// endpoint picker (docs/design/envoy.md). It is loaded only by that command,
+// so the extproc process never sees the server's database credentials. The
+// route table (which jobs, how keys are extracted) is a file, routes_file,
+// because it is structured.
+message ExtprocConfig {
+  option (forge.v1.binary_config) = {
+    binary: "ranger"
+    command: ["extproc"]
+  };
+
+  string listen_addr = 1 [(forge.v1.config) = {
+    env_var: "RANGER_EXTPROC_LISTEN_ADDR"
+    flag: "listen-addr"
+    default_value: ":9002"
+    description: "Address the ext_proc gRPC server (envoy.service.ext_proc.v3.ExternalProcessor and grpc.health.v1) listens on."
+  }];
+
+  string admin_addr = 2 [(forge.v1.config) = {
+    env_var: "RANGER_EXTPROC_ADMIN_ADDR"
+    flag: "admin-addr"
+    default_value: ":9003"
+    description: "Address of the HTTP admin listener: /healthz, /readyz (every configured job has an assignment) and /metrics. Empty disables it."
+  }];
+
+  string ranger_url = 3 [(forge.v1.config) = {
+    env_var: "RANGER_URL"
+    flag: "ranger"
+    default_value: "http://localhost:8080"
+    description: "Base URL of the Ranger control plane the routers watch."
+  }];
+
+  string api_key = 4 [(forge.v1.config) = {
+    env_var: "RANGER_API_KEY"
+    sensitive: true
+    description: "API key for the control plane: a proxy-role key (reads assignments and reports load) scoped to the configured jobs. A routing-role key also works when no route records load."
+  }];
+
+  string routes_file = 5 [(forge.v1.config) = {
+    env_var: "RANGER_EXTPROC_ROUTES"
+    flag: "routes"
+    required: true
+    description: "Path of the YAML (or JSON) route table: the jobs to follow and, per route, how the key is extracted and what to do when routing is not possible."
+  }];
+
+  string tls_cert_path = 6 [(forge.v1.config) = {
+    env_var: "RANGER_EXTPROC_TLS_CERT"
+    flag: "tls-cert"
+    description: "PEM certificate for the ext_proc listener. With tls_key_path, the listener serves TLS; otherwise it serves plaintext HTTP/2 (h2c), the norm beside Envoy on loopback or a pod network."
+  }];
+
+  string tls_key_path = 7 [(forge.v1.config) = {
+    env_var: "RANGER_EXTPROC_TLS_KEY"
+    flag: "tls-key"
+    description: "PEM private key for tls_cert_path."
+  }];
+
+  google.protobuf.Duration resolve_interval = 8 [(forge.v1.config) = {
+    env_var: "RANGER_EXTPROC_RESOLVE_INTERVAL"
+    flag: "resolve-interval"
+    default_value: "30s"
+    description: "How often task addresses that are host names are re-resolved to IP:port (Envoy's clusters match endpoints by IP). Addresses are also resolved whenever an assignment arrives; IP literals are used as they are."
+  }];
+
+  string log_level = 9 [(forge.v1.config) = {
+    env_var: "RANGER_EXTPROC_LOG_LEVEL"
+    flag: "log-level"
+    default_value: "info"
+    description: "Log level (debug, info, warn, error)."
+  }];
+
+  string otlp_endpoint = 10 [(forge.v1.config) = {
+    env_var: "RANGER_EXTPROC_OTLP_ENDPOINT"
+    flag: "otlp-endpoint"
+    description: "OTLP endpoint for traces and metrics; empty exports nothing (the admin listener's /metrics still serves)."
+  }];
+}

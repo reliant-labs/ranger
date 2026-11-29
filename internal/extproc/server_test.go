@@ -1,0 +1,295 @@
+package extproc
+
+import (
+	"context"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	corev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
+	extprocv3 "github.com/envoyproxy/go-control-plane/envoy/service/ext_proc/v3"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
+	healthpb "google.golang.org/grpc/health/grpc_health_v1"
+	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/test/bufconn"
+
+	"github.com/reliant-labs/ranger/pkg/keyspace"
+	"github.com/reliant-labs/ranger/pkg/rangerclient/rangertest"
+)
+
+const serverRoutes = `
+jobs: [{name: test/job}]
+routes:
+  - name: kv
+    job: test/job
+    match: {path_prefix: /kv/}
+    key: [{path_segment: 1}]
+  - name: strict
+    job: test/job
+    key: [{header: x-key}]
+    on_missing_key: reject
+`
+
+// harness is a Server following a fake control plane, served over an
+// in-memory gRPC connection.
+type harness struct {
+	fake   *rangertest.Server
+	srv    *Server
+	client extprocv3.ExternalProcessorClient
+	health healthpb.HealthClient
+}
+
+func newHarness(t *testing.T) *harness {
+	t.Helper()
+	fake := rangertest.New(t)
+	f, err := ParseFile([]byte(serverRoutes))
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := New(Options{Routes: f, Ranger: fake.Config(), Logger: slog.New(slog.DiscardHandler), ResolveInterval: time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	if err := srv.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(srv.Close)
+
+	lis := bufconn.Listen(1 << 20)
+	g := grpc.NewServer()
+	srv.Register(g)
+	go func() { _ = g.Serve(lis) }()
+	t.Cleanup(g.Stop)
+	conn, err := grpc.NewClient("passthrough:///bufnet",
+		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return lis.DialContext(ctx) }),
+		grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	return &harness{fake: fake, srv: srv, client: extprocv3.NewExternalProcessorClient(conn), health: healthpb.NewHealthClient(conn)}
+}
+
+func testCtx(t *testing.T) context.Context {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	t.Cleanup(cancel)
+	return ctx
+}
+
+func headersReq(kv ...string) *extprocv3.ProcessingRequest {
+	return &extprocv3.ProcessingRequest{Request: &extprocv3.ProcessingRequest_RequestHeaders{
+		RequestHeaders: &extprocv3.HttpHeaders{Headers: &corev3.HeaderMap{Headers: hdrs(kv...)}, EndOfStream: true},
+	}}
+}
+
+// ipAssignment is an even split over tasks whose addresses are IP literals.
+func ipAssignment(gen uint64, ips ...string) *keyspace.Assignment {
+	ids := make([]string, len(ips))
+	for i := range ips {
+		ids[i] = string(rune('a' + i))
+	}
+	a := rangertest.Even(gen, gen, ids...)
+	for i, id := range ids {
+		t := a.Tasks[keyspace.TaskID(id)]
+		t.Address = ips[i]
+		a.Tasks[keyspace.TaskID(id)] = t
+	}
+	return a
+}
+
+func (h *harness) waitReady(t *testing.T) {
+	t.Helper()
+	if err := h.srv.Ready(testCtx(t)); err != nil {
+		t.Fatalf("server never became ready: %v", err)
+	}
+}
+
+func destOf(resp *extprocv3.ProcessingResponse) string {
+	for _, s := range resp.GetRequestHeaders().GetResponse().GetHeaderMutation().GetSetHeaders() {
+		if s.GetHeader().GetKey() == DestinationHeader {
+			return string(s.GetHeader().GetRawValue())
+		}
+	}
+	return ""
+}
+
+func TestProcessStream(t *testing.T) {
+	h := newHarness(t)
+	ctx := testCtx(t)
+
+	hc, err := h.health.Check(ctx, &healthpb.HealthCheckRequest{Service: HealthReadiness})
+	if err != nil || hc.GetStatus() != healthpb.HealthCheckResponse_NOT_SERVING {
+		t.Fatalf("readiness before any assignment = %v, %v; want NOT_SERVING", hc, err)
+	}
+	if hc, err := h.health.Check(ctx, &healthpb.HealthCheckRequest{Service: HealthLiveness}); err != nil || hc.GetStatus() != healthpb.HealthCheckResponse_SERVING {
+		t.Fatalf("liveness = %v, %v; want SERVING", hc, err)
+	}
+
+	// Before the first assignment a fallback route names no destination.
+	st, err := h.client.Process(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Send(headersReq(":path", "/kv/k1")); err != nil {
+		t.Fatal(err)
+	}
+	resp, err := st.Recv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := destOf(resp); d != "" {
+		t.Fatalf("destination before the first assignment = %q, want none", d)
+	}
+	_ = st.CloseSend()
+
+	h.fake.Publish(ipAssignment(1, "10.0.0.1:80", "10.0.0.2:80"))
+	h.waitReady(t)
+	for _, svc := range []string{HealthReadiness, extprocv3.ExternalProcessor_ServiceDesc.ServiceName, ""} {
+		if hc, err := h.health.Check(ctx, &healthpb.HealthCheckRequest{Service: svc}); err != nil || hc.GetStatus() != healthpb.HealthCheckResponse_SERVING {
+			t.Fatalf("health %q after the first assignment = %v, %v; want SERVING", svc, hc, err)
+		}
+	}
+
+	// One stream per request: headers, then (if configured) other phases,
+	// each acknowledged in order.
+	want := "10.0.0.1:80"
+	if uint64(keyspace.HashString("k1")) >= keyspace.Size/2 {
+		want = "10.0.0.2:80"
+	}
+	st, err = h.client.Process(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Send(headersReq(":path", "/kv/k1")); err != nil {
+		t.Fatal(err)
+	}
+	resp, err = st.Recv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := destOf(resp); d != want {
+		t.Fatalf("destination = %q, want %q", d, want)
+	}
+	others := []*extprocv3.ProcessingRequest{
+		{Request: &extprocv3.ProcessingRequest_RequestBody{RequestBody: &extprocv3.HttpBody{Body: []byte("x"), EndOfStream: true}}},
+		{Request: &extprocv3.ProcessingRequest_ResponseHeaders{ResponseHeaders: &extprocv3.HttpHeaders{}}},
+		{Request: &extprocv3.ProcessingRequest_ResponseBody{ResponseBody: &extprocv3.HttpBody{}}},
+		{Request: &extprocv3.ProcessingRequest_RequestTrailers{RequestTrailers: &extprocv3.HttpTrailers{}}},
+		{Request: &extprocv3.ProcessingRequest_ResponseTrailers{ResponseTrailers: &extprocv3.HttpTrailers{}}},
+	}
+	for _, r := range others {
+		if err := st.Send(r); err != nil {
+			t.Fatal(err)
+		}
+		resp, err := st.Recv()
+		if err != nil {
+			t.Fatalf("%T: %v", r.GetRequest(), err)
+		}
+		if resp.GetImmediateResponse() != nil || resp.GetResponse() == nil {
+			t.Fatalf("%T answered with %v, want a plain acknowledgement", r.GetRequest(), resp)
+		}
+	}
+	if err := st.CloseSend(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Recv(); err != io.EOF {
+		t.Fatalf("stream end = %v, want EOF", err)
+	}
+
+	// A route named by Envoy through stream metadata; an immediate response
+	// ends the stream.
+	st, err = h.client.Process(metadata.AppendToOutgoingContext(ctx, RouteMetadata, "strict"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Send(headersReq(":path", "/kv/k1")); err != nil {
+		t.Fatal(err)
+	}
+	resp, err = st.Recv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.GetImmediateResponse().GetStatus().GetCode() != 503 {
+		t.Fatalf("strict route without its key = %v, want an immediate 503", resp)
+	}
+	if _, err := st.Recv(); err != io.EOF {
+		t.Fatalf("after an immediate response the stream = %v, want EOF", err)
+	}
+
+	// The assignment moves; the next request follows it.
+	h.fake.Publish(ipAssignment(2, "10.0.0.7:80"))
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		st, err := h.client.Process(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := st.Send(headersReq(":path", "/kv/k1")); err != nil {
+			t.Fatal(err)
+		}
+		resp, err := st.Recv()
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = st.CloseSend()
+		if destOf(resp) == "10.0.0.7:80" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("destination never followed the new generation: %q", destOf(resp))
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	// Fail static: with the control plane gone, routing continues.
+	h.fake.Stop()
+	st, err = h.client.Process(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Send(headersReq(":path", "/kv/k1")); err != nil {
+		t.Fatal(err)
+	}
+	if resp, err := st.Recv(); err != nil || destOf(resp) != "10.0.0.7:80" {
+		t.Fatalf("with the control plane down: %v, %v; want the last assignment's owner", resp, err)
+	}
+}
+
+func TestAdminHandler(t *testing.T) {
+	h := newHarness(t)
+	ts := httptest.NewServer(h.srv.adminHandler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "metrics\n")
+	})))
+	defer ts.Close()
+	get := func(path string) (int, string) {
+		resp, err := http.Get(ts.URL + path) //nolint:noctx // test
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(b)
+	}
+	if code, body := get("/readyz"); code != 503 || body != "waiting for an assignment: test/job\n" {
+		t.Fatalf("/readyz before an assignment = %d %q", code, body)
+	}
+	if code, _ := get("/healthz"); code != 200 {
+		t.Fatalf("/healthz = %d", code)
+	}
+	h.fake.Publish(ipAssignment(1, "10.0.0.1:80"))
+	h.waitReady(t)
+	if code, _ := get("/readyz"); code != 200 {
+		t.Fatalf("/readyz after an assignment = %d", code)
+	}
+	if code, body := get("/metrics"); code != 200 || body != "metrics\n" {
+		t.Fatalf("/metrics = %d %q", code, body)
+	}
+}
