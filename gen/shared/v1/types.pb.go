@@ -272,9 +272,14 @@ type Assignment struct {
 	Generation uint64                 `protobuf:"varint,3,opt,name=generation,proto3" json:"generation,omitempty"`
 	CreatedAt  *timestamppb.Timestamp `protobuf:"bytes,4,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
 	// The tasks the ranges refer to, by index.
-	Tasks         []*AssignedTask  `protobuf:"bytes,5,rep,name=tasks,proto3" json:"tasks,omitempty"`
-	Stats         *AssignmentStats `protobuf:"bytes,7,opt,name=stats,proto3" json:"stats,omitempty"`
-	Ranges        *RangeTable      `protobuf:"bytes,8,opt,name=ranges,proto3" json:"ranges,omitempty"`
+	Tasks  []*AssignedTask  `protobuf:"bytes,5,rep,name=tasks,proto3" json:"tasks,omitempty"`
+	Stats  *AssignmentStats `protobuf:"bytes,7,opt,name=stats,proto3" json:"stats,omitempty"`
+	Ranges *RangeTable      `protobuf:"bytes,8,opt,name=ranges,proto3" json:"ranges,omitempty"`
+	// LEASED jobs: a random id minted for this publish. After a database
+	// restore one generation number can name two different assignments; a
+	// task reports the publish_id of the assignment it holds, and gets a lease
+	// only if the stored generation has that id. Empty for EVENTUAL jobs.
+	PublishId     string `protobuf:"bytes,11,opt,name=publish_id,json=publishId,proto3" json:"publish_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -356,6 +361,13 @@ func (x *Assignment) GetRanges() *RangeTable {
 		return x.Ranges
 	}
 	return nil
+}
+
+func (x *Assignment) GetPublishId() string {
+	if x != nil {
+		return x.PublishId
+	}
+	return ""
 }
 
 // AssignedTask is a task as an assignment refers to it.
@@ -776,7 +788,7 @@ const file_shared_v1_types_proto_rawDesc = "" +
 	"\x15shared/v1/types.proto\x12\tshared.v1\x1a\x1fgoogle/protobuf/timestamp.proto\":\n" +
 	"\x06JobRef\x12\x1c\n" +
 	"\tnamespace\x18\x01 \x01(\tR\tnamespace\x12\x12\n" +
-	"\x04name\x18\x02 \x01(\tR\x04name\"\xd8\x02\n" +
+	"\x04name\x18\x02 \x01(\tR\x04name\"\xf7\x02\n" +
 	"\n" +
 	"Assignment\x12\x15\n" +
 	"\x06job_id\x18\x01 \x01(\tR\x05jobId\x12#\n" +
@@ -788,7 +800,9 @@ const file_shared_v1_types_proto_rawDesc = "" +
 	"created_at\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\tcreatedAt\x12-\n" +
 	"\x05tasks\x18\x05 \x03(\v2\x17.shared.v1.AssignedTaskR\x05tasks\x120\n" +
 	"\x05stats\x18\a \x01(\v2\x1a.shared.v1.AssignmentStatsR\x05stats\x12-\n" +
-	"\x06ranges\x18\b \x01(\v2\x15.shared.v1.RangeTableR\x06rangesJ\x04\b\x06\x10\aJ\x04\b\t\x10\n" +
+	"\x06ranges\x18\b \x01(\v2\x15.shared.v1.RangeTableR\x06ranges\x12\x1d\n" +
+	"\n" +
+	"publish_id\x18\v \x01(\tR\tpublishIdJ\x04\b\x06\x10\aJ\x04\b\t\x10\n" +
 	"J\x04\b\n" +
 	"\x10\vR\tslices_v0R\x06slices\"w\n" +
 	"\fAssignedTask\x12\x17\n" +

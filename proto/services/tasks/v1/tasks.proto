@@ -74,6 +74,10 @@ message HeartbeatRequest {
   // assignment it serves from. A LEASED job refuses heartbeats without it
   // (FailedPrecondition), so an SDK that predates leases cannot join one.
   bool lease_aware = 12;
+  // The publish_id of the assignment the task holds (applied_generation's),
+  // empty when it holds none. A LEASED job grants a lease only if the stored
+  // generation applied_generation has this publish_id.
+  string applied_publish_id = 13;
 }
 
 message HeartbeatResponse {

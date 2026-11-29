@@ -20,7 +20,7 @@ import (
 )
 
 // forge:section MockService
-// forge:hash=6a41cf0b0d2c8d0901ca6ce39bec591ea440231ad979f12b9b39e4b99efc8dc9
+// forge:hash=ce964bff70b2eafd9699d932fb93c3ea71ee664450a5f10913267b6769f2f852
 
 // MockService is a test mock for the Service interface.
 //
@@ -38,6 +38,7 @@ type MockService struct {
 	LatestAssignmentFunc        func(context.Context, string) (*sharedv1.Assignment, AssignmentMeta, error)
 	GetAssignmentFunc           func(context.Context, string, uint64) (*sharedv1.Assignment, AssignmentMeta, error)
 	LatestGenerationFunc        func(context.Context, string) (uint64, error)
+	AssignmentMetaAtFunc        func(context.Context, string, uint64) (AssignmentMeta, error)
 	LatestAssignmentMetaFunc    func(context.Context, string) (AssignmentMeta, error)
 	LatestGenerationsFunc       func(context.Context, []string) (map[string]uint64, error)
 	ListGenerationsFunc         func(context.Context, string, int, uint64) ([]AssignmentMeta, error)
@@ -132,6 +133,15 @@ func (m *MockService) LatestGeneration(ctx context.Context, jobID string) (uint6
 		return m.LatestGenerationFunc(ctx, jobID)
 	}
 	return 0, contractkit.MockNotSet("MockService", "LatestGeneration")
+}
+
+// AssignmentMetaAt records the call and delegates to AssignmentMetaAtFunc when set.
+func (m *MockService) AssignmentMetaAt(ctx context.Context, jobID string, generation uint64) (AssignmentMeta, error) {
+	m.Recorder.Record("AssignmentMetaAt", ctx, jobID, generation)
+	if m.AssignmentMetaAtFunc != nil {
+		return m.AssignmentMetaAtFunc(ctx, jobID, generation)
+	}
+	return AssignmentMeta{}, contractkit.MockNotSet("MockService", "AssignmentMetaAt")
 }
 
 // LatestAssignmentMeta records the call and delegates to LatestAssignmentMetaFunc when set.

@@ -20,6 +20,7 @@ const testGap = 10500 * time.Millisecond
 // replica states, all active).
 func leasedAssignment(gen uint64, ids ...string) *sharedv1.Assignment {
 	a := assignment(gen, ids...)
+	a.PublishId = fmt.Sprintf("pid-%d", gen)
 	a.Ranges.ReplicaStates = make([]sharedv1.ReplicaState, len(a.Ranges.ReplicaTasks))
 	for i := range a.Ranges.ReplicaStates {
 		a.Ranges.ReplicaStates[i] = sharedv1.ReplicaState_REPLICA_STATE_LEASED_ACTIVE
@@ -575,5 +576,28 @@ func TestDeleteStaleTasksFenced(t *testing.T) {
 	stale.Epoch++
 	if _, err := h.st.DeleteStaleTasks(h.ctx, stale, time.Hour); !errors.Is(err, store.ErrFenced) {
 		t.Errorf("GC under another epoch = %v, want ErrFenced", err)
+	}
+}
+
+// TestPublishIDStored (design fix 25): a LEASED publish needs a publish_id,
+// which its metadata and AssignmentMetaAt return.
+func TestPublishIDStored(t *testing.T) {
+	h := newHarness(t)
+	job := h.seedJob(t, "", "kv", "")
+	lease := mustAcquire(t, h, job, "leader", time.Minute)
+	noID := leasedAssignment(1, "t")
+	noID.PublishId = ""
+	if _, err := h.st.PublishLeasedAssignment(h.ctx, lease, noID, 10, store.Fencing{Gap: testGap}); !errors.Is(err, store.ErrInvalid) {
+		t.Errorf("leased publish without a publish_id = %v, want ErrInvalid", err)
+	}
+	meta, err := h.st.PublishLeasedAssignment(h.ctx, lease, leasedAssignment(1, "t"), 10, store.Fencing{Gap: testGap})
+	if err != nil || meta.PublishID != "pid-1" {
+		t.Fatalf("publish meta = %+v, %v", meta, err)
+	}
+	if m, err := h.st.AssignmentMetaAt(h.ctx, job, 1); err != nil || m.PublishID != "pid-1" {
+		t.Errorf("AssignmentMetaAt(1) = %+v, %v", m, err)
+	}
+	if _, err := h.st.AssignmentMetaAt(h.ctx, job, 2); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("AssignmentMetaAt(2) = %v, want ErrNotFound", err)
 	}
 }

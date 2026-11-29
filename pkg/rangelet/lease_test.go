@@ -154,7 +154,9 @@ func TestLeasedAcknowledgesAtOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	base := len(srv.Heartbeats())
-	srv.Publish(leasedFor(2, sl.Incarnation(), keyspace.StateRevoking))
+	revoking := leasedFor(2, sl.Incarnation(), keyspace.StateRevoking)
+	revoking.PublishID = "pid-2"
+	srv.Publish(revoking)
 	hbs, err := srv.WaitHeartbeats(testCtx(t), base+1)
 	if err != nil {
 		t.Fatal(err)
@@ -163,8 +165,9 @@ func TestLeasedAcknowledgesAtOnce(t *testing.T) {
 	if !last.GetLeaseAware() {
 		t.Error("heartbeats must say lease_aware")
 	}
-	if last.GetAppliedGeneration() != 2 {
-		t.Errorf("the acknowledgement reports applied generation %d, want 2", last.GetAppliedGeneration())
+	if last.GetAppliedGeneration() != 2 || last.GetAppliedPublishId() != "pid-2" {
+		t.Errorf("the acknowledgement reports generation %d publish_id %q, want 2 and pid-2 (design fix 25)",
+			last.GetAppliedGeneration(), last.GetAppliedPublishId())
 	}
 }
 

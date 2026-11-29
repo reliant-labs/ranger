@@ -159,7 +159,7 @@ func keyspaceTasks(jobID string, tasks []store.Task) []keyspace.Task {
 		out = append(out, keyspace.Task{
 			ID:          keyspace.TaskID(t.TaskID),
 			Incarnation: keyspace.IncarnationDigest(jobID, keyspace.TaskID(t.TaskID), t.Incarnation),
-			Address: t.Address, Zone: t.Zone, Capacity: t.Capacity,
+			Address:     t.Address, Zone: t.Zone, Capacity: t.Capacity,
 		})
 	}
 	return out

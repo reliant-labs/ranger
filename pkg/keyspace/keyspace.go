@@ -210,6 +210,10 @@ type Assignment struct {
 	// it holds a lease. On the wire it is the presence of replica states,
 	// which a LEASED assignment always carries.
 	Leased bool
+	// PublishID is a random id a LEASED publish mints (empty otherwise): it
+	// tells apart two assignments that carry the same generation after a
+	// database restore.
+	PublishID string
 	// Tasks referenced by the ranges, by ID.
 	Tasks  map[TaskID]Task
 	Ranges []RangeAssignment

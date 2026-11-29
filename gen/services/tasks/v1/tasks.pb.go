@@ -105,9 +105,13 @@ type HeartbeatRequest struct {
 	// LEASED job only while it holds an unexpired lease covering the
 	// assignment it serves from. A LEASED job refuses heartbeats without it
 	// (FailedPrecondition), so an SDK that predates leases cannot join one.
-	LeaseAware    bool `protobuf:"varint,12,opt,name=lease_aware,json=leaseAware,proto3" json:"lease_aware,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	LeaseAware bool `protobuf:"varint,12,opt,name=lease_aware,json=leaseAware,proto3" json:"lease_aware,omitempty"`
+	// The publish_id of the assignment the task holds (applied_generation's),
+	// empty when it holds none. A LEASED job grants a lease only if the stored
+	// generation applied_generation has this publish_id.
+	AppliedPublishId string `protobuf:"bytes,13,opt,name=applied_publish_id,json=appliedPublishId,proto3" json:"applied_publish_id,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *HeartbeatRequest) Reset() {
@@ -222,6 +226,13 @@ func (x *HeartbeatRequest) GetLeaseAware() bool {
 		return x.LeaseAware
 	}
 	return false
+}
+
+func (x *HeartbeatRequest) GetAppliedPublishId() string {
+	if x != nil {
+		return x.AppliedPublishId
+	}
+	return ""
 }
 
 type HeartbeatResponse struct {
@@ -483,7 +494,7 @@ var File_services_tasks_v1_tasks_proto protoreflect.FileDescriptor
 
 const file_services_tasks_v1_tasks_proto_rawDesc = "" +
 	"\n" +
-	"\x1dservices/tasks/v1/tasks.proto\x12\x11services.tasks.v1\x1a\x14forge/v1/forge.proto\x1a\x1egoogle/protobuf/duration.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x15shared/v1/types.proto\"\xaa\x04\n" +
+	"\x1dservices/tasks/v1/tasks.proto\x12\x11services.tasks.v1\x1a\x14forge/v1/forge.proto\x1a\x1egoogle/protobuf/duration.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x15shared/v1/types.proto\"\xd8\x04\n" +
 	"\x10HeartbeatRequest\x12#\n" +
 	"\x03job\x18\x01 \x01(\v2\x11.shared.v1.JobRefR\x03job\x12\x17\n" +
 	"\atask_id\x18\x02 \x01(\tR\x06taskId\x12 \n" +
@@ -499,7 +510,8 @@ const file_services_tasks_v1_tasks_proto_rawDesc = "" +
 	"\n" +
 	"started_at\x18\v \x01(\v2\x1a.google.protobuf.TimestampR\tstartedAt\x12\x1f\n" +
 	"\vlease_aware\x18\f \x01(\bR\n" +
-	"leaseAware\x1a9\n" +
+	"leaseAware\x12,\n" +
+	"\x12applied_publish_id\x18\r \x01(\tR\x10appliedPublishId\x1a9\n" +
 	"\vLabelsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\x90\x02\n" +

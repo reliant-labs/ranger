@@ -112,3 +112,45 @@ func TestHeartbeatLeasedRegressedGetsNoLease(t *testing.T) {
 		t.Error("a task within the stored history gets its lease")
 	}
 }
+
+// TestHeartbeatLeasedRequiresStoredPublishID (design fix 25): after a
+// restore one generation number can name two assignments, so a lease is
+// granted only for the stored assignment of the reported generation.
+func TestHeartbeatLeasedRequiresStoredPublishID(t *testing.T) {
+	st := leasedJobStore()
+	st.LatestAssignmentMetaFunc = func(context.Context, string) (store.AssignmentMeta, error) {
+		return store.AssignmentMeta{Generation: 48, PublishID: "new-48"}, nil
+	}
+	st.AssignmentMetaAtFunc = func(_ context.Context, _ string, gen uint64) (store.AssignmentMeta, error) {
+		if gen == 40 {
+			return store.AssignmentMeta{Generation: 40, PublishID: "p-40"}, nil
+		}
+		return store.AssignmentMeta{}, store.ErrNotFound
+	}
+	st.HeartbeatFunc = func(context.Context, string, store.HeartbeatInput, *sharedv1.LoadReport) (store.HeartbeatResult, error) {
+		return store.HeartbeatResult{Task: store.Task{LeaseFence: 48}}, nil
+	}
+	for _, tc := range []struct {
+		name      string
+		gen       uint64
+		id        string
+		wantLease bool
+	}{
+		{"holds nothing yet", 0, "", true},
+		{"the stored latest", 48, "new-48", true},
+		{"the old history's gen 48", 48, "old-48", false},
+		{"a stored older generation", 40, "p-40", true},
+		{"an older generation with another id", 40, "x", false},
+		{"a pruned or unknown generation", 30, "p-30", false},
+	} {
+		req := validHeartbeat()
+		req.LeaseAware, req.AppliedGeneration, req.AppliedPublishId = true, tc.gen, tc.id
+		resp, err := newSvc(t, st).Heartbeat(adminCtx(t), req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := resp.GetLease() != nil; got != tc.wantLease {
+			t.Errorf("%s: lease granted = %v, want %v", tc.name, got, tc.wantLease)
+		}
+	}
+}

@@ -212,6 +212,8 @@ type AssignmentMeta struct {
 	TaskCount  int
 	Balancer   string
 	Reason     string
+	// PublishID is the LEASED publish's random id ("" for EVENTUAL).
+	PublishID string
 }
 
 // Lease is a job's leadership lease. Epoch fences writes: it changes whenever

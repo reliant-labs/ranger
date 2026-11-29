@@ -433,6 +433,10 @@
               "name": "ranges",
               "kind": "message",
               "type_name": "shared.v1.RangeTable"
+            },
+            {
+              "name": "publish_id",
+              "kind": "string"
             }
           ],
           "shared.v1.AssignmentStats": [
@@ -1458,6 +1462,11 @@
               "Name": "lease_aware",
               "ProtoType": "bool",
               "IsOptional": false
+            },
+            {
+              "Name": "applied_publish_id",
+              "ProtoType": "string",
+              "IsOptional": false
             }
           ],
           "HeartbeatResponse": [
@@ -1563,6 +1572,10 @@
             {
               "name": "lease_aware",
               "kind": "bool"
+            },
+            {
+              "name": "applied_publish_id",
+              "kind": "string"
             }
           ],
           "services.tasks.v1.HeartbeatResponse": [

@@ -67,6 +67,7 @@ func (a *Assignment) ToProto() (*sharedv1.Assignment, error) {
 		JobId:      a.JobID,
 		Job:        &sharedv1.JobRef{Namespace: a.Namespace, Name: a.JobName},
 		Generation: a.Generation,
+		PublishId:  a.PublishID,
 		Tasks:      tasks,
 		Ranges:     tbl,
 		Stats: &sharedv1.AssignmentStats{
@@ -159,6 +160,7 @@ func FromProto(p *sharedv1.Assignment) (*Assignment, error) {
 		JobName:    p.GetJob().GetName(),
 		Generation: p.GetGeneration(),
 		Leased:     leased,
+		PublishID:  p.GetPublishId(),
 		Tasks:      make(map[TaskID]Task, len(p.GetTasks())),
 		Ranges:     make([]RangeAssignment, n),
 	}

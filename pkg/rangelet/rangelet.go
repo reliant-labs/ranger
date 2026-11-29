@@ -661,6 +661,12 @@ func (s *Rangelet) heartbeat(ctx context.Context) (*tasksv1.HeartbeatResponse, e
 	// A lease runs from when the request was SENT (read just before it), so
 	// it ends before the control plane's record of it in real time.
 	sentAt := s.mono()
+	// The generation and publish_id of the held assignment, from one view.
+	var appliedGen uint64
+	var appliedID string
+	if v := s.view.Load(); v != nil {
+		appliedGen, appliedID = v.gen, v.assign.PublishID
+	}
 	resp, err := s.conn.Tasks.Heartbeat(callCtx, &tasksv1.HeartbeatRequest{
 		Job:               s.conn.Ref,
 		TaskId:            s.cfg.TaskID,
@@ -670,7 +676,8 @@ func (s *Rangelet) heartbeat(ctx context.Context) (*tasksv1.HeartbeatResponse, e
 		Zone:              s.cfg.Zone,
 		Labels:            s.cfg.Labels,
 		State:             state,
-		AppliedGeneration: s.Generation(),
+		AppliedGeneration: appliedGen,
+		AppliedPublishId:  appliedID,
 		Load:              report,
 		StartedAt:         timestamppb.New(s.startedAt),
 		LeaseAware:        true,

@@ -83,6 +83,11 @@ message Assignment {
   // Reserved for delta-encoded assignments (changes against a base
   // generation) on the watch stream.
   reserved 9, 10;
+  // LEASED jobs: a random id minted for this publish. After a database
+  // restore one generation number can name two different assignments; a
+  // task reports the publish_id of the assignment it holds, and gets a lease
+  // only if the stored generation has that id. Empty for EVENTUAL jobs.
+  string publish_id = 11;
 }
 
 // AssignedTask is a task as an assignment refers to it.

@@ -2,6 +2,8 @@ package assigner
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/base64"
 	"errors"
 	"log/slog"
 	"time"
@@ -182,6 +184,12 @@ func (r *runner) stepLeased(ctx context.Context, log *slog.Logger, job store.Job
 	}
 	next.Stats.KeyChurn = keyspace.KeyChurn(r.prev, next)
 	next.Stats.RangeCount, next.Stats.TaskCount, next.Stats.Reason = len(next.Ranges), len(next.Tasks), reason
+	pid, err := newPublishID()
+	if err != nil {
+		log.ErrorContext(ctx, "assigner: minting a publish id failed; nothing published", "error", err)
+		return nil
+	}
+	next.PublishID = pid
 	if err := next.Validate(); err != nil {
 		log.ErrorContext(ctx, "assigner: reconcile produced an invalid assignment; nothing published", "error", err)
 		return nil
@@ -195,8 +203,8 @@ func (r *runner) stepLeased(ctx context.Context, log *slog.Logger, job store.Job
 		Active:       activeIncarnations(next, tasks),
 		Gap:          st.LeaseGap,
 	}
-	ok, err := r.publishLeased(ctx, next, st.HistoryLimit, reason, f)
-	if err != nil || !ok {
+	published, err := r.publishLeased(ctx, next, st.HistoryLimit, reason, f)
+	if err != nil || !published {
 		return err
 	}
 	if startOver {
@@ -269,6 +277,17 @@ func (r *runner) leasedTarget(ctx context.Context, log *slog.Logger, job store.J
 		target = keyspace.PinInFlight(r.prev, target, current)
 	}
 	return target, reason, true
+}
+
+// newPublishID mints the random id a LEASED publish carries (design fix 25):
+// it tells apart two assignments with one generation number after a
+// database restore.
+func newPublishID() (string, error) {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(b[:]), nil
 }
 
 // activeIncarnations maps each task with an ACTIVE replica in a to the real

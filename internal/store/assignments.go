@@ -31,7 +31,7 @@ const (
 )
 
 const metaColumns = `job_id, generation, leader, epoch, created_at, imbalance, key_churn, total_load,
-	slice_count, task_count, balancer, reason`
+	slice_count, task_count, balancer, reason, COALESCE(publish_id, '')`
 
 // LatestAssignment returns the newest published generation of a job with its
 // metadata, or ErrNotFound when none has been published.
@@ -61,6 +61,20 @@ func (s *service) LatestGeneration(ctx context.Context, jobID string) (uint64, e
 		return 0, fmt.Errorf("store: latest generation %s: %w", jobID, err)
 	}
 	return uint64(gen), nil
+}
+
+// AssignmentMetaAt returns the metadata (no payload) of one retained
+// generation of a job, or ErrNotFound (never published, or pruned).
+func (s *service) AssignmentMetaAt(ctx context.Context, jobID string, generation uint64) (AssignmentMeta, error) {
+	if generation > math.MaxInt64 {
+		return AssignmentMeta{}, fmt.Errorf("%w: job %s generation %d", ErrNotFound, jobID, generation)
+	}
+	m, err := scanMeta(s.deps.DB.QueryRow(ctx, `SELECT `+metaColumns+` FROM assignments
+		WHERE job_id = $1 AND generation = $2`, jobID, int64(generation)))
+	if errors.Is(err, sql.ErrNoRows) {
+		return AssignmentMeta{}, fmt.Errorf("%w: job %s generation %d", ErrNotFound, jobID, generation)
+	}
+	return m, err
 }
 
 // LatestAssignmentMeta returns the metadata (no payload) of a job's newest
@@ -180,6 +194,9 @@ func (s *service) PublishLeasedAssignment(ctx context.Context, lease Lease, a *s
 	if ka, err := keyspace.FromProto(a); err != nil || !ka.Leased {
 		return AssignmentMeta{}, invalidf("a leased assignment carries only LEASED replica states (PENDING, REVOKING, LEASED_ACTIVE)")
 	}
+	if a.GetPublishId() == "" || len(a.GetPublishId()) > 64 {
+		return AssignmentMeta{}, invalidf("a leased assignment needs a publish_id of at most 64 bytes")
+	}
 	if f.Gap <= 0 || f.ExpectLatest > math.MaxInt64 {
 		return AssignmentMeta{}, invalidf("leased publish needs a positive lease gap and a valid expected generation")
 	}
@@ -250,11 +267,11 @@ func (s *service) publish(ctx context.Context, lease Lease, a *sharedv1.Assignme
 		}
 
 		row := s.deps.DB.QueryRow(ctx, `INSERT INTO assignments (job_id, generation, payload, imbalance, key_churn,
-				total_load, slice_count, task_count, balancer, reason, leader, epoch)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING `+metaColumns,
+				total_load, slice_count, task_count, balancer, reason, leader, epoch, publish_id)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, NULLIF($13, '')) RETURNING `+metaColumns,
 			lease.JobID, int64(a.GetGeneration()), payload, st.GetImbalance(), st.GetKeyChurn(),
 			finiteOrZero(st.GetTotalLoad()), rangeCount, taskCount, st.GetBalancer(), st.GetReason(),
-			lease.Holder, int64(lease.Epoch))
+			lease.Holder, int64(lease.Epoch), a.GetPublishId())
 		if meta, err = scanMeta(row); err != nil {
 			return err
 		}
@@ -394,7 +411,7 @@ func scanAssignment(r rowScanner, what string) (*sharedv1.Assignment, Assignment
 		gen, ep int64
 	)
 	err := r.Scan(&payload, &meta.JobID, &gen, &meta.Leader, &ep, &meta.CreatedAt, &meta.Imbalance,
-		&meta.KeyChurn, &meta.TotalLoad, &meta.RangeCount, &meta.TaskCount, &meta.Balancer, &meta.Reason)
+		&meta.KeyChurn, &meta.TotalLoad, &meta.RangeCount, &meta.TaskCount, &meta.Balancer, &meta.Reason, &meta.PublishID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, AssignmentMeta{}, fmt.Errorf("%w: assignment for %s", ErrNotFound, what)
 	}
@@ -420,7 +437,7 @@ func scanMeta(r rowScanner) (AssignmentMeta, error) {
 		gen, ep int64
 	)
 	if err := r.Scan(&m.JobID, &gen, &m.Leader, &ep, &m.CreatedAt, &m.Imbalance, &m.KeyChurn, &m.TotalLoad,
-		&m.RangeCount, &m.TaskCount, &m.Balancer, &m.Reason); err != nil {
+		&m.RangeCount, &m.TaskCount, &m.Balancer, &m.Reason, &m.PublishID); err != nil {
 		return AssignmentMeta{}, fmt.Errorf("store: read assignment meta: %w", err)
 	}
 	m.Generation, m.Epoch = uint64(gen), uint64(ep)

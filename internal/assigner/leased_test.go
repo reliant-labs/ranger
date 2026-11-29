@@ -76,6 +76,9 @@ func TestLeasedBootstrapWaitsOutQuarantine(t *testing.T) {
 	if !first.Leased {
 		t.Fatal("a LEASED job's assignment must be Leased")
 	}
+	if first.PublishID == "" {
+		t.Error("a LEASED publish must carry a publish_id (design fix 25)")
+	}
 	for id, sts := range states(first) {
 		if !allIn(sts, keyspace.StatePending) {
 			t.Errorf("during quarantine %s is %v, want all PENDING", id, sts)

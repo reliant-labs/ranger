@@ -124,12 +124,14 @@ func (s *Service) Heartbeat(
 	} else if res.FenceReached {
 		s.notifyJob(ctx, job.ID, store.JobEventHandoff)
 	}
-	// A task holding a generation above the stored history (a restored
-	// database) gets no lease, and the Rangelet drops the one it holds at a
-	// lease-less reply: restored rows have forgotten fences raised after the
-	// snapshot, so a grant now could cover a range another task was promoted
-	// on since (design fix 14).
-	if settings.Leased && !regressed {
+	// A task gets a lease only for an assignment that is in the stored
+	// history: one above it (a restored database, fix 14), or one whose
+	// publish_id the store does not have at that generation (a generation
+	// number reused after a restore, fix 25), gets none, and the Rangelet
+	// drops the lease it holds at a lease-less reply. Restored rows have
+	// forgotten fences raised after the snapshot, so a grant could otherwise
+	// cover a range another task was promoted on since.
+	if settings.Leased && !regressed && s.holdsStoredAssignment(ctx, job.ID, req, meta) {
 		resp.Lease = &pb.Lease{
 			ValidFor:      durationpb.New(settings.LeaseDuration),
 			MinGeneration: res.Task.LeaseFence,
@@ -137,6 +139,31 @@ func (s *Service) Heartbeat(
 		}
 	}
 	return resp, nil
+}
+
+// holdsStoredAssignment reports whether the assignment a heartbeat says it
+// holds is the stored one of that generation: same publish_id. A task that
+// holds none yet (applied generation 0) passes: it serves nothing until it
+// installs one, and its lease is fenced at the latest generation. latest is
+// the job's newest stored generation, read already; an older generation
+// costs one indexed read. A read error refuses the lease (fail closed: the
+// task retries at its next heartbeat).
+func (s *Service) holdsStoredAssignment(ctx context.Context, jobID string, req *pb.HeartbeatRequest, latest store.AssignmentMeta) bool {
+	gen := req.GetAppliedGeneration()
+	switch {
+	case gen == 0:
+		return true
+	case gen == latest.Generation:
+		return req.GetAppliedPublishId() == latest.PublishID
+	}
+	m, err := s.deps.Store.AssignmentMetaAt(ctx, jobID, gen)
+	if err != nil {
+		if !errors.Is(err, store.ErrNotFound) {
+			s.deps.Logger.WarnContext(ctx, "reading the held generation failed; no lease this heartbeat", "job_id", jobID, "generation", gen, "error", err)
+		}
+		return false
+	}
+	return req.GetAppliedPublishId() == m.PublishID
 }
 
 // notifyMembership wakes the job's leader. A failure is logged, not returned:
