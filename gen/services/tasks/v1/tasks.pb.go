@@ -100,7 +100,12 @@ type HeartbeatRequest struct {
 	// When this incarnation started. Orders incarnations of one task_id: a
 	// heartbeat from an incarnation that started before the registered one is
 	// refused as superseded, so a zombie process cannot flap the task.
-	StartedAt     *timestamppb.Timestamp `protobuf:"bytes,11,opt,name=started_at,json=startedAt,proto3" json:"started_at,omitempty"`
+	StartedAt *timestamppb.Timestamp `protobuf:"bytes,11,opt,name=started_at,json=startedAt,proto3" json:"started_at,omitempty"`
+	// True when the task honors leases (Lease below): it serves a key of a
+	// LEASED job only while it holds an unexpired lease covering the
+	// assignment it serves from. A LEASED job refuses heartbeats without it
+	// (FailedPrecondition), so an SDK that predates leases cannot join one.
+	LeaseAware    bool `protobuf:"varint,12,opt,name=lease_aware,json=leaseAware,proto3" json:"lease_aware,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -212,6 +217,13 @@ func (x *HeartbeatRequest) GetStartedAt() *timestamppb.Timestamp {
 	return nil
 }
 
+func (x *HeartbeatRequest) GetLeaseAware() bool {
+	if x != nil {
+		return x.LeaseAware
+	}
+	return false
+}
+
 type HeartbeatResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// When to heartbeat next.
@@ -222,7 +234,10 @@ type HeartbeatResponse struct {
 	LatestGeneration uint64 `protobuf:"varint,3,opt,name=latest_generation,json=latestGeneration,proto3" json:"latest_generation,omitempty"`
 	// True when a newer incarnation of this task_id is registered. The
 	// heartbeat was not applied; the process should stop serving and exit.
-	Superseded    bool `protobuf:"varint,4,opt,name=superseded,proto3" json:"superseded,omitempty"`
+	Superseded bool `protobuf:"varint,4,opt,name=superseded,proto3" json:"superseded,omitempty"`
+	// The task's lease; set only for jobs with CONSISTENCY_MODE_LEASED and
+	// only when the heartbeat was applied (not superseded).
+	Lease         *Lease `protobuf:"bytes,5,opt,name=lease,proto3" json:"lease,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -285,6 +300,87 @@ func (x *HeartbeatResponse) GetSuperseded() bool {
 	return false
 }
 
+func (x *HeartbeatResponse) GetLease() *Lease {
+	if x != nil {
+		return x.Lease
+	}
+	return nil
+}
+
+// Lease is what a heartbeat of a LEASED job grants: permission to serve, for
+// a bounded time, from assignments at or above a generation.
+//
+// The grant is measured on the TASK's monotonic clock from the moment it
+// sent the request, never from a timestamp: a task may serve until
+// t_send + valid_for x (1 - 0.01), where 0.01 bounds clock-rate drift. The
+// control plane judges the grant expired at last_heartbeat_at + valid_for +
+// 500ms by the database's clock, which is later in real time.
+type Lease struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// How long the task may serve, measured from when it sent the request.
+	ValidFor *durationpb.Duration `protobuf:"bytes,1,opt,name=valid_for,json=validFor,proto3" json:"valid_for,omitempty"`
+	// The task may serve only from an assignment of at least this generation
+	// (its "fence"). Never decreases for one task row.
+	MinGeneration uint64 `protobuf:"varint,2,opt,name=min_generation,json=minGeneration,proto3" json:"min_generation,omitempty"`
+	// The job the grant is for: it covers only assignments with this job_id,
+	// so a job deleted and recreated under the same name cannot have one job's
+	// grant cover the other's assignment.
+	JobId         string `protobuf:"bytes,3,opt,name=job_id,json=jobId,proto3" json:"job_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Lease) Reset() {
+	*x = Lease{}
+	mi := &file_services_tasks_v1_tasks_proto_msgTypes[2]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Lease) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Lease) ProtoMessage() {}
+
+func (x *Lease) ProtoReflect() protoreflect.Message {
+	mi := &file_services_tasks_v1_tasks_proto_msgTypes[2]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Lease.ProtoReflect.Descriptor instead.
+func (*Lease) Descriptor() ([]byte, []int) {
+	return file_services_tasks_v1_tasks_proto_rawDescGZIP(), []int{2}
+}
+
+func (x *Lease) GetValidFor() *durationpb.Duration {
+	if x != nil {
+		return x.ValidFor
+	}
+	return nil
+}
+
+func (x *Lease) GetMinGeneration() uint64 {
+	if x != nil {
+		return x.MinGeneration
+	}
+	return 0
+}
+
+func (x *Lease) GetJobId() string {
+	if x != nil {
+		return x.JobId
+	}
+	return ""
+}
+
 type DeregisterRequest struct {
 	state  protoimpl.MessageState `protogen:"open.v1"`
 	Job    *v1.JobRef             `protobuf:"bytes,1,opt,name=job,proto3" json:"job,omitempty"`
@@ -298,7 +394,7 @@ type DeregisterRequest struct {
 
 func (x *DeregisterRequest) Reset() {
 	*x = DeregisterRequest{}
-	mi := &file_services_tasks_v1_tasks_proto_msgTypes[2]
+	mi := &file_services_tasks_v1_tasks_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -310,7 +406,7 @@ func (x *DeregisterRequest) String() string {
 func (*DeregisterRequest) ProtoMessage() {}
 
 func (x *DeregisterRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_services_tasks_v1_tasks_proto_msgTypes[2]
+	mi := &file_services_tasks_v1_tasks_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -323,7 +419,7 @@ func (x *DeregisterRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeregisterRequest.ProtoReflect.Descriptor instead.
 func (*DeregisterRequest) Descriptor() ([]byte, []int) {
-	return file_services_tasks_v1_tasks_proto_rawDescGZIP(), []int{2}
+	return file_services_tasks_v1_tasks_proto_rawDescGZIP(), []int{3}
 }
 
 func (x *DeregisterRequest) GetJob() *v1.JobRef {
@@ -355,7 +451,7 @@ type DeregisterResponse struct {
 
 func (x *DeregisterResponse) Reset() {
 	*x = DeregisterResponse{}
-	mi := &file_services_tasks_v1_tasks_proto_msgTypes[3]
+	mi := &file_services_tasks_v1_tasks_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -367,7 +463,7 @@ func (x *DeregisterResponse) String() string {
 func (*DeregisterResponse) ProtoMessage() {}
 
 func (x *DeregisterResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_services_tasks_v1_tasks_proto_msgTypes[3]
+	mi := &file_services_tasks_v1_tasks_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -380,14 +476,14 @@ func (x *DeregisterResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeregisterResponse.ProtoReflect.Descriptor instead.
 func (*DeregisterResponse) Descriptor() ([]byte, []int) {
-	return file_services_tasks_v1_tasks_proto_rawDescGZIP(), []int{3}
+	return file_services_tasks_v1_tasks_proto_rawDescGZIP(), []int{4}
 }
 
 var File_services_tasks_v1_tasks_proto protoreflect.FileDescriptor
 
 const file_services_tasks_v1_tasks_proto_rawDesc = "" +
 	"\n" +
-	"\x1dservices/tasks/v1/tasks.proto\x12\x11services.tasks.v1\x1a\x14forge/v1/forge.proto\x1a\x1egoogle/protobuf/duration.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x15shared/v1/types.proto\"\x89\x04\n" +
+	"\x1dservices/tasks/v1/tasks.proto\x12\x11services.tasks.v1\x1a\x14forge/v1/forge.proto\x1a\x1egoogle/protobuf/duration.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x15shared/v1/types.proto\"\xaa\x04\n" +
 	"\x10HeartbeatRequest\x12#\n" +
 	"\x03job\x18\x01 \x01(\v2\x11.shared.v1.JobRefR\x03job\x12\x17\n" +
 	"\atask_id\x18\x02 \x01(\tR\x06taskId\x12 \n" +
@@ -401,17 +497,24 @@ const file_services_tasks_v1_tasks_proto_rawDesc = "" +
 	"\x04load\x18\n" +
 	" \x01(\v2\x15.shared.v1.LoadReportR\x04load\x129\n" +
 	"\n" +
-	"started_at\x18\v \x01(\v2\x1a.google.protobuf.TimestampR\tstartedAt\x1a9\n" +
+	"started_at\x18\v \x01(\v2\x1a.google.protobuf.TimestampR\tstartedAt\x12\x1f\n" +
+	"\vlease_aware\x18\f \x01(\bR\n" +
+	"leaseAware\x1a9\n" +
 	"\vLabelsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xe0\x01\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\x90\x02\n" +
 	"\x11HeartbeatResponse\x12H\n" +
 	"\x12heartbeat_interval\x18\x01 \x01(\v2\x19.google.protobuf.DurationR\x11heartbeatInterval\x124\n" +
 	"\btask_ttl\x18\x02 \x01(\v2\x19.google.protobuf.DurationR\ataskTtl\x12+\n" +
 	"\x11latest_generation\x18\x03 \x01(\x04R\x10latestGeneration\x12\x1e\n" +
 	"\n" +
 	"superseded\x18\x04 \x01(\bR\n" +
-	"superseded\"s\n" +
+	"superseded\x12.\n" +
+	"\x05lease\x18\x05 \x01(\v2\x18.services.tasks.v1.LeaseR\x05lease\"}\n" +
+	"\x05Lease\x126\n" +
+	"\tvalid_for\x18\x01 \x01(\v2\x19.google.protobuf.DurationR\bvalidFor\x12%\n" +
+	"\x0emin_generation\x18\x02 \x01(\x04R\rminGeneration\x12\x15\n" +
+	"\x06job_id\x18\x03 \x01(\tR\x05jobId\"s\n" +
 	"\x11DeregisterRequest\x12#\n" +
 	"\x03job\x18\x01 \x01(\v2\x11.shared.v1.JobRefR\x03job\x12\x17\n" +
 	"\atask_id\x18\x02 \x01(\tR\x06taskId\x12 \n" +
@@ -440,37 +543,40 @@ func file_services_tasks_v1_tasks_proto_rawDescGZIP() []byte {
 }
 
 var file_services_tasks_v1_tasks_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_services_tasks_v1_tasks_proto_msgTypes = make([]protoimpl.MessageInfo, 5)
+var file_services_tasks_v1_tasks_proto_msgTypes = make([]protoimpl.MessageInfo, 6)
 var file_services_tasks_v1_tasks_proto_goTypes = []any{
 	(TaskState)(0),                // 0: services.tasks.v1.TaskState
 	(*HeartbeatRequest)(nil),      // 1: services.tasks.v1.HeartbeatRequest
 	(*HeartbeatResponse)(nil),     // 2: services.tasks.v1.HeartbeatResponse
-	(*DeregisterRequest)(nil),     // 3: services.tasks.v1.DeregisterRequest
-	(*DeregisterResponse)(nil),    // 4: services.tasks.v1.DeregisterResponse
-	nil,                           // 5: services.tasks.v1.HeartbeatRequest.LabelsEntry
-	(*v1.JobRef)(nil),             // 6: shared.v1.JobRef
-	(*v1.LoadReport)(nil),         // 7: shared.v1.LoadReport
-	(*timestamppb.Timestamp)(nil), // 8: google.protobuf.Timestamp
-	(*durationpb.Duration)(nil),   // 9: google.protobuf.Duration
+	(*Lease)(nil),                 // 3: services.tasks.v1.Lease
+	(*DeregisterRequest)(nil),     // 4: services.tasks.v1.DeregisterRequest
+	(*DeregisterResponse)(nil),    // 5: services.tasks.v1.DeregisterResponse
+	nil,                           // 6: services.tasks.v1.HeartbeatRequest.LabelsEntry
+	(*v1.JobRef)(nil),             // 7: shared.v1.JobRef
+	(*v1.LoadReport)(nil),         // 8: shared.v1.LoadReport
+	(*timestamppb.Timestamp)(nil), // 9: google.protobuf.Timestamp
+	(*durationpb.Duration)(nil),   // 10: google.protobuf.Duration
 }
 var file_services_tasks_v1_tasks_proto_depIdxs = []int32{
-	6,  // 0: services.tasks.v1.HeartbeatRequest.job:type_name -> shared.v1.JobRef
-	5,  // 1: services.tasks.v1.HeartbeatRequest.labels:type_name -> services.tasks.v1.HeartbeatRequest.LabelsEntry
+	7,  // 0: services.tasks.v1.HeartbeatRequest.job:type_name -> shared.v1.JobRef
+	6,  // 1: services.tasks.v1.HeartbeatRequest.labels:type_name -> services.tasks.v1.HeartbeatRequest.LabelsEntry
 	0,  // 2: services.tasks.v1.HeartbeatRequest.state:type_name -> services.tasks.v1.TaskState
-	7,  // 3: services.tasks.v1.HeartbeatRequest.load:type_name -> shared.v1.LoadReport
-	8,  // 4: services.tasks.v1.HeartbeatRequest.started_at:type_name -> google.protobuf.Timestamp
-	9,  // 5: services.tasks.v1.HeartbeatResponse.heartbeat_interval:type_name -> google.protobuf.Duration
-	9,  // 6: services.tasks.v1.HeartbeatResponse.task_ttl:type_name -> google.protobuf.Duration
-	6,  // 7: services.tasks.v1.DeregisterRequest.job:type_name -> shared.v1.JobRef
-	1,  // 8: services.tasks.v1.TasksService.Heartbeat:input_type -> services.tasks.v1.HeartbeatRequest
-	3,  // 9: services.tasks.v1.TasksService.Deregister:input_type -> services.tasks.v1.DeregisterRequest
-	2,  // 10: services.tasks.v1.TasksService.Heartbeat:output_type -> services.tasks.v1.HeartbeatResponse
-	4,  // 11: services.tasks.v1.TasksService.Deregister:output_type -> services.tasks.v1.DeregisterResponse
-	10, // [10:12] is the sub-list for method output_type
-	8,  // [8:10] is the sub-list for method input_type
-	8,  // [8:8] is the sub-list for extension type_name
-	8,  // [8:8] is the sub-list for extension extendee
-	0,  // [0:8] is the sub-list for field type_name
+	8,  // 3: services.tasks.v1.HeartbeatRequest.load:type_name -> shared.v1.LoadReport
+	9,  // 4: services.tasks.v1.HeartbeatRequest.started_at:type_name -> google.protobuf.Timestamp
+	10, // 5: services.tasks.v1.HeartbeatResponse.heartbeat_interval:type_name -> google.protobuf.Duration
+	10, // 6: services.tasks.v1.HeartbeatResponse.task_ttl:type_name -> google.protobuf.Duration
+	3,  // 7: services.tasks.v1.HeartbeatResponse.lease:type_name -> services.tasks.v1.Lease
+	10, // 8: services.tasks.v1.Lease.valid_for:type_name -> google.protobuf.Duration
+	7,  // 9: services.tasks.v1.DeregisterRequest.job:type_name -> shared.v1.JobRef
+	1,  // 10: services.tasks.v1.TasksService.Heartbeat:input_type -> services.tasks.v1.HeartbeatRequest
+	4,  // 11: services.tasks.v1.TasksService.Deregister:input_type -> services.tasks.v1.DeregisterRequest
+	2,  // 12: services.tasks.v1.TasksService.Heartbeat:output_type -> services.tasks.v1.HeartbeatResponse
+	5,  // 13: services.tasks.v1.TasksService.Deregister:output_type -> services.tasks.v1.DeregisterResponse
+	12, // [12:14] is the sub-list for method output_type
+	10, // [10:12] is the sub-list for method input_type
+	10, // [10:10] is the sub-list for extension type_name
+	10, // [10:10] is the sub-list for extension extendee
+	0,  // [0:10] is the sub-list for field type_name
 }
 
 func init() { file_services_tasks_v1_tasks_proto_init() }
@@ -484,7 +590,7 @@ func file_services_tasks_v1_tasks_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_services_tasks_v1_tasks_proto_rawDesc), len(file_services_tasks_v1_tasks_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   5,
+			NumMessages:   6,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

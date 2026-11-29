@@ -30,7 +30,9 @@ enum ConsistencyMode {
   // Assignments propagate asynchronously; two tasks may briefly both believe
   // they own a key. Slicer's production default.
   CONSISTENCY_MODE_EVENTUAL = 1;
-  // Reserved: lease-based at-most-one ownership with two-phase moves.
+  // Lease-based ownership with two-phase moves: a task serves a key only
+  // while it holds a lease and an ACTIVE replica, so at most max_replicas
+  // tasks serve any key at any instant (docs/design/leased-consistency.md).
   CONSISTENCY_MODE_LEASED = 2;
 }
 
@@ -39,9 +41,12 @@ enum ReplicaState {
   REPLICA_STATE_UNSPECIFIED = 0;
   // Serving the range.
   REPLICA_STATE_ACTIVE = 1;
-  // Reserved for LEASED mode: granted, not yet acknowledged.
+  // LEASED only: granted, not yet serving; becomes ACTIVE in a later
+  // generation once every replica leaving the range has released it.
+  // Routers send traffic here only when the range has no ACTIVE replica.
   REPLICA_STATE_PENDING = 2;
-  // Reserved for LEASED mode: being taken away; must stop serving.
+  // LEASED only: being taken away; the task must not serve the range and
+  // routers must not send it traffic.
   REPLICA_STATE_REVOKING = 3;
 }
 
@@ -100,7 +105,10 @@ message AssignedTask {
 //                   continuously held that range's keys (0 = since this
 //                   generation). Encoded as an age so it stays small.
 //   replica_states  r values parallel to replica_tasks, or empty, meaning
-//                   every replica is REPLICA_STATE_ACTIVE.
+//                   every replica is REPLICA_STATE_ACTIVE. Assignments of a
+//                   LEASED job always carry them (even when all are ACTIVE),
+//                   which is how a reader knows the job is LEASED; EVENTUAL
+//                   jobs never do.
 message RangeTable {
   repeated uint64 start_deltas = 1;
   repeated uint32 replica_counts = 2;

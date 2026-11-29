@@ -69,6 +69,11 @@ message HeartbeatRequest {
   // heartbeat from an incarnation that started before the registered one is
   // refused as superseded, so a zombie process cannot flap the task.
   google.protobuf.Timestamp started_at = 11;
+  // True when the task honors leases (Lease below): it serves a key of a
+  // LEASED job only while it holds an unexpired lease covering the
+  // assignment it serves from. A LEASED job refuses heartbeats without it
+  // (FailedPrecondition), so an SDK that predates leases cannot join one.
+  bool lease_aware = 12;
 }
 
 message HeartbeatResponse {
@@ -81,6 +86,29 @@ message HeartbeatResponse {
   // True when a newer incarnation of this task_id is registered. The
   // heartbeat was not applied; the process should stop serving and exit.
   bool superseded = 4;
+  // The task's lease; set only for jobs with CONSISTENCY_MODE_LEASED and
+  // only when the heartbeat was applied (not superseded).
+  Lease lease = 5;
+}
+
+// Lease is what a heartbeat of a LEASED job grants: permission to serve, for
+// a bounded time, from assignments at or above a generation.
+//
+// The grant is measured on the TASK's monotonic clock from the moment it
+// sent the request, never from a timestamp: a task may serve until
+// t_send + valid_for x (1 - 0.01), where 0.01 bounds clock-rate drift. The
+// control plane judges the grant expired at last_heartbeat_at + valid_for +
+// 500ms by the database's clock, which is later in real time.
+message Lease {
+  // How long the task may serve, measured from when it sent the request.
+  google.protobuf.Duration valid_for = 1;
+  // The task may serve only from an assignment of at least this generation
+  // (its "fence"). Never decreases for one task row.
+  uint64 min_generation = 2;
+  // The job the grant is for: it covers only assignments with this job_id,
+  // so a job deleted and recreated under the same name cannot have one job's
+  // grant cover the other's assignment.
+  string job_id = 3;
 }
 
 message DeregisterRequest {

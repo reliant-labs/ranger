@@ -148,11 +148,18 @@ type JobSpec struct {
 	MembershipSource       string           `protobuf:"bytes,8,opt,name=membership_source,json=membershipSource,proto3" json:"membership_source,omitempty"`
 	MembershipSourceParams *structpb.Struct `protobuf:"bytes,9,opt,name=membership_source_params,json=membershipSourceParams,proto3" json:"membership_source_params,omitempty"`
 	// Where load comes from: "rangelet" (default), "prometheus", "none".
-	LoadSource       string             `protobuf:"bytes,10,opt,name=load_source,json=loadSource,proto3" json:"load_source,omitempty"`
-	LoadSourceParams *structpb.Struct   `protobuf:"bytes,11,opt,name=load_source_params,json=loadSourceParams,proto3" json:"load_source_params,omitempty"`
-	Consistency      v1.ConsistencyMode `protobuf:"varint,12,opt,name=consistency,proto3,enum=shared.v1.ConsistencyMode" json:"consistency,omitempty"`
+	LoadSource       string           `protobuf:"bytes,10,opt,name=load_source,json=loadSource,proto3" json:"load_source,omitempty"`
+	LoadSourceParams *structpb.Struct `protobuf:"bytes,11,opt,name=load_source_params,json=loadSourceParams,proto3" json:"load_source_params,omitempty"`
+	// EVENTUAL (default) or LEASED. Fixed when the job is created.
+	Consistency v1.ConsistencyMode `protobuf:"varint,12,opt,name=consistency,proto3,enum=shared.v1.ConsistencyMode" json:"consistency,omitempty"`
 	// How many past generations to keep.
-	HistoryLimit  uint32 `protobuf:"varint,13,opt,name=history_limit,json=historyLimit,proto3" json:"history_limit,omitempty"`
+	HistoryLimit uint32 `protobuf:"varint,13,opt,name=history_limit,json=historyLimit,proto3" json:"history_limit,omitempty"`
+	// LEASED only: how long one heartbeat lets a task serve. Default 2/3 of
+	// task_ttl. Must be at least twice the heartbeat interval tasks are told
+	// and at most task_ttl - 500ms. Fixed when the job is created (CreateJob
+	// stores the resolved default): shortening it would let grants already
+	// handed out outlive what the control plane assumes.
+	LeaseDuration *durationpb.Duration `protobuf:"bytes,14,opt,name=lease_duration,json=leaseDuration,proto3" json:"lease_duration,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -276,6 +283,13 @@ func (x *JobSpec) GetHistoryLimit() uint32 {
 		return x.HistoryLimit
 	}
 	return 0
+}
+
+func (x *JobSpec) GetLeaseDuration() *durationpb.Duration {
+	if x != nil {
+		return x.LeaseDuration
+	}
+	return nil
 }
 
 type GetJobStatusRequest struct {
@@ -1057,7 +1071,7 @@ const file_services_jobs_v1_jobs_proto_rawDesc = "" +
 	"\n" +
 	"created_at\x18\a \x01(\v2\x1a.google.protobuf.TimestampR\tcreatedAt\x129\n" +
 	"\n" +
-	"updated_at\x18\b \x01(\v2\x1a.google.protobuf.TimestampR\tupdatedAt\"\xa5\x05\n" +
+	"updated_at\x18\b \x01(\v2\x1a.google.protobuf.TimestampR\tupdatedAt\"\xe7\x05\n" +
 	"\aJobSpec\x12\x1a\n" +
 	"\bbalancer\x18\x01 \x01(\tR\bbalancer\x12@\n" +
 	"\x0fbalancer_params\x18\x02 \x01(\v2\x17.google.protobuf.StructR\x0ebalancerParams\x12+\n" +
@@ -1073,7 +1087,8 @@ const file_services_jobs_v1_jobs_proto_rawDesc = "" +
 	"loadSource\x12E\n" +
 	"\x12load_source_params\x18\v \x01(\v2\x17.google.protobuf.StructR\x10loadSourceParams\x12<\n" +
 	"\vconsistency\x18\f \x01(\x0e2\x1a.shared.v1.ConsistencyModeR\vconsistency\x12#\n" +
-	"\rhistory_limit\x18\r \x01(\rR\fhistoryLimit\":\n" +
+	"\rhistory_limit\x18\r \x01(\rR\fhistoryLimit\x12@\n" +
+	"\x0elease_duration\x18\x0e \x01(\v2\x19.google.protobuf.DurationR\rleaseDuration\":\n" +
 	"\x13GetJobStatusRequest\x12#\n" +
 	"\x03job\x18\x01 \x01(\v2\x11.shared.v1.JobRefR\x03job\"\xad\x02\n" +
 	"\x14GetJobStatusResponse\x12'\n" +
@@ -1192,36 +1207,37 @@ var file_services_jobs_v1_jobs_proto_depIdxs = []int32{
 	16, // 7: services.jobs.v1.JobSpec.membership_source_params:type_name -> google.protobuf.Struct
 	16, // 8: services.jobs.v1.JobSpec.load_source_params:type_name -> google.protobuf.Struct
 	19, // 9: services.jobs.v1.JobSpec.consistency:type_name -> shared.v1.ConsistencyMode
-	20, // 10: services.jobs.v1.GetJobStatusRequest.job:type_name -> shared.v1.JobRef
-	0,  // 11: services.jobs.v1.GetJobStatusResponse.job:type_name -> services.jobs.v1.Job
-	15, // 12: services.jobs.v1.GetJobStatusResponse.generation_created_at:type_name -> google.protobuf.Timestamp
-	21, // 13: services.jobs.v1.GetJobStatusResponse.stats:type_name -> shared.v1.AssignmentStats
-	4,  // 14: services.jobs.v1.GetJobStatusResponse.tasks:type_name -> services.jobs.v1.TaskStatus
-	15, // 15: services.jobs.v1.TaskStatus.last_heartbeat_at:type_name -> google.protobuf.Timestamp
-	1,  // 16: services.jobs.v1.CreateJobRequest.spec:type_name -> services.jobs.v1.JobSpec
-	0,  // 17: services.jobs.v1.CreateJobResponse.job:type_name -> services.jobs.v1.Job
-	0,  // 18: services.jobs.v1.GetJobResponse.job:type_name -> services.jobs.v1.Job
-	0,  // 19: services.jobs.v1.UpdateJobRequest.job:type_name -> services.jobs.v1.Job
-	22, // 20: services.jobs.v1.UpdateJobRequest.update_mask:type_name -> google.protobuf.FieldMask
-	0,  // 21: services.jobs.v1.UpdateJobResponse.job:type_name -> services.jobs.v1.Job
-	0,  // 22: services.jobs.v1.ListJobsResponse.jobs:type_name -> services.jobs.v1.Job
-	2,  // 23: services.jobs.v1.JobsService.GetJobStatus:input_type -> services.jobs.v1.GetJobStatusRequest
-	5,  // 24: services.jobs.v1.JobsService.CreateJob:input_type -> services.jobs.v1.CreateJobRequest
-	7,  // 25: services.jobs.v1.JobsService.GetJob:input_type -> services.jobs.v1.GetJobRequest
-	9,  // 26: services.jobs.v1.JobsService.UpdateJob:input_type -> services.jobs.v1.UpdateJobRequest
-	11, // 27: services.jobs.v1.JobsService.DeleteJob:input_type -> services.jobs.v1.DeleteJobRequest
-	13, // 28: services.jobs.v1.JobsService.ListJobs:input_type -> services.jobs.v1.ListJobsRequest
-	3,  // 29: services.jobs.v1.JobsService.GetJobStatus:output_type -> services.jobs.v1.GetJobStatusResponse
-	6,  // 30: services.jobs.v1.JobsService.CreateJob:output_type -> services.jobs.v1.CreateJobResponse
-	8,  // 31: services.jobs.v1.JobsService.GetJob:output_type -> services.jobs.v1.GetJobResponse
-	10, // 32: services.jobs.v1.JobsService.UpdateJob:output_type -> services.jobs.v1.UpdateJobResponse
-	12, // 33: services.jobs.v1.JobsService.DeleteJob:output_type -> services.jobs.v1.DeleteJobResponse
-	14, // 34: services.jobs.v1.JobsService.ListJobs:output_type -> services.jobs.v1.ListJobsResponse
-	29, // [29:35] is the sub-list for method output_type
-	23, // [23:29] is the sub-list for method input_type
-	23, // [23:23] is the sub-list for extension type_name
-	23, // [23:23] is the sub-list for extension extendee
-	0,  // [0:23] is the sub-list for field type_name
+	18, // 10: services.jobs.v1.JobSpec.lease_duration:type_name -> google.protobuf.Duration
+	20, // 11: services.jobs.v1.GetJobStatusRequest.job:type_name -> shared.v1.JobRef
+	0,  // 12: services.jobs.v1.GetJobStatusResponse.job:type_name -> services.jobs.v1.Job
+	15, // 13: services.jobs.v1.GetJobStatusResponse.generation_created_at:type_name -> google.protobuf.Timestamp
+	21, // 14: services.jobs.v1.GetJobStatusResponse.stats:type_name -> shared.v1.AssignmentStats
+	4,  // 15: services.jobs.v1.GetJobStatusResponse.tasks:type_name -> services.jobs.v1.TaskStatus
+	15, // 16: services.jobs.v1.TaskStatus.last_heartbeat_at:type_name -> google.protobuf.Timestamp
+	1,  // 17: services.jobs.v1.CreateJobRequest.spec:type_name -> services.jobs.v1.JobSpec
+	0,  // 18: services.jobs.v1.CreateJobResponse.job:type_name -> services.jobs.v1.Job
+	0,  // 19: services.jobs.v1.GetJobResponse.job:type_name -> services.jobs.v1.Job
+	0,  // 20: services.jobs.v1.UpdateJobRequest.job:type_name -> services.jobs.v1.Job
+	22, // 21: services.jobs.v1.UpdateJobRequest.update_mask:type_name -> google.protobuf.FieldMask
+	0,  // 22: services.jobs.v1.UpdateJobResponse.job:type_name -> services.jobs.v1.Job
+	0,  // 23: services.jobs.v1.ListJobsResponse.jobs:type_name -> services.jobs.v1.Job
+	2,  // 24: services.jobs.v1.JobsService.GetJobStatus:input_type -> services.jobs.v1.GetJobStatusRequest
+	5,  // 25: services.jobs.v1.JobsService.CreateJob:input_type -> services.jobs.v1.CreateJobRequest
+	7,  // 26: services.jobs.v1.JobsService.GetJob:input_type -> services.jobs.v1.GetJobRequest
+	9,  // 27: services.jobs.v1.JobsService.UpdateJob:input_type -> services.jobs.v1.UpdateJobRequest
+	11, // 28: services.jobs.v1.JobsService.DeleteJob:input_type -> services.jobs.v1.DeleteJobRequest
+	13, // 29: services.jobs.v1.JobsService.ListJobs:input_type -> services.jobs.v1.ListJobsRequest
+	3,  // 30: services.jobs.v1.JobsService.GetJobStatus:output_type -> services.jobs.v1.GetJobStatusResponse
+	6,  // 31: services.jobs.v1.JobsService.CreateJob:output_type -> services.jobs.v1.CreateJobResponse
+	8,  // 32: services.jobs.v1.JobsService.GetJob:output_type -> services.jobs.v1.GetJobResponse
+	10, // 33: services.jobs.v1.JobsService.UpdateJob:output_type -> services.jobs.v1.UpdateJobResponse
+	12, // 34: services.jobs.v1.JobsService.DeleteJob:output_type -> services.jobs.v1.DeleteJobResponse
+	14, // 35: services.jobs.v1.JobsService.ListJobs:output_type -> services.jobs.v1.ListJobsResponse
+	30, // [30:36] is the sub-list for method output_type
+	24, // [24:30] is the sub-list for method input_type
+	24, // [24:24] is the sub-list for extension type_name
+	24, // [24:24] is the sub-list for extension extendee
+	0,  // [0:24] is the sub-list for field type_name
 }
 
 func init() { file_services_jobs_v1_jobs_proto_init() }

@@ -84,7 +84,9 @@ const (
 	// Assignments propagate asynchronously; two tasks may briefly both believe
 	// they own a key. Slicer's production default.
 	ConsistencyMode_CONSISTENCY_MODE_EVENTUAL ConsistencyMode = 1
-	// Reserved: lease-based at-most-one ownership with two-phase moves.
+	// Lease-based ownership with two-phase moves: a task serves a key only
+	// while it holds a lease and an ACTIVE replica, so at most max_replicas
+	// tasks serve any key at any instant (docs/design/leased-consistency.md).
 	ConsistencyMode_CONSISTENCY_MODE_LEASED ConsistencyMode = 2
 )
 
@@ -136,9 +138,12 @@ const (
 	ReplicaState_REPLICA_STATE_UNSPECIFIED ReplicaState = 0
 	// Serving the range.
 	ReplicaState_REPLICA_STATE_ACTIVE ReplicaState = 1
-	// Reserved for LEASED mode: granted, not yet acknowledged.
+	// LEASED only: granted, not yet serving; becomes ACTIVE in a later
+	// generation once every replica leaving the range has released it.
+	// Routers send traffic here only when the range has no ACTIVE replica.
 	ReplicaState_REPLICA_STATE_PENDING ReplicaState = 2
-	// Reserved for LEASED mode: being taken away; must stop serving.
+	// LEASED only: being taken away; the task must not serve the range and
+	// routers must not send it traffic.
 	ReplicaState_REPLICA_STATE_REVOKING ReplicaState = 3
 )
 
@@ -432,7 +437,10 @@ func (x *AssignedTask) GetZone() string {
 //	                continuously held that range's keys (0 = since this
 //	                generation). Encoded as an age so it stays small.
 //	replica_states  r values parallel to replica_tasks, or empty, meaning
-//	                every replica is REPLICA_STATE_ACTIVE.
+//	                every replica is REPLICA_STATE_ACTIVE. Assignments of a
+//	                LEASED job always carry them (even when all are ACTIVE),
+//	                which is how a reader knows the job is LEASED; EVENTUAL
+//	                jobs never do.
 type RangeTable struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	StartDeltas   []uint64               `protobuf:"varint,1,rep,packed,name=start_deltas,json=startDeltas,proto3" json:"start_deltas,omitempty"`
