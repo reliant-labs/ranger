@@ -441,9 +441,19 @@ beside it:
 - on SIGTERM: `Drain` (ranges move away while the app still serves), wait
   for the ranges to be released (bounded by `--drain-timeout`), linger
   (`--linger`, so routers still on the old generation finish), then `Close`
-  (deregister). The app must keep serving through the drain: in Kubernetes
-  give the app container a `preStop` sleep of at least drain + linger (with
-  a native sidecar the app is stopped first, the wrong order for draining);
+  (deregister). The app must keep serving through the drain, and on
+  Kubernetes SIGTERM reaches regular containers together and native sidecars
+  only after the main containers exit — neither orders the drain first. So
+  the sidecar also serves a blocking `/drain` (POST or GET): the app's
+  `preStop` hook calls it (`exec` + wget/curl to 127.0.0.1:9004), it runs
+  the drain and linger and returns when they are done (200, or 504 when the
+  drain timed out), and the later SIGTERM only deregisters; concurrent and
+  repeated calls share one drain. The sidecar runs as a regular container.
+  `/drain` answers only loopback or the pod's own IP unless
+  `--drain-allow-remote` is set (the kubelet sends `httpGet` hooks from the
+  node, so distroless apps need that flag plus a NetworkPolicy). Rejected: a
+  `preStop` sleep in the app (guesses the drain time; the endpoint knows it);
+  a native sidecar (stopped after the app, the wrong order);
 - `superseded` (a newer incarnation of the task id registered) makes it exit
   non-zero, without draining or deregistering (that would evict the newer
   process);

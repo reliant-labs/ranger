@@ -90,16 +90,51 @@ RANGER_API_KEY=<dataplane key> ranger sidecar \
 | `--drain-timeout`                     | `RANGER_DRAIN_TIMEOUT`           | 30s                       | on SIGTERM, how long to wait for the task's ranges to move away                                        |
 | `--linger`                            | `RANGER_LINGER`                  | 2s                        | then how long to keep the registration for routers still on the old generation                         |
 | `--health-addr`                       | `RANGER_SIDECAR_HEALTH_ADDR`     | `:9004`                   | `/healthz`, `/readyz`                                                                                  |
+| `--drain-allow-remote` | `RANGER_DRAIN_ALLOW_REMOTE` | false | let `/drain` be called from outside the pod (see below) |
 | (none)                                | `RANGER_API_KEY`                 | required                  | a `dataplane` key                                                                                      |
 
-On SIGTERM the sidecar drains the task (its ranges move away while the app
-still serves), waits for them to go, lingers, then deregisters. The app must
-keep serving through all of that: give the app container a `preStop` sleep of
-at least `drain-timeout + linger` and the pod a `terminationGracePeriodSeconds`
-above it. (A Kubernetes native sidecar — an init container with
-`restartPolicy: Always` — is stopped after the app, so the app still needs the
-`preStop` sleep.) An app that turns unready after registering fails the
-sidecar's `/readyz` but is not drained, so a blip does not move its ranges.
+The sidecar leaves in steps: **drain** (the task's ranges move away while
+the app still serves), **wait** until it owns none, **linger** so routers
+still on the old generation finish, then **deregister**. Kubernetes cannot be
+relied on to run that before the app stops: it sends SIGTERM to a pod's
+regular containers at the same moment, and to a native sidecar (an init
+container with `restartPolicy: Always`) only _after_ the main containers have
+exited. So run `ranger sidecar` as a **regular container**, and have the
+**app's** `preStop` hook call the sidecar's blocking drain endpoint:
+
+```yaml
+containers:
+  - name: app
+    lifecycle:
+      preStop:
+        exec:
+          command: ["wget", "-qO-", "--post-data=", "http://127.0.0.1:9004/drain"]
+  - name: ranger-sidecar
+    args: ["sidecar", "--job", "kvcache", "--app-port", "8000"]
+terminationGracePeriodSeconds: 90 # > drain-timeout (30s) + linger (2s) + the app's own shutdown
+```
+
+`POST /drain` (or `GET`) on `--health-addr` runs the drain and linger and
+**blocks until they are done**, so the app receives SIGTERM only after its
+ranges have moved away, and keeps serving throughout. It answers `200` when
+drained, `504` if the ranges were not all released within `--drain-timeout`
+(the task is still draining; the app may go ahead and stop), and `200` at once
+if the task never registered. It is idempotent: concurrent or repeated calls
+and the SIGTERM that follows share one drain, and the SIGTERM then only
+deregisters.
+
+Use `exec`, not `httpGet`: the kubelet sends `httpGet` hook requests from the
+node, not from inside the pod, and by default the sidecar accepts `/drain`
+only from loopback or the pod's own IP — an unauthenticated `/drain` reachable
+by other peers would let any of them take the task out of service. If the app
+image has neither `wget` nor `curl` (distroless), use
+`preStop: {httpGet: {path: /drain, port: 9004}}`, start the sidecar with
+`--drain-allow-remote`, and restrict port 9004 with a NetworkPolicy. The hook's
+time counts against `terminationGracePeriodSeconds`. Outside Kubernetes,
+SIGTERM to the sidecar runs the same sequence.
+
+An app that turns unready after registering fails the sidecar's `/readyz` but
+is not drained, so a blip does not move its ranges.
 
 ## 3. Run ranger extproc
 
