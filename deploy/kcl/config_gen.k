@@ -424,8 +424,131 @@ extprocConfigEnvMap = lambda c: ExtprocConfig, config_secrets: [str] -> {str: st
     } | {_k: _sensitive[_k] for _k in _sensitive if _k in config_secrets}
 }
 
+# forge:section schema SidecarConfig
+# forge:hash=def38cae224fafa11624a66f5c792fe6bc9dc72e92336b6b2ff7854ef47a3858
+schema SidecarConfig:
+    # Base URL of the Ranger control plane.
+    ranger_url: str
+    # API key for the control plane: a dataplane-role key scoped to the job. Environment only, by design.
+    api_key: ConfigSecretRef = ConfigSecretRef { name = "ranger-secrets", key = "ranger_api_key" }
+    # Namespace of the job to join.
+    namespace: str = "default"
+    # Name of the job to join.
+    job: str
+    # Stable task ID within the job, e.g. a pod name. Defaults to TASK_ID, then POD_NAME, then the hostname.
+    task_id: str = ""
+    # host:port clients reach the APP at (not the sidecar). Defaults to pod_ip:app_port.
+    address: str = ""
+    # This pod's IP, used with app_port to build the advertised address when address is unset (Kubernetes: the downward API's status.podIP).
+    pod_ip: str = ""
+    # The app's port, used with pod_ip when address is unset.
+    app_port: int = 0
+    # Relative capacity of this task (0 means 1).
+    capacity: float = 0
+    # Failure domain of this task, e.g. us-east-1a.
+    zone: str = ""
+    # If set, the sidecar registers only once this URL answers 2xx, and its /readyz reports it. An app turning unready later fails /readyz but stays registered.
+    app_ready_url: str = ""
+    # Pause between app_ready_url probes.
+    app_ready_interval: str = "1s"
+    # Drain and exit once the app has been continuously unready this long. 0 never does: a transient blip should not move ranges.
+    app_unready_drain: str = "0s"
+    # On SIGTERM, wait at most this long for the ranges to move away.
+    drain_timeout: str = "30s"
+    # Keep the registration this long after the ranges moved away, so routers still on the old generation finish.
+    linger: str = "2s"
+    # Listen address of /healthz and /readyz. Empty disables it.
+    health_addr: str = ":9004"
+    # Log level (debug, info, warn, error).
+    log_level: str = "info"
+
+    check:
+        namespace != "", "namespace = \"\" cannot reach the process: an empty RANGER_NAMESPACE counts as unset, so it would load the default \"default\" — set a value, or pass --namespace= in the workload's args to make it empty"
+        app_ready_interval != "", "app_ready_interval = \"\" cannot reach the process: an empty RANGER_APP_READY_INTERVAL counts as unset, so it would load the default \"1s\" — set a value"
+        app_unready_drain != "", "app_unready_drain = \"\" cannot reach the process: an empty RANGER_APP_UNREADY_DRAIN counts as unset, so it would load the default \"0s\" — set a value"
+        drain_timeout != "", "drain_timeout = \"\" cannot reach the process: an empty RANGER_DRAIN_TIMEOUT counts as unset, so it would load the default \"30s\" — set a value"
+        linger != "", "linger = \"\" cannot reach the process: an empty RANGER_LINGER counts as unset, so it would load the default \"2s\" — set a value"
+        health_addr != "", "health_addr = \"\" cannot reach the process: an empty RANGER_SIDECAR_HEALTH_ADDR counts as unset, so it would load the default \":9004\" — set a value, or pass --health-addr= in the workload's args to make it empty"
+        log_level != "", "log_level = \"\" cannot reach the process: an empty RANGER_SIDECAR_LOG_LEVEL counts as unset, so it would load the default \"info\" — set a value, or pass --log-level= in the workload's args to make it empty"
+
+# forge:section env-map sidecarConfigEnvMap
+# forge:hash=82e4cddf42e231f06776dd021f0d627275d0f8d890f52ac19e949c49b1e7fa60
+# Every ENV_VAR SidecarConfig declares `sensitive: true` for. Used by forge's
+# host-mode config probe, which resolves the whole config for `forge env up`
+# and the parity report. A WORKLOAD must not use it: naming every
+# credential is the broadcast that put one feature's secretKeyRef on
+# every pod. Declare what a workload reads in its `config_secrets` instead.
+SIDECAR_CONFIG_SENSITIVE_ENV: [str] = [
+    # forge:section SIDECAR_CONFIG_SENSITIVE_ENV (root)
+    # forge:hash=385687b1eb63ad202a3643f8f308fffeace78fe81c2dcddb702ebca59994408e
+    "RANGER_API_KEY"
+
+    # forge:section SIDECAR_CONFIG_SENSITIVE_ENV (end)
+    # forge:hash=f64e67ddaa2e5844d364feb3eff60e2fab512749cdcf3ff85cfe79dfb8940029
+]
+
+# Every ENV_VAR SidecarConfig declares BOTH `sensitive: true` and
+# `optional: true` for. The secret pre-flight skips these: a declared
+# secret with no value is an error by default, and this is the author
+# stating that THIS one's absence is intended (a tier's off-switch, a
+# credential only some environments own).
+SIDECAR_CONFIG_OPTIONAL_SECRET_ENV: [str] = [
+    # forge:section SIDECAR_CONFIG_OPTIONAL_SECRET_ENV (end)
+    # forge:hash=bb020e95cd21c142323c43748f2bba65bef211146d5c5acf6c6e3667e89019c2
+]
+
+# sidecarConfigEnvMap projects a typed SidecarConfig into a workload's env MAP (fw.Workload.env):
+# one entry per field that declares an env_var, keyed by ENV_VAR name — a
+# string for an ordinary field, a forge.SecretRef for a sensitive one.
+#
+# Non-sensitive fields are projected for EVERY caller: they are inline
+# values, so they carry no credential and no start-time dependency.
+# Sensitive fields are projected ONLY when `config_secrets` NAMES them, so a
+# workload's manifest carries the secretKeyRefs it declared and no others.
+# A pod whose secretKeyRef names a missing key does not start — it stalls
+# in CreateContainerConfigError with no application log — so a credential
+# broadcast to workloads that never read it turns one feature's missing
+# secret into a whole namespace outage.
+#
+#     env = sidecarConfigEnvMap(cfg, config_secrets) | {EXTRA = "value"}
+sidecarConfigEnvMap = lambda c: SidecarConfig, config_secrets: [str] -> {str: str | forge.SecretRef} {
+    _sensitive: {str: forge.SecretRef} = {
+        # forge:section sidecarConfigEnvMap secrets (root)
+        # forge:hash=6a6b4aa6685402598769a103174015c38a9d4c58a8df5673877d475cc7585d77
+        "RANGER_API_KEY" = forge.SecretRef {name = c.api_key.name, key = c.api_key.key, store_key = "RANGER_API_KEY"}
+
+        # forge:section sidecarConfigEnvMap secrets (end)
+        # forge:hash=2e57fe86798e8a11b90a9e71311b8db01baad7acaf7c9d0878aae7376ceab4ed
+    }
+    assert all _n in config_secrets { _n in _sensitive }, \
+        "sidecarConfigEnvMap: config_secrets names ${[_n for _n in config_secrets if _n not in _sensitive]}, which is not a `sensitive` field of SidecarConfig. Sensitive fields: ${sorted([_k for _k in _sensitive])}. Add `sensitive: true` to the field's (forge.v1.config) annotation in its config proto, or drop the name from this workload's config_secrets."
+    {
+        # forge:section sidecarConfigEnvMap values (root)
+        # forge:hash=71a5aaa8c272efeff070b5c1e245af0e1687eadfe6c9d2179dcc0449e0b6dd13
+        "RANGER_URL" = c.ranger_url
+        "RANGER_NAMESPACE" = c.namespace
+        "RANGER_JOB" = c.job
+        "TASK_ID" = c.task_id
+        "ADVERTISE_ADDR" = c.address
+        "POD_IP" = c.pod_ip
+        "RANGER_APP_PORT" = str(c.app_port)
+        "RANGER_CAPACITY" = str(c.capacity)
+        "RANGER_ZONE" = c.zone
+        "RANGER_APP_READY_URL" = c.app_ready_url
+        "RANGER_APP_READY_INTERVAL" = c.app_ready_interval
+        "RANGER_APP_UNREADY_DRAIN" = c.app_unready_drain
+        "RANGER_DRAIN_TIMEOUT" = c.drain_timeout
+        "RANGER_LINGER" = c.linger
+        "RANGER_SIDECAR_HEALTH_ADDR" = c.health_addr
+        "RANGER_SIDECAR_LOG_LEVEL" = c.log_level
+
+        # forge:section sidecarConfigEnvMap values (end)
+        # forge:hash=ae5aa6ac8e0ec836391c4b2504c8c11aa301795fb33cff959ecd242d6d8f1fb3
+    } | {_k: _sensitive[_k] for _k in _sensitive if _k in config_secrets}
+}
+
 # forge:section process-selector RangerProcess
-# forge:hash=d0ebaf01207d03aecc4bf004ce9d0c9339c052acc00469a5b65a3f6b7bb9f14a
+# forge:hash=417079b04ef06cae56c378eb11a8e2c2b6180b31f28da53573e7e214b0def537
 # The `ranger` binary binds a config per subcommand, so a workload's env is the
 # binary's root config PLUS the config of the subcommand its process runs.
 # RangerProcess carries the instances (config.k declares one); rangerProcessEnvMap
@@ -433,6 +556,8 @@ extprocConfigEnvMap = lambda c: ExtprocConfig, config_secrets: [str] -> {str: st
 schema RangerProcess:
     # `ranger extproc`
     extproc_config?: ExtprocConfig
+    # `ranger sidecar`
+    sidecar_config?: SidecarConfig
 
 # rangerProcessEnvMap projects ONE `ranger` process's config into a workload's env
 # map: the root config, plus the config of the subcommand argv runs.
@@ -458,16 +583,17 @@ rangerProcessEnvMap = lambda p: RangerProcess, argv: [str], config_secrets: [str
     _rest = argv[_at[0] + 1:] if _at else argv
     _flags = [_i for _i, _a in _rest if _a.startswith("-")]
     _path = _rest[:_flags[0]] if _flags else _rest
-    _cmd = "extproc_config" if _path[:1] == ["extproc"] else ""
+    _cmd = "extproc_config" if _path[:1] == ["extproc"] else "sidecar_config" if _path[:1] == ["sidecar"] else ""
     _root_sensitive: [str] = []
     _sub_sensitive: [str] = []
-    _cmd_sensitive: [str] = EXTPROC_CONFIG_SENSITIVE_ENV if _cmd == "extproc_config" else []
+    _cmd_sensitive: [str] = EXTPROC_CONFIG_SENSITIVE_ENV if _cmd == "extproc_config" else SIDECAR_CONFIG_SENSITIVE_ENV if _cmd == "sidecar_config" else []
     assert all _n in config_secrets { _n in _root_sensitive or _n in _sub_sensitive or _n in _cmd_sensitive }, \
         "rangerProcessEnvMap: config_secrets names ${[_n for _n in config_secrets if _n not in _root_sensitive and _n not in _sub_sensitive and _n not in _cmd_sensitive]}, which is not a `sensitive` field of the config(s) a `ranger` process running ${_path} loads. Sensitive fields: ${sorted(_root_sensitive + _sub_sensitive + _cmd_sensitive)}."
     assert _cmd != "extproc_config" or p.extproc_config not in [None, Undefined], "rangerProcessEnvMap: this workload runs `ranger extproc`, which loads ExtprocConfig — set `extproc_config` on the RangerProcess."
+    assert _cmd != "sidecar_config" or p.sidecar_config not in [None, Undefined], "rangerProcessEnvMap: this workload runs `ranger sidecar`, which loads SidecarConfig — set `sidecar_config` on the RangerProcess."
     _root_env = {}
     _sub_env = {}
-    _cmd_env = extprocConfigEnvMap(p.extproc_config, [_n for _n in config_secrets if _n in _cmd_sensitive]) if _cmd == "extproc_config" else {}
+    _cmd_env = extprocConfigEnvMap(p.extproc_config, [_n for _n in config_secrets if _n in _cmd_sensitive]) if _cmd == "extproc_config" else sidecarConfigEnvMap(p.sidecar_config, [_n for _n in config_secrets if _n in _cmd_sensitive]) if _cmd == "sidecar_config" else {}
     _root_env | _sub_env | _cmd_env
 }
 

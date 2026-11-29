@@ -4,85 +4,117 @@ import (
 	"errors"
 	"testing"
 	"time"
-)
 
-func envMap(m map[string]string) func(string) string { return func(k string) string { return m[k] } }
+	"github.com/reliant-labs/ranger/pkg/config"
+)
 
 func host(h string, err error) func() (string, error) {
 	return func() (string, error) { return h, err }
 }
 
-func TestResolveSidecarDefaults(t *testing.T) {
-	cfg, err := resolveSidecar(sidecarFlags{appPort: 8080, labels: []string{"a=b", "c=d=e"}}, envMap(map[string]string{
+// loadSidecar parses args against the real command's flags and loads the
+// typed config the way RunE does, with env as the process environment.
+func loadSidecar(t *testing.T, env map[string]string, args ...string) *config.SidecarConfig {
+	t.Helper()
+	for _, k := range []string{"RANGER_URL", "RANGER_JOB", "RANGER_NAMESPACE", "RANGER_API_KEY", "TASK_ID", "POD_NAME", "ADVERTISE_ADDR", "POD_IP", "RANGER_ZONE"} {
+		t.Setenv(k, "")
+	}
+	for k, v := range env {
+		t.Setenv(k, v)
+	}
+	c := newSidecarCmd(Deps{})
+	if err := c.ParseFlags(args); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.LoadSidecarConfig(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cfg
+}
+
+func TestSidecarConfigDefaultsFromEnv(t *testing.T) {
+	cfg := loadSidecar(t, map[string]string{
 		"RANGER_URL": "http://r:8080", "RANGER_JOB": "cache", "RANGER_API_KEY": "k", "POD_NAME": "pod-1",
 		"POD_IP": "10.1.2.3", "RANGER_ZONE": "z",
-	}), host("h", nil))
+	}, "--app-port", "8080")
+	got, err := resolveSidecar(cfg, []string{"a=b", "c=d=e"}, host("h", nil))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Target != "http://r:8080" || cfg.APIKey != "k" || cfg.Namespace != "default" || cfg.Name != "cache" ||
-		cfg.TaskID != "pod-1" || cfg.Address != "10.1.2.3:8080" || cfg.Zone != "z" ||
-		cfg.Labels["a"] != "b" || cfg.Labels["c"] != "d=e" {
-		t.Fatalf("unexpected config: %+v", cfg)
+	if got.Target != "http://r:8080" || got.APIKey != "k" || got.Namespace != "default" || got.Name != "cache" ||
+		got.TaskID != "pod-1" || got.Address != "10.1.2.3:8080" || got.Zone != "z" ||
+		got.Labels["a"] != "b" || got.Labels["c"] != "d=e" {
+		t.Fatalf("unexpected config: %+v", got)
+	}
+	if got.DrainTimeout != 30*time.Second || got.Linger != 2*time.Second || got.HealthAddr != ":9004" ||
+		got.AppReadyInterval != time.Second || got.AppUnreadyDrain != 0 {
+		t.Fatalf("unexpected defaults: %+v", got)
 	}
 }
 
-func TestResolveSidecarPrecedence(t *testing.T) {
-	env := envMap(map[string]string{
+func TestSidecarConfigFlagsBeatEnvAndTaskIDOrder(t *testing.T) {
+	env := map[string]string{
 		"RANGER_URL": "http://env", "RANGER_JOB": "envjob", "RANGER_NAMESPACE": "envns", "TASK_ID": "envtask",
 		"POD_NAME": "pod", "ADVERTISE_ADDR": "env:1", "POD_IP": "1.2.3.4",
-	})
-	cfg, err := resolveSidecar(sidecarFlags{ranger: "http://flag", job: "flagjob", namespace: "flagns", taskID: "flagtask", address: "flag:2"}, env, host("h", nil))
+	}
+	got, err := resolveSidecar(loadSidecar(t, env, "--ranger", "http://flag", "--job", "flagjob", "--namespace", "flagns",
+		"--task-id", "flagtask", "--address", "flag:2", "--drain-timeout", "5s"), nil, host("h", nil))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Target != "http://flag" || cfg.Name != "flagjob" || cfg.Namespace != "flagns" || cfg.TaskID != "flagtask" || cfg.Address != "flag:2" {
-		t.Fatalf("flags must beat the environment: %+v", cfg)
+	if got.Target != "http://flag" || got.Name != "flagjob" || got.Namespace != "flagns" || got.TaskID != "flagtask" ||
+		got.Address != "flag:2" || got.DrainTimeout != 5*time.Second {
+		t.Fatalf("flags must beat the environment: %+v", got)
 	}
-	cfg, err = resolveSidecar(sidecarFlags{}, env, host("h", nil))
+	got, err = resolveSidecar(loadSidecar(t, env), nil, host("h", nil))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.TaskID != "envtask" || cfg.Address != "env:1" || cfg.Namespace != "envns" {
-		t.Fatalf("TASK_ID, ADVERTISE_ADDR and RANGER_NAMESPACE must apply: %+v", cfg)
+	if got.TaskID != "envtask" || got.Address != "env:1" || got.Namespace != "envns" {
+		t.Fatalf("TASK_ID must beat POD_NAME, ADVERTISE_ADDR and RANGER_NAMESPACE must apply: %+v", got)
 	}
 }
 
-func TestResolveSidecarTaskIDFallsBackToHostname(t *testing.T) {
-	cfg, err := resolveSidecar(sidecarFlags{address: "a:1"}, envMap(map[string]string{"RANGER_URL": "http://r", "RANGER_JOB": "j"}), host("myhost", nil))
-	if err != nil || cfg.TaskID != "myhost" {
-		t.Fatalf("TaskID = %q, %v; want the hostname", cfg.TaskID, err)
+func TestSidecarTaskIDFallsBackToHostname(t *testing.T) {
+	cfg := loadSidecar(t, map[string]string{"RANGER_URL": "http://r", "RANGER_JOB": "j"}, "--address", "a:1")
+	got, err := resolveSidecar(cfg, nil, host("myhost", nil))
+	if err != nil || got.TaskID != "myhost" {
+		t.Fatalf("TaskID = %q, %v; want the hostname", got.TaskID, err)
+	}
+}
+
+func TestSidecarConfigRequiresRangerAndJob(t *testing.T) {
+	for _, env := range []map[string]string{{"RANGER_JOB": "j"}, {"RANGER_URL": "http://r"}} {
+		for _, k := range []string{"RANGER_URL", "RANGER_JOB"} {
+			t.Setenv(k, env[k])
+		}
+		c := newSidecarCmd(Deps{})
+		if err := c.ParseFlags(nil); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := config.LoadSidecarConfig(c); err == nil {
+			t.Fatalf("env %v: want a required-field error", env)
+		}
 	}
 }
 
 func TestResolveSidecarErrors(t *testing.T) {
-	base := map[string]string{"RANGER_URL": "http://r", "RANGER_JOB": "j", "ADVERTISE_ADDR": "a:1"}
-	without := func(k string) map[string]string {
-		m := map[string]string{}
-		for kk, v := range base {
-			if kk != k {
-				m[kk] = v
-			}
-		}
-		return m
-	}
-	podIP := map[string]string{"RANGER_URL": "u", "RANGER_JOB": "j", "POD_IP": "1.2.3.4"}
 	for name, tc := range map[string]struct {
-		f    sidecarFlags
-		env  map[string]string
-		host func() (string, error)
+		cfg    *config.SidecarConfig
+		labels []string
+		host   func() (string, error)
 	}{
-		"no ranger":             {env: without("RANGER_URL"), host: host("h", nil)},
-		"no job":                {env: without("RANGER_JOB"), host: host("h", nil)},
-		"no address":            {env: without("ADVERTISE_ADDR"), host: host("h", nil)},
-		"pod ip without port":   {env: podIP, host: host("h", nil)},
-		"port out of range":     {f: sidecarFlags{appPort: 70000}, env: podIP, host: host("h", nil)},
-		"no task id, no host":   {env: base, host: host("", errors.New("no hostname"))},
-		"label without equals":  {f: sidecarFlags{labels: []string{"nope"}}, env: base, host: host("h", nil)},
-		"label with empty name": {f: sidecarFlags{labels: []string{"=v"}}, env: base, host: host("h", nil)},
+		"pod ip without port":   {cfg: &config.SidecarConfig{TaskId: "t", PodIp: "1.2.3.4"}, host: host("h", nil)},
+		"port without pod ip":   {cfg: &config.SidecarConfig{TaskId: "t", AppPort: 80}, host: host("h", nil)},
+		"no address at all":     {cfg: &config.SidecarConfig{TaskId: "t"}, host: host("h", nil)},
+		"port out of range":     {cfg: &config.SidecarConfig{TaskId: "t", PodIp: "1.2.3.4", AppPort: 70000}, host: host("h", nil)},
+		"no task id, no host":   {cfg: &config.SidecarConfig{Address: "a:1"}, host: host("", errors.New("no hostname"))},
+		"label without equals":  {cfg: &config.SidecarConfig{TaskId: "t", Address: "a:1"}, labels: []string{"nope"}, host: host("h", nil)},
+		"label with empty name": {cfg: &config.SidecarConfig{TaskId: "t", Address: "a:1"}, labels: []string{"=v"}, host: host("h", nil)},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if _, err := resolveSidecar(tc.f, envMap(tc.env), tc.host); err == nil {
+			if _, err := resolveSidecar(tc.cfg, tc.labels, tc.host); err == nil {
 				t.Fatal("want an error")
 			}
 		})

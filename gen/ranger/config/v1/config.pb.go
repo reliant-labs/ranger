@@ -915,6 +915,188 @@ func (x *ExtprocConfig) GetOtlpEndpoint() string {
 	return ""
 }
 
+// SidecarConfig is `ranger sidecar`'s own surface: heartbeat-only membership
+// for an unmodified app running beside it (docs/design/envoy.md, Decision 7).
+// It is loaded only by that command, so the sidecar never sees the server's
+// database credentials, and the one secret it holds is a dataplane api_key
+// with no flag (a flag would show in a process listing). Repeated --label
+// flags stay a plain cobra flag on the command: forge config has no repeated
+// scalar.
+//
+// The fallbacks config cannot express are composed in cmd/ranger/cmd/sidecar.go:
+// task_id falls back to the hostname, and address to pod_ip:app_port.
+type SidecarConfig struct {
+	state            protoimpl.MessageState `protogen:"open.v1"`
+	RangerUrl        string                 `protobuf:"bytes,1,opt,name=ranger_url,json=rangerUrl,proto3" json:"ranger_url,omitempty"`
+	ApiKey           string                 `protobuf:"bytes,2,opt,name=api_key,json=apiKey,proto3" json:"api_key,omitempty"`
+	Namespace        string                 `protobuf:"bytes,3,opt,name=namespace,proto3" json:"namespace,omitempty"`
+	Job              string                 `protobuf:"bytes,4,opt,name=job,proto3" json:"job,omitempty"`
+	TaskId           string                 `protobuf:"bytes,5,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`
+	Address          string                 `protobuf:"bytes,6,opt,name=address,proto3" json:"address,omitempty"`
+	PodIp            string                 `protobuf:"bytes,7,opt,name=pod_ip,json=podIp,proto3" json:"pod_ip,omitempty"`
+	AppPort          int32                  `protobuf:"varint,8,opt,name=app_port,json=appPort,proto3" json:"app_port,omitempty"`
+	Capacity         float64                `protobuf:"fixed64,9,opt,name=capacity,proto3" json:"capacity,omitempty"`
+	Zone             string                 `protobuf:"bytes,10,opt,name=zone,proto3" json:"zone,omitempty"`
+	AppReadyUrl      string                 `protobuf:"bytes,11,opt,name=app_ready_url,json=appReadyUrl,proto3" json:"app_ready_url,omitempty"`
+	AppReadyInterval *durationpb.Duration   `protobuf:"bytes,12,opt,name=app_ready_interval,json=appReadyInterval,proto3" json:"app_ready_interval,omitempty"`
+	AppUnreadyDrain  *durationpb.Duration   `protobuf:"bytes,13,opt,name=app_unready_drain,json=appUnreadyDrain,proto3" json:"app_unready_drain,omitempty"`
+	DrainTimeout     *durationpb.Duration   `protobuf:"bytes,14,opt,name=drain_timeout,json=drainTimeout,proto3" json:"drain_timeout,omitempty"`
+	Linger           *durationpb.Duration   `protobuf:"bytes,15,opt,name=linger,proto3" json:"linger,omitempty"`
+	HealthAddr       string                 `protobuf:"bytes,16,opt,name=health_addr,json=healthAddr,proto3" json:"health_addr,omitempty"`
+	LogLevel         string                 `protobuf:"bytes,17,opt,name=log_level,json=logLevel,proto3" json:"log_level,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *SidecarConfig) Reset() {
+	*x = SidecarConfig{}
+	mi := &file_ranger_config_v1_config_proto_msgTypes[3]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SidecarConfig) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SidecarConfig) ProtoMessage() {}
+
+func (x *SidecarConfig) ProtoReflect() protoreflect.Message {
+	mi := &file_ranger_config_v1_config_proto_msgTypes[3]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SidecarConfig.ProtoReflect.Descriptor instead.
+func (*SidecarConfig) Descriptor() ([]byte, []int) {
+	return file_ranger_config_v1_config_proto_rawDescGZIP(), []int{3}
+}
+
+func (x *SidecarConfig) GetRangerUrl() string {
+	if x != nil {
+		return x.RangerUrl
+	}
+	return ""
+}
+
+func (x *SidecarConfig) GetApiKey() string {
+	if x != nil {
+		return x.ApiKey
+	}
+	return ""
+}
+
+func (x *SidecarConfig) GetNamespace() string {
+	if x != nil {
+		return x.Namespace
+	}
+	return ""
+}
+
+func (x *SidecarConfig) GetJob() string {
+	if x != nil {
+		return x.Job
+	}
+	return ""
+}
+
+func (x *SidecarConfig) GetTaskId() string {
+	if x != nil {
+		return x.TaskId
+	}
+	return ""
+}
+
+func (x *SidecarConfig) GetAddress() string {
+	if x != nil {
+		return x.Address
+	}
+	return ""
+}
+
+func (x *SidecarConfig) GetPodIp() string {
+	if x != nil {
+		return x.PodIp
+	}
+	return ""
+}
+
+func (x *SidecarConfig) GetAppPort() int32 {
+	if x != nil {
+		return x.AppPort
+	}
+	return 0
+}
+
+func (x *SidecarConfig) GetCapacity() float64 {
+	if x != nil {
+		return x.Capacity
+	}
+	return 0
+}
+
+func (x *SidecarConfig) GetZone() string {
+	if x != nil {
+		return x.Zone
+	}
+	return ""
+}
+
+func (x *SidecarConfig) GetAppReadyUrl() string {
+	if x != nil {
+		return x.AppReadyUrl
+	}
+	return ""
+}
+
+func (x *SidecarConfig) GetAppReadyInterval() *durationpb.Duration {
+	if x != nil {
+		return x.AppReadyInterval
+	}
+	return nil
+}
+
+func (x *SidecarConfig) GetAppUnreadyDrain() *durationpb.Duration {
+	if x != nil {
+		return x.AppUnreadyDrain
+	}
+	return nil
+}
+
+func (x *SidecarConfig) GetDrainTimeout() *durationpb.Duration {
+	if x != nil {
+		return x.DrainTimeout
+	}
+	return nil
+}
+
+func (x *SidecarConfig) GetLinger() *durationpb.Duration {
+	if x != nil {
+		return x.Linger
+	}
+	return nil
+}
+
+func (x *SidecarConfig) GetHealthAddr() string {
+	if x != nil {
+		return x.HealthAddr
+	}
+	return ""
+}
+
+func (x *SidecarConfig) GetLogLevel() string {
+	if x != nil {
+		return x.LogLevel
+	}
+	return ""
+}
+
 var File_ranger_config_v1_config_proto protoreflect.FileDescriptor
 
 const file_ranger_config_v1_config_proto_rawDesc = "" +
@@ -1109,7 +1291,50 @@ const file_ranger_config_v1_config_proto_rawDesc = "" +
 	"\rotlp_endpoint\x18\n" +
 	" \x01(\tB\x9d\x01\x82\xce\x18\x98\x01\n" +
 	"\x1cRANGER_EXTPROC_OTLP_ENDPOINT\x12\rotlp-endpoint*iOTLP endpoint for traces and metrics; empty exports nothing (the admin listener's /metrics still serves).R\fotlpEndpoint:\x15\xca\xc1\x18\x11\n" +
-	"\x06ranger\x12\aextprocB>Z<github.com/reliant-labs/ranger/gen/ranger/config/v1;configv1b\x06proto3"
+	"\x06ranger\x12\aextproc\"\x8e\x14\n" +
+	"\rSidecarConfig\x12`\n" +
+	"\n" +
+	"ranger_url\x18\x01 \x01(\tBA\x82\xce\x18=\n" +
+	"\n" +
+	"RANGER_URL\x12\x06ranger \x01*%Base URL of the Ranger control plane.R\trangerUrl\x12\x94\x01\n" +
+	"\aapi_key\x18\x02 \x01(\tB{\x82\xce\x18w\n" +
+	"\x0eRANGER_API_KEY*cAPI key for the control plane: a dataplane-role key scoped to the job. Environment only, by design.0\x01R\x06apiKey\x12g\n" +
+	"\tnamespace\x18\x03 \x01(\tBI\x82\xce\x18E\n" +
+	"\x10RANGER_NAMESPACE\x12\tnamespace\x1a\adefault*\x1dNamespace of the job to join.R\tnamespace\x12C\n" +
+	"\x03job\x18\x04 \x01(\tB1\x82\xce\x18-\n" +
+	"\n" +
+	"RANGER_JOB\x12\x03job \x01*\x18Name of the job to join.R\x03job\x12\xa5\x01\n" +
+	"\atask_id\x18\x05 \x01(\tB\x8b\x01\x82\xce\x18\x86\x01\n" +
+	"\aTASK_ID\x12\atask-id*fStable task ID within the job, e.g. a pod name. Defaults to TASK_ID, then POD_NAME, then the hostname.Z\n" +
+	"\n" +
+	"\bPOD_NAMER\x06taskId\x12\x8b\x01\n" +
+	"\aaddress\x18\x06 \x01(\tBq\x82\xce\x18m\n" +
+	"\x0eADVERTISE_ADDR\x12\aaddress*Rhost:port clients reach the APP at (not the sidecar). Defaults to pod_ip:app_port.R\aaddress\x12\xb6\x01\n" +
+	"\x06pod_ip\x18\a \x01(\tB\x9e\x01\x82\xce\x18\x99\x01\n" +
+	"\x06POD_IP\x12\x06pod-ip*\x86\x01This pod's IP, used with app_port to build the advertised address when address is unset (Kubernetes: the downward API's status.podIP).R\x05podIp\x12s\n" +
+	"\bapp_port\x18\b \x01(\x05BX\x82\xce\x18T\n" +
+	"\x0fRANGER_APP_PORT\x12\bapp-port*7The app's port, used with pod_ip when address is unset.R\aappPort\x12k\n" +
+	"\bcapacity\x18\t \x01(\x01BO\x82\xce\x18K\n" +
+	"\x0fRANGER_CAPACITY\x12\bcapacity\x1a\x010*+Relative capacity of this task (0 means 1).R\bcapacity\x12Z\n" +
+	"\x04zone\x18\n" +
+	" \x01(\tBF\x82\xce\x18B\n" +
+	"\vRANGER_ZONE\x12\x04zone*-Failure domain of this task, e.g. us-east-1a.R\x04zone\x12\xec\x01\n" +
+	"\rapp_ready_url\x18\v \x01(\tB\xc7\x01\x82\xce\x18\xc2\x01\n" +
+	"\x14RANGER_APP_READY_URL\x12\rapp-ready-url*\x9a\x01If set, the sidecar registers only once this URL answers 2xx, and its /readyz reports it. An app turning unready later fails /readyz but stays registered.R\vappReadyUrl\x12\xa5\x01\n" +
+	"\x12app_ready_interval\x18\f \x01(\v2\x19.google.protobuf.DurationB\\\x82\xce\x18X\n" +
+	"\x19RANGER_APP_READY_INTERVAL\x12\x12app-ready-interval\x1a\x021s*#Pause between app_ready_url probes.R\x10appReadyInterval\x12\xfb\x01\n" +
+	"\x11app_unready_drain\x18\r \x01(\v2\x19.google.protobuf.DurationB\xb3\x01\x82\xce\x18\xae\x01\n" +
+	"\x18RANGER_APP_UNREADY_DRAIN\x12\x11app-unready-drain\x1a\x020s*{Drain and exit once the app has been continuously unready this long. 0 never does: a transient blip should not move ranges.R\x0fappUnreadyDrain\x12\xaf\x01\n" +
+	"\rdrain_timeout\x18\x0e \x01(\v2\x19.google.protobuf.DurationBo\x82\xce\x18k\n" +
+	"\x14RANGER_DRAIN_TIMEOUT\x12\rdrain-timeout\x1a\x0330s*?On SIGTERM, wait at most this long for the ranges to move away.R\fdrainTimeout\x12\xc1\x01\n" +
+	"\x06linger\x18\x0f \x01(\v2\x19.google.protobuf.DurationB\x8d\x01\x82\xce\x18\x88\x01\n" +
+	"\rRANGER_LINGER\x12\x06linger\x1a\x022s*kKeep the registration this long after the ranges moved away, so routers still on the old generation finish.R\x06linger\x12\x91\x01\n" +
+	"\vhealth_addr\x18\x10 \x01(\tBp\x82\xce\x18l\n" +
+	"\x1aRANGER_SIDECAR_HEALTH_ADDR\x12\vhealth-addr\x1a\x05:9004*:Listen address of /healthz and /readyz. Empty disables it.R\n" +
+	"healthAddr\x12s\n" +
+	"\tlog_level\x18\x11 \x01(\tBV\x82\xce\x18R\n" +
+	"\x18RANGER_SIDECAR_LOG_LEVEL\x12\tlog-level\x1a\x04info*%Log level (debug, info, warn, error).R\blogLevel:\x15\xca\xc1\x18\x11\n" +
+	"\x06ranger\x12\asidecarB>Z<github.com/reliant-labs/ranger/gen/ranger/config/v1;configv1b\x06proto3"
 
 var (
 	file_ranger_config_v1_config_proto_rawDescOnce sync.Once
@@ -1123,40 +1348,45 @@ func file_ranger_config_v1_config_proto_rawDescGZIP() []byte {
 	return file_ranger_config_v1_config_proto_rawDescData
 }
 
-var file_ranger_config_v1_config_proto_msgTypes = make([]protoimpl.MessageInfo, 3)
+var file_ranger_config_v1_config_proto_msgTypes = make([]protoimpl.MessageInfo, 4)
 var file_ranger_config_v1_config_proto_goTypes = []any{
 	(*AppConfig)(nil),           // 0: ranger.config.v1.AppConfig
 	(*RangerConfig)(nil),        // 1: ranger.config.v1.RangerConfig
 	(*ExtprocConfig)(nil),       // 2: ranger.config.v1.ExtprocConfig
-	(*durationpb.Duration)(nil), // 3: google.protobuf.Duration
+	(*SidecarConfig)(nil),       // 3: ranger.config.v1.SidecarConfig
+	(*durationpb.Duration)(nil), // 4: google.protobuf.Duration
 }
 var file_ranger_config_v1_config_proto_depIdxs = []int32{
-	3,  // 0: ranger.config.v1.AppConfig.pre_stop_delay:type_name -> google.protobuf.Duration
-	3,  // 1: ranger.config.v1.AppConfig.shutdown_timeout:type_name -> google.protobuf.Duration
-	3,  // 2: ranger.config.v1.AppConfig.log_success_sample_window:type_name -> google.protobuf.Duration
-	3,  // 3: ranger.config.v1.AppConfig.db_conn_max_idle_time:type_name -> google.protobuf.Duration
-	3,  // 4: ranger.config.v1.AppConfig.db_conn_max_lifetime:type_name -> google.protobuf.Duration
-	3,  // 5: ranger.config.v1.AppConfig.db_connect_timeout:type_name -> google.protobuf.Duration
-	3,  // 6: ranger.config.v1.AppConfig.jwt_jwks_snapshot_max_age:type_name -> google.protobuf.Duration
+	4,  // 0: ranger.config.v1.AppConfig.pre_stop_delay:type_name -> google.protobuf.Duration
+	4,  // 1: ranger.config.v1.AppConfig.shutdown_timeout:type_name -> google.protobuf.Duration
+	4,  // 2: ranger.config.v1.AppConfig.log_success_sample_window:type_name -> google.protobuf.Duration
+	4,  // 3: ranger.config.v1.AppConfig.db_conn_max_idle_time:type_name -> google.protobuf.Duration
+	4,  // 4: ranger.config.v1.AppConfig.db_conn_max_lifetime:type_name -> google.protobuf.Duration
+	4,  // 5: ranger.config.v1.AppConfig.db_connect_timeout:type_name -> google.protobuf.Duration
+	4,  // 6: ranger.config.v1.AppConfig.jwt_jwks_snapshot_max_age:type_name -> google.protobuf.Duration
 	1,  // 7: ranger.config.v1.AppConfig.ranger:type_name -> ranger.config.v1.RangerConfig
-	3,  // 8: ranger.config.v1.RangerConfig.rebalance_interval:type_name -> google.protobuf.Duration
-	3,  // 9: ranger.config.v1.RangerConfig.task_ttl:type_name -> google.protobuf.Duration
-	3,  // 10: ranger.config.v1.RangerConfig.heartbeat_interval:type_name -> google.protobuf.Duration
-	3,  // 11: ranger.config.v1.RangerConfig.lease_ttl:type_name -> google.protobuf.Duration
-	3,  // 12: ranger.config.v1.RangerConfig.sweep_interval:type_name -> google.protobuf.Duration
-	3,  // 13: ranger.config.v1.RangerConfig.load_report_max_age:type_name -> google.protobuf.Duration
-	3,  // 14: ranger.config.v1.RangerConfig.membership_poll_interval:type_name -> google.protobuf.Duration
-	3,  // 15: ranger.config.v1.RangerConfig.task_gc_after:type_name -> google.protobuf.Duration
-	3,  // 16: ranger.config.v1.RangerConfig.distributor_poll_interval:type_name -> google.protobuf.Duration
-	3,  // 17: ranger.config.v1.RangerConfig.distributor_evict_after:type_name -> google.protobuf.Duration
-	3,  // 18: ranger.config.v1.RangerConfig.watch_keepalive_interval:type_name -> google.protobuf.Duration
-	3,  // 19: ranger.config.v1.RangerConfig.min_membership_publish_interval:type_name -> google.protobuf.Duration
-	3,  // 20: ranger.config.v1.ExtprocConfig.resolve_interval:type_name -> google.protobuf.Duration
-	21, // [21:21] is the sub-list for method output_type
-	21, // [21:21] is the sub-list for method input_type
-	21, // [21:21] is the sub-list for extension type_name
-	21, // [21:21] is the sub-list for extension extendee
-	0,  // [0:21] is the sub-list for field type_name
+	4,  // 8: ranger.config.v1.RangerConfig.rebalance_interval:type_name -> google.protobuf.Duration
+	4,  // 9: ranger.config.v1.RangerConfig.task_ttl:type_name -> google.protobuf.Duration
+	4,  // 10: ranger.config.v1.RangerConfig.heartbeat_interval:type_name -> google.protobuf.Duration
+	4,  // 11: ranger.config.v1.RangerConfig.lease_ttl:type_name -> google.protobuf.Duration
+	4,  // 12: ranger.config.v1.RangerConfig.sweep_interval:type_name -> google.protobuf.Duration
+	4,  // 13: ranger.config.v1.RangerConfig.load_report_max_age:type_name -> google.protobuf.Duration
+	4,  // 14: ranger.config.v1.RangerConfig.membership_poll_interval:type_name -> google.protobuf.Duration
+	4,  // 15: ranger.config.v1.RangerConfig.task_gc_after:type_name -> google.protobuf.Duration
+	4,  // 16: ranger.config.v1.RangerConfig.distributor_poll_interval:type_name -> google.protobuf.Duration
+	4,  // 17: ranger.config.v1.RangerConfig.distributor_evict_after:type_name -> google.protobuf.Duration
+	4,  // 18: ranger.config.v1.RangerConfig.watch_keepalive_interval:type_name -> google.protobuf.Duration
+	4,  // 19: ranger.config.v1.RangerConfig.min_membership_publish_interval:type_name -> google.protobuf.Duration
+	4,  // 20: ranger.config.v1.ExtprocConfig.resolve_interval:type_name -> google.protobuf.Duration
+	4,  // 21: ranger.config.v1.SidecarConfig.app_ready_interval:type_name -> google.protobuf.Duration
+	4,  // 22: ranger.config.v1.SidecarConfig.app_unready_drain:type_name -> google.protobuf.Duration
+	4,  // 23: ranger.config.v1.SidecarConfig.drain_timeout:type_name -> google.protobuf.Duration
+	4,  // 24: ranger.config.v1.SidecarConfig.linger:type_name -> google.protobuf.Duration
+	25, // [25:25] is the sub-list for method output_type
+	25, // [25:25] is the sub-list for method input_type
+	25, // [25:25] is the sub-list for extension type_name
+	25, // [25:25] is the sub-list for extension extendee
+	0,  // [0:25] is the sub-list for field type_name
 }
 
 func init() { file_ranger_config_v1_config_proto_init() }
@@ -1170,7 +1400,7 @@ func file_ranger_config_v1_config_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_ranger_config_v1_config_proto_rawDesc), len(file_ranger_config_v1_config_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   3,
+			NumMessages:   4,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

@@ -800,3 +800,133 @@ message ExtprocConfig {
     description: "OTLP endpoint for traces and metrics; empty exports nothing (the admin listener's /metrics still serves)."
   }];
 }
+
+// SidecarConfig is `ranger sidecar`'s own surface: heartbeat-only membership
+// for an unmodified app running beside it (docs/design/envoy.md, Decision 7).
+// It is loaded only by that command, so the sidecar never sees the server's
+// database credentials, and the one secret it holds is a dataplane api_key
+// with no flag (a flag would show in a process listing). Repeated --label
+// flags stay a plain cobra flag on the command: forge config has no repeated
+// scalar.
+//
+// The fallbacks config cannot express are composed in cmd/ranger/cmd/sidecar.go:
+// task_id falls back to the hostname, and address to pod_ip:app_port.
+message SidecarConfig {
+  option (forge.v1.binary_config) = {
+    binary: "ranger"
+    command: ["sidecar"]
+  };
+
+  string ranger_url = 1 [(forge.v1.config) = {
+    env_var: "RANGER_URL"
+    flag: "ranger"
+    required: true
+    description: "Base URL of the Ranger control plane."
+  }];
+
+  string api_key = 2 [(forge.v1.config) = {
+    env_var: "RANGER_API_KEY"
+    sensitive: true
+    description: "API key for the control plane: a dataplane-role key scoped to the job. Environment only, by design."
+  }];
+
+  string namespace = 3 [(forge.v1.config) = {
+    env_var: "RANGER_NAMESPACE"
+    flag: "namespace"
+    default_value: "default"
+    description: "Namespace of the job to join."
+  }];
+
+  string job = 4 [(forge.v1.config) = {
+    env_var: "RANGER_JOB"
+    flag: "job"
+    required: true
+    description: "Name of the job to join."
+  }];
+
+  string task_id = 5 [(forge.v1.config) = {
+    env_var: "TASK_ID"
+    env_var_aliases: [{name: "POD_NAME"}]
+    flag: "task-id"
+    description: "Stable task ID within the job, e.g. a pod name. Defaults to TASK_ID, then POD_NAME, then the hostname."
+  }];
+
+  string address = 6 [(forge.v1.config) = {
+    env_var: "ADVERTISE_ADDR"
+    flag: "address"
+    description: "host:port clients reach the APP at (not the sidecar). Defaults to pod_ip:app_port."
+  }];
+
+  string pod_ip = 7 [(forge.v1.config) = {
+    env_var: "POD_IP"
+    flag: "pod-ip"
+    description: "This pod's IP, used with app_port to build the advertised address when address is unset (Kubernetes: the downward API's status.podIP)."
+  }];
+
+  int32 app_port = 8 [(forge.v1.config) = {
+    env_var: "RANGER_APP_PORT"
+    flag: "app-port"
+    description: "The app's port, used with pod_ip when address is unset."
+  }];
+
+  double capacity = 9 [(forge.v1.config) = {
+    env_var: "RANGER_CAPACITY"
+    flag: "capacity"
+    default_value: "0"
+    description: "Relative capacity of this task (0 means 1)."
+  }];
+
+  string zone = 10 [(forge.v1.config) = {
+    env_var: "RANGER_ZONE"
+    flag: "zone"
+    description: "Failure domain of this task, e.g. us-east-1a."
+  }];
+
+  string app_ready_url = 11 [(forge.v1.config) = {
+    env_var: "RANGER_APP_READY_URL"
+    flag: "app-ready-url"
+    description: "If set, the sidecar registers only once this URL answers 2xx, and its /readyz reports it. An app turning unready later fails /readyz but stays registered."
+  }];
+
+  google.protobuf.Duration app_ready_interval = 12 [(forge.v1.config) = {
+    env_var: "RANGER_APP_READY_INTERVAL"
+    flag: "app-ready-interval"
+    default_value: "1s"
+    description: "Pause between app_ready_url probes."
+  }];
+
+  google.protobuf.Duration app_unready_drain = 13 [(forge.v1.config) = {
+    env_var: "RANGER_APP_UNREADY_DRAIN"
+    flag: "app-unready-drain"
+    default_value: "0s"
+    description: "Drain and exit once the app has been continuously unready this long. 0 never does: a transient blip should not move ranges."
+  }];
+
+  google.protobuf.Duration drain_timeout = 14 [(forge.v1.config) = {
+    env_var: "RANGER_DRAIN_TIMEOUT"
+    flag: "drain-timeout"
+    default_value: "30s"
+    description: "On SIGTERM, wait at most this long for the ranges to move away."
+  }];
+
+  google.protobuf.Duration linger = 15 [(forge.v1.config) = {
+    env_var: "RANGER_LINGER"
+    flag: "linger"
+    default_value: "2s"
+    description: "Keep the registration this long after the ranges moved away, so routers still on the old generation finish."
+  }];
+
+  string health_addr = 16 [(forge.v1.config) = {
+    env_var: "RANGER_SIDECAR_HEALTH_ADDR"
+    flag: "health-addr"
+    default_value: ":9004"
+    description: "Listen address of /healthz and /readyz. Empty disables it."
+  }];
+
+  string log_level = 17 [(forge.v1.config) = {
+    env_var: "RANGER_SIDECAR_LOG_LEVEL"
+    flag: "log-level"
+    default_value: "info"
+    description: "Log level (debug, info, warn, error)."
+  }];
+}
