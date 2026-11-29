@@ -35,6 +35,15 @@ func envSeeds(def int) int {
 // own single-goroutine simulation, so parallelism changes nothing about
 // what a seed does.
 func sweep(cfg Config, from uint64, n int, stopAtFirst bool) (fails []Result, stats Stats) {
+	fails, stats, _ = sweepUntil(cfg, from, n, stopAtFirst, time.Time{})
+	return fails, stats
+}
+
+// sweepUntil is sweep that also stops starting seeds at deadline (zero: no
+// deadline), returning how many seeds ran. Which seeds run then depends on
+// the machine's speed, but every seed's result is still a pure function of
+// its number, so a failure reproduces exactly.
+func sweepUntil(cfg Config, from uint64, n int, stopAtFirst bool, deadline time.Time) (fails []Result, stats Stats, ran int) {
 	var (
 		mu   sync.Mutex
 		next = from
@@ -48,7 +57,7 @@ func sweep(cfg Config, from uint64, n int, stopAtFirst bool) (fails []Result, st
 			defer wg.Done()
 			for {
 				mu.Lock()
-				if done || next >= from+uint64(n) {
+				if done || next >= from+uint64(n) || (!deadline.IsZero() && time.Now().After(deadline)) {
 					mu.Unlock()
 					return
 				}
@@ -59,6 +68,7 @@ func sweep(cfg Config, from uint64, n int, stopAtFirst bool) (fails []Result, st
 				c.Seed = seed
 				res := Run(c)
 				mu.Lock()
+				ran++
 				stats.merge(res.Stats)
 				if res.Err != nil {
 					fails = append(fails, res)
@@ -70,7 +80,7 @@ func sweep(cfg Config, from uint64, n int, stopAtFirst bool) (fails []Result, st
 	}
 	wg.Wait()
 	slices.SortFunc(fails, func(a, b Result) int { return int(a.Seed) - int(b.Seed) })
-	return fails, stats
+	return fails, stats, ran
 }
 
 // reproLine is how to rerun a seed.
@@ -112,17 +122,28 @@ func TestSafety(t *testing.T) {
 	requireCoverage(t, stats)
 }
 
-// TestSafetySlow is the large run. It is the same property over many more
-// seeds (RANGER_LEASESIM_SEEDS overrides the count).
+// slowBudget bounds TestSafetySlow's wall time in `task test` (which runs
+// with -race and a 120s package timeout on machines of any size): it runs up
+// to 20,000 seeds, stopping early at the budget.
+const slowBudget = 45 * time.Second
+
+// TestSafetySlow is the large run: the same property over many more seeds,
+// from a disjoint range. In `task test` it is time-boxed (slowBudget); the
+// nightly lane sets RANGER_LEASESIM_SEEDS to run an exact count with no
+// deadline, e.g. RANGER_LEASESIM_SEEDS=200000 go test ./internal/leasesim
+// -run TestSafetySlow -timeout 2h.
 func TestSafetySlow(t *testing.T) {
-	testkit.Slow(t, "runs 20,000 seeds of the LEASED safety simulation, about 10s of CPU per thousand")
-	n := envSeeds(20000)
+	testkit.Slow(t, "runs up to 20,000 seeds of the LEASED safety simulation, about 10s of CPU per thousand")
+	n, deadline := 20000, time.Now().Add(slowBudget)
+	if os.Getenv("RANGER_LEASESIM_SEEDS") != "" {
+		n, deadline = envSeeds(n), time.Time{}
+	}
 	start := time.Now()
-	fails, stats := sweep(Config{}, 1_000_000, n, true)
+	fails, stats, ran := sweepUntil(Config{}, 1_000_000, n, true, deadline)
 	if len(fails) > 0 {
 		failSeed(t, Config{}, fails[0])
 	}
-	t.Logf("%d seeds ok in %v; %v", n, time.Since(start), stats)
+	t.Logf("%d seeds ok in %v; %v", ran, time.Since(start), stats)
 }
 
 // requireCoverage fails when a sweep never exercised the paths the safety
