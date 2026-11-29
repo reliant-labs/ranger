@@ -405,8 +405,13 @@ func ownershipDelta(id keyspace.TaskID, old, cur *keyspace.Assignment) (acquired
 // by ctx and by the per-call heartbeat deadline, and by ctx while waiting for
 // a heartbeat already in flight, so it cannot hang behind a stalled one. It
 // returns ErrSuperseded once the Rangelet has been superseded.
+//
+// A load window shorter than the server accepts (loadcount.MinWindow, 100ms:
+// a Flush right after a heartbeat) is not dropped or deferred to a later
+// heartbeat: Flush waits out the rest of it, so everything recorded before
+// the call is reported when it returns.
 func (s *Rangelet) Flush(ctx context.Context) error {
-	_, err := s.heartbeat(ctx)
+	_, err := s.heartbeatFlush(ctx, true)
 	return err
 }
 
@@ -569,6 +574,13 @@ func heartbeatTimeout(interval, ttl time.Duration) time.Duration {
 // runs under a deadline (see heartbeatTimeout) and ctx; it returns
 // ErrSuperseded once Ranger reports a newer incarnation of this task.
 func (s *Rangelet) heartbeat(ctx context.Context) (*tasksv1.HeartbeatResponse, error) {
+	return s.heartbeatFlush(ctx, false)
+}
+
+// heartbeatFlush is heartbeat; with flush, a load window still shorter than
+// loadcount.MinWindow is waited out (bounded by ctx) instead of being kept
+// for the next heartbeat.
+func (s *Rangelet) heartbeatFlush(ctx context.Context, flush bool) (*tasksv1.HeartbeatResponse, error) {
 	if err := s.acquire(ctx); err != nil {
 		return nil, err
 	}
@@ -585,12 +597,30 @@ func (s *Rangelet) heartbeat(ctx context.Context) (*tasksv1.HeartbeatResponse, e
 	var report *sharedv1.LoadReport
 	if haveLoad {
 		loads, start = s.load.Resume(now, loads, start)
-		if now.Sub(start) < loadcount.MinWindow {
+		if wait := loadcount.MinWindow - now.Sub(start); flush && wait > 0 {
+			// Keep recording into the same window until it is long enough.
+			s.load.Keep(loads, start)
+			t := time.NewTimer(wait)
+			select {
+			case <-t.C:
+			case <-ctx.Done():
+				t.Stop()
+				return nil, ctx.Err()
+			}
+			now = time.Now()
+			gen, loads, start, haveLoad = s.load.Harvest(now, s.prevView)
+			if haveLoad {
+				loads, start = s.load.Resume(now, loads, start)
+			}
+		}
+		switch {
+		case !haveLoad:
+		case now.Sub(start) < loadcount.MinWindow:
 			// Too short for the server to accept: the heartbeat goes
 			// without a report and the window joins the next one.
 			s.load.Keep(loads, start)
 			haveLoad = false
-		} else {
+		default:
 			report = loadcount.Report(gen, loads, start, now)
 		}
 	}

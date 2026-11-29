@@ -192,7 +192,7 @@ func (c *Router) FlushLoad(ctx context.Context) error {
 	if c.load == nil {
 		return nil
 	}
-	_, err := c.load.report(ctx, c)
+	_, err := c.load.reportFlush(ctx, c, true)
 	return err
 }
 
@@ -200,6 +200,13 @@ func (c *Router) FlushLoad(ctx context.Context) error {
 // earlier failure left unsent folded in. A failed window is kept for the next
 // report (up to loadcount.MaxCarry).
 func (l *loadReporter) report(ctx context.Context, c *Router) (*loadv1.ReportLoadResponse, error) {
+	return l.reportFlush(ctx, c, false)
+}
+
+// reportFlush is report; with flush, a window still shorter than
+// loadcount.MinWindow (a flush right after a report) is waited out, bounded
+// by ctx, so everything recorded before the call is reported.
+func (l *loadReporter) reportFlush(ctx context.Context, c *Router, flush bool) (*loadv1.ReportLoadResponse, error) {
 	select {
 	case l.sem <- struct{}{}:
 	case <-ctx.Done():
@@ -213,6 +220,21 @@ func (l *loadReporter) report(ctx context.Context, c *Router) (*loadv1.ReportLoa
 		return nil, nil
 	}
 	loads, start = l.tracker.Resume(now, loads, start)
+	if wait := loadcount.MinWindow - now.Sub(start); flush && wait > 0 {
+		l.tracker.Keep(loads, start)
+		t := time.NewTimer(wait)
+		select {
+		case <-t.C:
+		case <-ctx.Done():
+			t.Stop()
+			return nil, ctx.Err()
+		}
+		now = time.Now()
+		if gen, loads, start, ok = l.tracker.Harvest(now, c.current); !ok {
+			return nil, nil
+		}
+		loads, start = l.tracker.Resume(now, loads, start)
+	}
 	if now.Sub(start) < loadcount.MinWindow {
 		l.tracker.Keep(loads, start)
 		return nil, nil

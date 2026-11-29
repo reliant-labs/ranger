@@ -932,12 +932,10 @@ type writerFunc func([]byte) (int, error)
 
 func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
 
-// flushLoad flushes after the shortest window the server accepts has passed
-// (the client otherwise carries the window into the next report, and sends no
-// load now).
+// flushLoad flushes at once: Flush itself waits out a window shorter than
+// the server's 100ms floor, so the load recorded so far is always in the
+// report it sends (no sleep here: that is what these tests prove).
 func flushLoad(t *testing.T, sl *rangelet.Rangelet) error {
 	t.Helper()
-	// forge:lint-disable-next-line forge-test-fixed-sleep: the window must age past the 100ms floor the server enforces; no event signals that
-	time.Sleep(120 * time.Millisecond)
 	return sl.Flush(testCtx(t))
 }

@@ -307,9 +307,7 @@ func TestCloseSendsAFinalReport(t *testing.T) {
 	srv.Publish(rangertest.Even(1, 1, "a"))
 	ck := readyRouter(t, srv, slowReports)
 	ck.RecordLoadKey(1, 7)
-	// forge:lint-disable-next-line forge-test-fixed-sleep: the window must age past the 100ms floor the server enforces; no event signals that
-	time.Sleep(120 * time.Millisecond) // a window shorter than the server's floor is not sent
-	ck.Close()
+	ck.Close() // at once: the final flush waits out a window under the server's floor
 	reps := srv.LoadReports()
 	if len(reps) != 1 || ranges(reps[0].Request)[0] != 7 {
 		t.Fatalf("reports after Close = %d (%v), want one carrying 7", len(reps), reps)
@@ -492,12 +490,10 @@ func TestPermissionDeniedReportIsExplainedOnce(t *testing.T) {
 	}
 }
 
-// flushLoad flushes after the shortest window the server accepts has passed
-// (the client otherwise carries the window into the next report, and sends
-// nothing now).
+// flushLoad flushes at once: FlushLoad itself waits out a window shorter
+// than the server's 100ms floor, so the load recorded so far is always in
+// the report it sends (no sleep here: that is what these tests prove).
 func flushLoad(t *testing.T, ck *routing.Router) error {
 	t.Helper()
-	// forge:lint-disable-next-line forge-test-fixed-sleep: the window must age past the 100ms floor the server enforces; no event signals that
-	time.Sleep(120 * time.Millisecond)
 	return ck.FlushLoad(testCtx(t))
 }
