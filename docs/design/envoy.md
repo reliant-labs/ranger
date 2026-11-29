@@ -299,11 +299,14 @@ address from an atomic map, build the response. No lock is taken that a
 writer holds for longer than a pointer swap; assignment changes rebuild the
 tables off the request path.
 
-Benchmarks (`go test -bench . ./internal/extproc/`) — results recorded in
-the "Measured" section below once phase 2 lands. Target: the in-process
-processing path under 5µs p99, the full gRPC round trip over loopback under
-200µs p99, i.e. negligible beside Envoy's own per-request cost and far inside
-the default 200ms `message_timeout`.
+Benchmarks (`go test -bench . ./internal/extproc/`) are in "Measured" below.
+The target was the in-process path under 5µs p99 (met at p50, not quite at
+p99 on a loaded machine) and the full gRPC round trip under 200µs p99 over
+loopback. The round trip measures ~190µs at p50 with a grpc-go client, whose
+per-stream setup dominates; Envoy's C++ client multiplexes streams more
+cheaply, and either way it is far inside the 200ms `message_timeout` and
+small beside a cross-host network hop. We did not chase it further: the
+decision itself is under a microsecond.
 
 ## Decision 6 — load measured by routers
 
@@ -347,11 +350,14 @@ the field into one that can steer the balancer) and requiring `dataplane`
 `window_start`, `payload BYTEA` (proto `LoadReport`), `reported_at`; cascade
 on job delete. Identical lifecycle to `task_load_reports`: a report replaces
 the same reporter-incarnation's reports whose window it overlaps, reports
-older than `ranger.load_report_max_age` are pruned on write and ignored on
-read. Bounded: at most `ranger.max_load_reporters` (default 256) distinct
+older than `ranger.load_report_max_age` are ignored on read and pruned on
+write — job-wide, not per reporter, because a crashed proxy never writes
+again and its rows would otherwise stay until the job is deleted. Bounded: at most `ranger.max_load_reporters` (default 256) distinct
 reporter incarnations with a report inside the retention per job; a new one
 past that is refused with ResourceExhausted, so a leaking deployment cannot
-grow the table without bound.
+grow the table without bound. The cap is checked under a per-job advisory
+lock, so concurrent new reporters cannot overshoot it together.
+`report_interval` is the job's heartbeat interval (no new setting).
 
 **Load source `router`.** Selected with `JobSpec.load_source: "router"`. It
 applies the rangelet source's window algorithm unchanged — per-reporter clock
@@ -362,9 +368,12 @@ on a range is the sum of what each routed. Differences from `rangelet`:
 
 - liveness comes from the reports themselves, not from task membership: a
   reporter incarnation counts while its newest report is younger than
-  `reporter_ttl` (parameter, default 3 × the report interval = 15s), so a
-  restarted proxy's old incarnation stops dragging the window anchor within
-  seconds;
+  `reporter_ttl` (parameter, default 15s, at least 2s, at most
+  `load_report_max_age`), so a restarted proxy's old incarnation stops
+  dragging the window anchor within seconds;
+- a Router reports every range of its assignment, idle ones as zero (as the
+  rangelet does): an unreported range would otherwise be taken for an
+  average one;
 - reports describe ranges of whatever generation the reporter held, not the
   ranges a task owns; balancers already accept arbitrary, overlapping range
   loads (`balancer.Input.Load`).
@@ -376,7 +385,8 @@ would double-count requests that pass through both; a job picks one.
 **The client side lives in `pkg/routing`.** `routing.Config.ReportLoad`
 enables it and `Router.RecordLoad(key, cost)` counts; the Router aggregates
 per range of its current assignment (sharded atomic counters, the rangelet's
-design) and reports every `report_interval`. So any Router — `ranger
+design, now shared with the rangelet in `pkg/internal/loadcount`) and
+reports every `report_interval`. So any Router — `ranger
 extproc`, or an SDK client routing its own requests — can feed the `router`
 load source. This is a small additive API on the SDK and keeps the
 aggregation in one place.
@@ -386,9 +396,12 @@ aggregation in one place.
 A heartbeat-only process that runs a Rangelet on behalf of an unmodified app
 beside it:
 
-- identity from flags or environment: job, task id (default `$POD_NAME`, then
-  the hostname), address (default `$POD_IP:<app-port>`), capacity, zone,
-  labels; API key (a `dataplane` key) from the environment only;
+- identity from flags or environment, through a command-scoped typed config
+  (`SidecarConfig`, like `ExtprocConfig`, so neither process needs the
+  server's `DATABASE_URL`): job, task id (`TASK_ID`, then `POD_NAME`, then
+  the hostname), address (`ADVERTISE_ADDR`, else `$POD_IP:<app-port>`),
+  capacity, zone, labels; API key (a `dataplane` key) from the environment
+  only;
 - optional readiness gating: with `--app-ready-url`, the sidecar registers
   only once the app answers 2xx there, so traffic is not routed to a task that
   cannot serve; its own `/readyz` reports "registered and app ready", so a pod
@@ -396,20 +409,27 @@ beside it:
 - on SIGTERM: `Drain` (ranges move away while the app still serves), wait
   for the ranges to be released (bounded by `--drain-timeout`), linger
   (`--linger`, so routers still on the old generation finish), then `Close`
-  (deregister). With Kubernetes native sidecars (an init container with
-  `restartPolicy: Always`) the sidecar outlives the app's shutdown; the
-  docs cover both shapes;
+  (deregister). The app must keep serving through the drain: in Kubernetes
+  give the app container a `preStop` sleep of at least drain + linger (with
+  a native sidecar the app is stopped first, the wrong order for draining);
 - `superseded` (a newer incarnation of the task id registered) makes it exit
-  non-zero.
+  non-zero, without draining or deregistering (that would evict the newer
+  process);
+- an app that turns unready after registration fails the sidecar's `/readyz`
+  but does not drain it: a blip must not move every range off a healthy
+  task. `--app-unready-drain` (off by default) drains and exits after a
+  sustained outage, so a supervisor restarts it cleanly (a Rangelet cannot
+  un-drain).
 
 Kubernetes-native membership (EndpointSlices) remains on the roadmap; it
 would make the sidecar unnecessary on Kubernetes but not elsewhere.
 
 ## Decision 8 — deployment
 
-- **Helm**: `extproc.enabled` adds a Deployment + Service for `ranger
-extproc` (gRPC port 9002, admin/health port 9003), its route table from a
-  ConfigMap, and the `proxy` key from an existing Secret. Envoy-sidecar
+- **Helm**: `extproc.enabled` adds a Deployment + Service (+ PDB) for
+  `ranger extproc` (gRPC port 9002, admin/health port 9003), its route table
+  from a ConfigMap (`extproc.routes`), and the `proxy` key from an existing
+  Secret. Envoy-sidecar
   pattern (ext_proc on localhost beside each Envoy) is documented, not
   templated: it lives in the user's gateway chart.
 - **deploy/kcl**: `extproc` is declared in `workloads.k` (args `["extproc"]`)
@@ -437,14 +457,15 @@ sidecar`, and a load generator with a skewed key distribution, showing
   metadata key only (`metadata_key`, no `use_http_header`) unless Envoy's
   ext_proc runs with `failure_mode_allow: false`.
 - The ext_proc listener is plaintext h2c by default (Envoy-to-sidecar over
-  loopback or a cluster network); TLS is a flag away (`--extproc-tls-cert`,
-  `--extproc-tls-key`), and Envoy's `grpc_service` can use mTLS.
+  loopback or a cluster network); TLS is a flag away (`--tls-cert`,
+  `--tls-key`), and Envoy's `grpc_service` can use mTLS.
+- The admin listener serves pprof: keep it inside the pod network.
 
 ## Observability
 
 Metrics (declared in `internal/metrics`): `ranger_extproc_requests` by job and
 outcome (`routed`, `fallback`, `rejected`, `passthrough`) and reason;
-`ranger_extproc_process_seconds` histogram (in-process path);
+`ranger_extproc_decision_duration` histogram (in-process path);
 `ranger_extproc_streams` gauge; `ranger_load_reports_received` by source on
 the server. The ext_proc server's admin port serves `/healthz`, `/readyz`
 and pprof.
@@ -462,12 +483,60 @@ and pprof.
   real `ranger server` + Postgres, `ranger extproc`, three backends with
   `ranger sidecar`. Asserts: every request for a key lands on the owning
   backend; after one backend drains, its keys move and stay on their new
-  owner; with ext_proc stopped and `failure_mode_allow: true`, requests still
-  succeed via the fallback policy.
+  owner; a forged destination header is ignored; Zipf-skewed traffic is
+  rebalanced by the `router` load source alone; with ext_proc stopped and
+  `failure_mode_allow: true`, requests still succeed via the fallback policy.
+
+## Settled during implementation
+
+Recorded here because each changes something stated above or adds to it.
+
+- **Replica choice is rendezvous-hashed, not random.** `routing.Router`'s
+  default picker spreads a multi-replica range uniformly at random, which
+  would scatter one session's requests across replicas and defeat KV-cache
+  affinity. `ranger extproc` gives its Routers a rendezvous picker: a key
+  sticks to one replica while the replica set holds, and losing a replica
+  moves only the keys it won. The fallback list in the destination is the
+  other replicas in assignment order.
+- **A route without `match` matches every request**, so a one-route table
+  needs no Envoy per-route metadata.
+- **Fail-open under a subset hint stays inside the subset**: the protocol
+  forbids picking outside it, so a `fallback` route picks a subset member
+  itself (rendezvous on the key) instead of naming no destination.
+- **Set, don't remove-then-set.** The routed response overwrites the
+  destination header (`OVERWRITE_IF_EXISTS_OR_ADD`) rather than removing
+  and setting it in one mutation, so the result does not depend on the order
+  Envoy applies the two lists; fallback and passthrough responses remove it.
+- **Both new commands use command-scoped typed config** (`ExtprocConfig`,
+  `SidecarConfig` in `proto/ranger/config/v1/config.proto`), not the server's
+  `AppConfig`, whose `DATABASE_URL` is required.
+- **Metrics on the request path bypass the registry's per-call attribute
+  guard** (attribute sets are prebuilt per route and outcome and the specs
+  are `Describe`d into the registry), because the guard cost more than the
+  rest of the decision.
+- **The round-trip latency target was not met** (see Decision 5); the
+  in-process decision is well inside its budget.
 
 ## Measured
 
-_Filled in by phase 2 (benchmarks) and phase 6 (e2e)._
+Benchmarks: `go test -run '^$' -bench . -benchtime 200000x -count 3
+./internal/extproc/`, AMD EPYC 7413, GOMAXPROCS 4, on a shared machine with
+a load average of ~110 on 48 cores (so tails are pessimistic). Assignment of
+100k ranges over 1,000 tasks; requests with ~10 headers; the route records
+load (reported every 5s in the background).
+
+| Benchmark          | What it covers                                                 | mean         | p50        | p99        | allocs |
+| ------------------ | -------------------------------------------------------------- | ------------ | ---------- | ---------- | ------ |
+| `Decide`           | route, key, hash, range lookup, resolve, record load           | 0.47–0.72 µs | —          | —          | 0      |
+| `HandleHeaders`    | + metrics and building the ext_proc response                   | 2.8–4.8 µs   | 2.1–2.7 µs | 7.8–21 µs  | 21     |
+| `ProcessRoundTrip` | one bidi stream per request over loopback TCP (grpc-go client) | 237–287 µs   | 190–195 µs | 1.1–2.6 ms | 257    |
+
+e2e (`go test -tags e2e ./e2e/envoy/`, Envoy v1.40.2 in Docker, real server
+and Postgres): all five subtests pass in ~50s. In the load subtest the
+backends' request shares under Zipf traffic went from max/mean 1.39 to 1.08
+after one router-load rebalance (generation 7: `total_load` 406 req/s). The
+compose example, run for 70s, went from 62% / 7% / 31% of requests per
+backend to 33% / 32% / 35% within 15s, cache hit rates 85–97%.
 
 ## Roadmap after v0.2
 

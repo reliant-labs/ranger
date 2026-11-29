@@ -28,11 +28,11 @@ client ─► Envoy ──(ext_proc: request headers)──► ranger extproc �
 
 Three pieces, all subcommands of the one `ranger` binary and image:
 
-| Piece            | Runs                         | Does                                                                                                                                                                                                                      |
-| ---------------- | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ranger extproc` | beside Envoy (a Deployment)  | An Envoy external processor. Per request: extract the key, look it up in a local copy of the job's assignment (no network on the request path), name the owner's `IP:port`. Counts requests per key range as the job's load. |
-| `ranger sidecar` | beside each replica          | Registers the replica as a task of the job, heartbeats, drains it on shutdown. Replaces the SDK's Rangelet for an app that links no SDK.                                                                                    |
-| Envoy            | your proxy, v1.35 or newer    | Calls `ranger extproc` (ext_proc filter) and routes to the named endpoint (OverrideHost load-balancing policy).                                                                                                           |
+| Piece            | Runs                        | Does                                                                                                                                                                                                                         |
+| ---------------- | --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ranger extproc` | beside Envoy (a Deployment) | An Envoy external processor. Per request: extract the key, look it up in a local copy of the job's assignment (no network on the request path), name the owner's `IP:port`. Counts requests per key range as the job's load. |
+| `ranger sidecar` | beside each replica         | Registers the replica as a task of the job, heartbeats, drains it on shutdown. Replaces the SDK's Rangelet for an app that links no SDK.                                                                                     |
+| Envoy            | your proxy, v1.35 or newer  | Calls `ranger extproc` (ext_proc filter) and routes to the named endpoint (OverrideHost load-balancing policy).                                                                                                              |
 
 The SDK path (a Router in each client, a Rangelet in each server) still works
 and can be mixed in: Envoy is for the services you do not want to modify.
@@ -77,26 +77,29 @@ RANGER_API_KEY=<dataplane key> ranger sidecar \
   --app-ready-url http://127.0.0.1:8000/healthz
 ```
 
-| Flag                    | Environment        | Default                              | Meaning                                                                                                     |
-| ----------------------- | ------------------ | ------------------------------------ | ----------------------------------------------------------------------------------------------------------- |
-| `--ranger`              | `RANGER_URL`       | required                             | Ranger's base URL                                                                                           |
-| `--namespace`, `--job`  | `RANGER_NAMESPACE`, `RANGER_JOB` | `default`, required     | the job                                                                                                     |
-| `--task-id`             | `TASK_ID`, `POD_NAME` | the hostname                      | stable task identity (a pod name)                                                                           |
-| `--address`             | `ADVERTISE_ADDR`   | `$POD_IP:<--app-port>`               | where Envoy reaches the app. **Use an IP** (the pod IP): Envoy matches endpoints by IP                      |
-| `--capacity`, `--zone`, `--label k=v` | `RANGER_ZONE` |                            | as for any task                                                                                             |
-| `--app-ready-url`       |                    | none                                 | register only once the app answers 2xx here; `/readyz` follows it                                          |
-| `--drain-timeout`       |                    | 30s                                  | on SIGTERM, how long to wait for the task's ranges to move away                                             |
-| `--linger`              |                    | 2s                                   | then how long to keep the app serving for routers still on the old generation                              |
-| `--health-addr`         |                    | `:9004`                              | `/healthz`, `/readyz`                                                                                       |
-| (none)                  | `RANGER_API_KEY`   | required                             | a `dataplane` key                                                                                           |
+| Flag                                  | Environment                      | Default                   | Meaning                                                                                                |
+| ------------------------------------- | -------------------------------- | ------------------------- | ------------------------------------------------------------------------------------------------------ |
+| `--ranger`                            | `RANGER_URL`                     | required                  | Ranger's base URL                                                                                      |
+| `--namespace`, `--job`                | `RANGER_NAMESPACE`, `RANGER_JOB` | `default`, required       | the job                                                                                                |
+| `--task-id`                           | `TASK_ID`, then `POD_NAME`       | the hostname              | stable task identity (a pod name)                                                                      |
+| `--address`                           | `ADVERTISE_ADDR`                 | `<--pod-ip>:<--app-port>` | where Envoy reaches the app: an IP, or a name resolving to the IP Envoy's cluster has for the endpoint |
+| `--pod-ip`, `--app-port`              | `POD_IP`, `RANGER_APP_PORT`      |                           | compose the default address                                                                            |
+| `--capacity`, `--zone`, `--label k=v` | `RANGER_CAPACITY`, `RANGER_ZONE` |                           | as for any task                                                                                        |
+| `--app-ready-url`                     | `RANGER_APP_READY_URL`           | none                      | register only once the app answers 2xx here; `/readyz` follows it                                      |
+| `--app-unready-drain`                 | `RANGER_APP_UNREADY_DRAIN`       | never                     | drain and exit after the app has been unready this long                                                |
+| `--drain-timeout`                     | `RANGER_DRAIN_TIMEOUT`           | 30s                       | on SIGTERM, how long to wait for the task's ranges to move away                                        |
+| `--linger`                            | `RANGER_LINGER`                  | 2s                        | then how long to keep the registration for routers still on the old generation                         |
+| `--health-addr`                       | `RANGER_SIDECAR_HEALTH_ADDR`     | `:9004`                   | `/healthz`, `/readyz`                                                                                  |
+| (none)                                | `RANGER_API_KEY`                 | required                  | a `dataplane` key                                                                                      |
 
 On SIGTERM the sidecar drains the task (its ranges move away while the app
-still serves), waits for them to go, lingers, then deregisters. Give the pod a
-`terminationGracePeriodSeconds` above `drain-timeout + linger`, and make the
-app outlive the sidecar's drain: a Kubernetes **native sidecar** (an init
-container with `restartPolicy: Always`) is stopped after the app, which is the
-wrong order for draining — prefer a plain container plus a `preStop` sleep on
-the app container of at least the drain time.
+still serves), waits for them to go, lingers, then deregisters. The app must
+keep serving through all of that: give the app container a `preStop` sleep of
+at least `drain-timeout + linger` and the pod a `terminationGracePeriodSeconds`
+above it. (A Kubernetes native sidecar — an init container with
+`restartPolicy: Always` — is stopped after the app, so the app still needs the
+`preStop` sleep.) An app that turns unready after registering fails the
+sidecar's `/readyz` but is not drained, so a blip does not move its ranges.
 
 ## 3. Run ranger extproc
 
@@ -133,17 +136,17 @@ Path and query keys are percent-decoded, so `/kv/user%3A42` is the key
 RANGER_API_KEY=<proxy key> ranger extproc --ranger https://ranger:8080 --routes routes.yaml
 ```
 
-| Flag                       | Environment                       | Default                  |
-| -------------------------- | --------------------------------- | ------------------------ |
-| `--ranger`                 | `RANGER_URL`                      | `http://localhost:8080`  |
-| `--routes`                 | `RANGER_EXTPROC_ROUTES`           | required                 |
-| `--listen-addr`            | `RANGER_EXTPROC_LISTEN_ADDR`      | `:9002` (gRPC: ext_proc + health) |
-| `--admin-addr`             | `RANGER_EXTPROC_ADMIN_ADDR`       | `:9003` (`/healthz`, `/readyz`, `/metrics`, pprof — keep it private) |
-| `--tls-cert`, `--tls-key`  | `RANGER_EXTPROC_TLS_CERT`, `_KEY` | plaintext HTTP/2 (h2c)   |
-| `--resolve-interval`       | `RANGER_EXTPROC_RESOLVE_INTERVAL` | 30s                      |
-| `--log-level`              | `RANGER_EXTPROC_LOG_LEVEL`        | info                     |
-| `--otlp-endpoint`          | `RANGER_EXTPROC_OTLP_ENDPOINT`    | none                     |
-| (none)                     | `RANGER_API_KEY`                  | a `proxy` key            |
+| Flag                      | Environment                       | Default                                                              |
+| ------------------------- | --------------------------------- | -------------------------------------------------------------------- |
+| `--ranger`                | `RANGER_URL`                      | `http://localhost:8080`                                              |
+| `--routes`                | `RANGER_EXTPROC_ROUTES`           | required                                                             |
+| `--listen-addr`           | `RANGER_EXTPROC_LISTEN_ADDR`      | `:9002` (gRPC: ext_proc + health)                                    |
+| `--admin-addr`            | `RANGER_EXTPROC_ADMIN_ADDR`       | `:9003` (`/healthz`, `/readyz`, `/metrics`, pprof — keep it private) |
+| `--tls-cert`, `--tls-key` | `RANGER_EXTPROC_TLS_CERT`, `_KEY` | plaintext HTTP/2 (h2c)                                               |
+| `--resolve-interval`      | `RANGER_EXTPROC_RESOLVE_INTERVAL` | 30s                                                                  |
+| `--log-level`             | `RANGER_EXTPROC_LOG_LEVEL`        | info                                                                 |
+| `--otlp-endpoint`         | `RANGER_EXTPROC_OTLP_ENDPOINT`    | none                                                                 |
+| (none)                    | `RANGER_API_KEY`                  | a `proxy` key                                                        |
 
 `/readyz` (and gRPC health `readiness`) turn ready once every job has an
 assignment. Run two or more replicas; each follows the assignment on its own,
@@ -169,7 +172,8 @@ http_filters:
   - name: envoy.filters.http.ext_proc
     typed_config:
       "@type": type.googleapis.com/envoy.extensions.filters.http.ext_proc.v3.ExternalProcessor
-      grpc_service: { envoy_grpc: { cluster_name: ranger_extproc }, timeout: 1s }
+      grpc_service:
+        { envoy_grpc: { cluster_name: ranger_extproc }, timeout: 1s }
       failure_mode_allow: true # fail open: if ranger extproc is down, Envoy's fallback balancer picks
       message_timeout: 0.2s
       processing_mode: { request_header_mode: SEND, response_header_mode: SKIP }
@@ -186,7 +190,8 @@ routes:
     typed_per_filter_config:
       envoy.filters.http.ext_proc:
         "@type": type.googleapis.com/envoy.extensions.filters.http.ext_proc.v3.ExtProcPerRoute
-        overrides: { grpc_initial_metadata: [{ key: x-ranger-route, value: kv }] }
+        overrides:
+          { grpc_initial_metadata: [{ key: x-ranger-route, value: kv }] }
   - match: { prefix: "/" } # not Ranger's
     route: { cluster: backends }
     typed_per_filter_config:
@@ -209,7 +214,11 @@ load_balancing_policy:
         typed_config:
           "@type": type.googleapis.com/envoy.extensions.load_balancing_policies.override_host.v3.OverrideHost
           override_host_sources:
-            - metadata: { key: envoy.lb, path: [{ key: x-gateway-destination-endpoint }] }
+            - metadata:
+                {
+                  key: envoy.lb,
+                  path: [{ key: x-gateway-destination-endpoint }],
+                }
             - header: x-gateway-destination-endpoint
           fallback_policy:
             policies:
@@ -233,7 +242,8 @@ ext_proc is skipped):
   lb_policy: CLUSTER_PROVIDED
   connect_timeout: 1s
   original_dst_lb_config:
-    metadata_key: { key: envoy.lb, path: [{ key: x-gateway-destination-endpoint }] }
+    metadata_key:
+      { key: envoy.lb, path: [{ key: x-gateway-destination-endpoint }] }
 ```
 
 An ORIGINAL_DST cluster takes one address (keep `max_endpoints: 1`), connects
@@ -242,13 +252,13 @@ a 503, so `fallback` behaves like `reject` there.
 
 ## Failure behavior
 
-| Situation                                | `fallback` (default)                                     | `reject`            |
-| ---------------------------------------- | -------------------------------------------------------- | ------------------- |
-| no key in the request                    | Envoy's fallback balancer picks                          | 503 `missing_key`   |
-| the job has no assignment yet            | fallback balancer                                        | 503 `no_assignment` |
-| Ranger unreachable                       | routing continues on the last assignment (fail static)   | same                |
-| the owner's address does not resolve     | next replica; none left → fallback balancer              | 503 `unresolvable`  |
-| `ranger extproc` down or slow            | Envoy's `failure_mode_allow: true` → fallback balancer    | `false` → Envoy 500/504 |
+| Situation                            | `fallback` (default)                                   | `reject`                |
+| ------------------------------------ | ------------------------------------------------------ | ----------------------- |
+| no key in the request                | Envoy's fallback balancer picks                        | 503 `missing_key`       |
+| the job has no assignment yet        | fallback balancer                                      | 503 `no_assignment`     |
+| Ranger unreachable                   | routing continues on the last assignment (fail static) | same                    |
+| the owner's address does not resolve | next replica; none left → fallback balancer            | 503 `unresolvable`      |
+| `ranger extproc` down or slow        | Envoy's `failure_mode_allow: true` → fallback balancer | `false` → Envoy 500/504 |
 
 Ranger's 503s carry `x-ranger-reason` (and gRPC status UNAVAILABLE for gRPC
 requests). A client-supplied `x-gateway-destination-endpoint` is always

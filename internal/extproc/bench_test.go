@@ -17,6 +17,7 @@ import (
 
 	"github.com/reliant-labs/ranger/pkg/keyspace"
 	"github.com/reliant-labs/ranger/pkg/rangerclient/rangertest"
+	"github.com/reliant-labs/ranger/pkg/routing"
 )
 
 // Benchmarks of the request path, reported in docs/design/envoy.md:
@@ -24,7 +25,8 @@ import (
 //	go test -run '^$' -bench . -benchtime 200000x ./internal/extproc/
 //
 // The assignment is a realistic large one — 1,000 tasks x 100 ranges each,
-// 100k ranges — and requests carry ~10 headers, like a browser's.
+// 100k ranges — requests carry ~10 headers, like a browser's, and the route
+// records load (the Router reports it every 5s in the background).
 
 const benchTasks, benchRangesPerTask = 1000, 100
 
@@ -58,7 +60,16 @@ routes:
 	if err != nil {
 		b.Fatal(err)
 	}
-	srv, err := New(Options{Routes: f, Ranger: fake.Config(), Logger: slog.New(slog.DiscardHandler), ResolveInterval: time.Hour})
+	srv, err := New(Options{
+		Routes: f, Ranger: fake.Config(), Logger: slog.New(slog.DiscardHandler), ResolveInterval: time.Hour,
+		NewRouter: func(cfg routing.Config) (Router, error) {
+			cfg.Picker = rendezvousPicker
+			// Report load at the production cadence (a job's heartbeat
+			// interval), not the fake's 50ms: each report covers every range.
+			cfg.ReportInterval = 5 * time.Second
+			return routing.New(cfg)
+		},
+	})
 	if err != nil {
 		b.Fatal(err)
 	}

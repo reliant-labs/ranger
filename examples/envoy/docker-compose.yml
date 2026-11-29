@@ -30,6 +30,9 @@ x-backend: &backend
 x-sidecar: &sidecar
   <<: *ranger
   entrypoint: ["/bin/sh", "-c"]
+  healthcheck:
+    test: ["CMD", "wget", "-qO-", "http://127.0.0.1:9004/readyz"]
+    interval: 5s
   environment:
     RANGER_URL: http://ranger:8080
   volumes: [keys:/keys:ro]
@@ -39,7 +42,8 @@ x-sidecar: &sidecar
 services:
   postgres:
     image: public.ecr.aws/docker/library/postgres:17-alpine@sha256:1bcc18d81671b02906296aad470ec9778a6b71016ce953092024b680bad007b0
-    environment: { POSTGRES_USER: ranger, POSTGRES_PASSWORD: ranger, POSTGRES_DB: ranger }
+    environment:
+      { POSTGRES_USER: ranger, POSTGRES_PASSWORD: ranger, POSTGRES_DB: ranger }
     tmpfs: [/var/lib/postgresql/data]
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ranger"]
@@ -61,6 +65,7 @@ services:
     <<: *ranger
     restart: "no"
     user: "0:0" # writes the shared key volume
+    healthcheck: { disable: true }
     entrypoint: ["/bin/sh", "/bootstrap.sh"]
     environment:
       DATABASE_URL: postgres://ranger:ranger@postgres:5432/ranger?sslmode=disable
@@ -76,6 +81,9 @@ services:
     environment:
       RANGER_URL: http://ranger:8080
     volumes: [keys:/keys:ro, ./routes.yaml:/etc/ranger/routes.yaml:ro]
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:9003/readyz"]
+      interval: 5s
     depends_on:
       bootstrap: { condition: service_completed_successfully }
 
@@ -110,7 +118,18 @@ services:
 
   loadgen:
     <<: *backend
-    command: [loadgen, -target, "http://envoy:10000", -keys, "20000", -zipf, "1.2", -rate, "400"]
+    command:
+      [
+        loadgen,
+        -target,
+        "http://envoy:10000",
+        -keys,
+        "20000",
+        -zipf,
+        "1.2",
+        -rate,
+        "400",
+      ]
     depends_on: [envoy]
 
 volumes:

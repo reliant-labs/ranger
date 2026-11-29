@@ -83,7 +83,13 @@ static_resources:
         cluster_name: ranger_extproc
         endpoints:
           - lb_endpoints:
-              - endpoint: { address: { socket_address: { address: extproc, port_value: 9002 } } }
+              - endpoint:
+                  {
+                    address:
+                      {
+                        socket_address: { address: extproc, port_value: 9002 },
+                      },
+                  }
 
     # Every endpoint Ranger may pick must be a member: OverrideHost only
     # routes to cluster hosts, so a forged destination cannot reach anything
@@ -95,9 +101,30 @@ static_resources:
         cluster_name: backends
         endpoints:
           - lb_endpoints:
-              - endpoint: { address: { socket_address: { address: backend-a, port_value: 8000 } } }
-              - endpoint: { address: { socket_address: { address: backend-b, port_value: 8000 } } }
-              - endpoint: { address: { socket_address: { address: backend-c, port_value: 8000 } } }
+              - endpoint:
+                  {
+                    address:
+                      {
+                        socket_address:
+                          { address: backend-a, port_value: 8000 },
+                      },
+                  }
+              - endpoint:
+                  {
+                    address:
+                      {
+                        socket_address:
+                          { address: backend-b, port_value: 8000 },
+                      },
+                  }
+              - endpoint:
+                  {
+                    address:
+                      {
+                        socket_address:
+                          { address: backend-c, port_value: 8000 },
+                      },
+                  }
       load_balancing_policy:
         policies:
           - typed_extension_config:
@@ -106,7 +133,11 @@ static_resources:
                 "@type": type.googleapis.com/envoy.extensions.load_balancing_policies.override_host.v3.OverrideHost
                 override_host_sources:
                   # Metadata first: a client can send the header, never the metadata.
-                  - metadata: { key: envoy.lb, path: [{ key: x-gateway-destination-endpoint }] }
+                  - metadata:
+                      {
+                        key: envoy.lb,
+                        path: [{ key: x-gateway-destination-endpoint }],
+                      }
                   - header: x-gateway-destination-endpoint
                 fallback_policy:
                   policies:

@@ -134,9 +134,8 @@ func New(opts Options) (*Server, error) {
 		cfg.Job = rangerclient.Job{Namespace: ns, Name: name}
 		cfg.Prehashed = jc.Prehashed
 		if cfg.Logger == nil {
-			cfg.Logger = log
+			cfg.Logger = log // the Router labels its own lines with the job
 		}
-		cfg.Logger = cfg.Logger.With("job", jc.Name)
 		rt, err := newRouter(cfg)
 		if err != nil {
 			return nil, fmt.Errorf("extproc: job %s: %w", jc.Name, err)
