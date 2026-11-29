@@ -1,0 +1,297 @@
+package assigner
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"time"
+
+	"google.golang.org/protobuf/proto"
+
+	"github.com/reliant-labs/ranger/internal/jobspec"
+	"github.com/reliant-labs/ranger/internal/metrics"
+	"github.com/reliant-labs/ranger/internal/store"
+	"github.com/reliant-labs/ranger/pkg/balancer"
+	"github.com/reliant-labs/ranger/pkg/keyspace"
+	"github.com/reliant-labs/ranger/pkg/lease"
+)
+
+// LEASED jobs (docs/design/leased-consistency.md). The balancer still
+// decides a target; lease.Plan (keyspace.Reconcile underneath) turns the
+// published assignment plus the target into the next generation, in which a
+// replica leaves through REVOKING until released and arrives through PENDING
+// until no replica of its range is revoking. Every fact Plan relies on comes
+// from task rows with ages computed by the database's clock, and the publish
+// transaction fences revoked tasks and re-checks dead ones.
+
+// reasonHandoff marks a generation that only advanced two-phase moves (a
+// promotion, a release), with no new balancer decision.
+const reasonHandoff = "handoff"
+
+// staleRetry is how soon a LEASED step runs again after its publish was
+// refused as stale (a task it dropped as dead came back).
+const staleRetry = 50 * time.Millisecond
+
+// quarantined reports whether this runner still trusts no lease fact: for
+// lease.Quarantine after it took the job, or after it detected a history
+// regression (see "Leader quarantine" in the design). left is how long until
+// that ends (0 when it has).
+func (r *runner) quarantined(st jobspec.Settings) (bool, time.Duration) {
+	left := lease.Quarantine(st.LeaseDuration) - r.s.now().Sub(r.quarantineFrom)
+	return left > 0, max(left, 0)
+}
+
+// leaseRecords converts task rows (ungraced: lease facts use the database's
+// real ages, never the takeover grace) to lease.Records.
+func leaseRecords(tasks []store.Task) map[keyspace.TaskID]lease.Record {
+	out := make(map[keyspace.TaskID]lease.Record, len(tasks))
+	for _, t := range tasks {
+		out[keyspace.TaskID(t.TaskID)] = lease.Record{
+			Incarnation:      t.Incarnation,
+			Applied:          t.AppliedGeneration,
+			Fence:            t.LeaseFence,
+			SinceHeartbeat:   t.HeartbeatAge,
+			SinceFence:       t.FenceHeartbeatAge,
+			SincePredecessor: t.PredecessorHeartbeatAge,
+		}
+	}
+	return out
+}
+
+// stepLeased is step for a LEASED job, from the point where membership has
+// been read. tasks are the raw rows; eligible and live are classified with
+// the takeover grace; fp is the eligible fingerprint.
+func (r *runner) stepLeased(ctx context.Context, log *slog.Logger, job store.Job, st jobspec.Settings, trig trigger,
+	tasks, eligible, live []store.Task, fp string,
+) error {
+	inFlight := keyspace.InFlight(r.prev)
+	quarantined, qLeft := r.quarantined(st)
+	if quarantined {
+		r.handoffIn = qLeft + ttlGrace
+	}
+	metrics.RecordHandoffsInFlight(ctx, r.label, inFlightReplicas(r.prev))
+
+	// Nothing can have changed for a handoff trigger with no handoff in
+	// flight, and an unchanged task set needs no balancer while settled.
+	settled := !inFlight && !r.regressed && r.prev != nil
+	switch {
+	case settled && trig == trigHandoff:
+		return nil
+	case settled && membershipTrigger(trig) && fp == r.lastFP:
+		return nil
+	}
+	if len(eligible) == 0 && r.prev == nil {
+		if fp != r.lastFP {
+			log.WarnContext(ctx, "assigner: no eligible tasks; nothing to bootstrap", "registered_tasks", len(tasks))
+		}
+		r.lastFP = fp
+		return nil
+	}
+
+	// The target. While a move is in flight only membership repairs run, so
+	// moves never pile up; load rebalancing resumes when it completes.
+	prevTarget := keyspace.Target(r.prev)
+	reason := reasonHandoff
+	target := prevTarget
+	if len(eligible) > 0 {
+		p := decide(prevTarget, eligible, trig)
+		if inFlight || trig == trigHandoff {
+			p = plan{reason: reasonMembership, membershipOnly: prevTarget != nil}
+		}
+		load, err := r.measure(ctx, job, st, live, p)
+		if err != nil {
+			metrics.RecordLoadSourceError(ctx, st.LoadSource)
+			if p.needLoad {
+				log.WarnContext(ctx, "assigner: load source failed; skipping rebalance", "load_source", st.LoadSource, "error", err)
+				return nil
+			}
+			load = nil
+		}
+		res, name, err := r.runBalancer(ctx, st, eligible, load, p, prevTarget)
+		if err != nil {
+			log.ErrorContext(ctx, "assigner: balancer failed; nothing published", "balancer", st.Balancer, "reason", p.reason, "error", err)
+			return nil
+		}
+		if res.Assignment != nil {
+			target = res.Assignment
+			if target.Stats.Balancer == "" {
+				target.Stats.Balancer = name
+			}
+			if res.Changed {
+				reason = p.reason
+			}
+		}
+	}
+	if target == nil {
+		return nil
+	}
+	target = target.Clone()
+	target.JobID, target.Namespace, target.JobName = job.ID, job.Namespace, job.Name
+
+	out := lease.Plan(lease.PlanInput{
+		Prev:        r.prev,
+		Target:      target,
+		Generation:  r.nextGeneration(),
+		Records:     leaseRecords(tasks),
+		Gap:         st.LeaseGap(),
+		Quarantined: quarantined,
+		Regressed:   r.regressed,
+	})
+	if out.RecheckIn > 0 && (r.handoffIn == 0 || out.RecheckIn < r.handoffIn) {
+		r.handoffIn = out.RecheckIn
+	}
+	if !out.Publish {
+		r.lastFP = fp
+		return nil
+	}
+	next := out.Next
+	if r.regressed && reason == reasonHandoff {
+		reason = reasonResync
+	}
+	if r.prev == nil {
+		reason = reasonBootstrap
+	}
+	next.Stats.KeyChurn = keyspace.KeyChurn(r.prev, next)
+	next.Stats.RangeCount, next.Stats.TaskCount, next.Stats.Reason = len(next.Ranges), len(next.Tasks), reason
+	if err := next.Validate(); err != nil {
+		log.ErrorContext(ctx, "assigner: reconcile produced an invalid assignment; nothing published", "error", err)
+		return nil
+	}
+	prev, prevInFlight := r.prev, keyspace.InFlight(r.prev)
+	f := store.Fencing{
+		ExpectLatest: out.Fencing.ExpectLatest,
+		Revoke:       taskIDs(out.Fencing.Revoke),
+		DroppedDead:  taskIDs(out.Fencing.DroppedDead),
+		FenceAll:     out.Fencing.FenceAll,
+		Gap:          st.LeaseGap(),
+	}
+	ok, err := r.publishLeased(ctx, next, st.HistoryLimit, reason, f)
+	if err != nil || !ok {
+		return err
+	}
+	r.lastFP = fp
+	metrics.RecordHandoffsInFlight(ctx, r.label, inFlightReplicas(next))
+	switch {
+	case !prevInFlight && out.InFlight:
+		r.handoffStart = r.s.now()
+	case prevInFlight && !out.InFlight && out.ReleasedBy != "" && !r.handoffStart.IsZero():
+		metrics.RecordHandoff(ctx, r.s.now().Sub(r.handoffStart).Seconds(), out.ReleasedBy)
+		r.handoffStart = time.Time{}
+	}
+	// A completed handoff may have left joiners idle (balancing was
+	// membership-only meanwhile): balance again soon.
+	r.followUp = prev != nil && !out.InFlight && hasIdle(next, eligible)
+	return nil
+}
+
+// publishLeased is publish for a LEASED job: the same size budget and error
+// handling, through PublishLeasedAssignment with the step's fencing. ok is
+// false when nothing was published; the error is errFenced only.
+func (r *runner) publishLeased(ctx context.Context, next *keyspace.Assignment, historyLimit int, detail string, f store.Fencing) (bool, error) {
+	log := r.s.deps.Logger.With("job_id", r.jobID, "job", r.label)
+	pa, err := next.ToProto()
+	if err != nil {
+		log.ErrorContext(ctx, "assigner: assignment cannot be encoded; nothing published", "generation", next.Generation, "error", err)
+		r.lastFP = ""
+		return false, nil
+	}
+	size := proto.Size(pa)
+	budget := positive64(int64(r.s.deps.Config.GetMaxAssignmentBytes()), defaultMaxAssignmentBytes)
+	if int64(size) > budget {
+		metrics.RecordOversize(ctx)
+		log.ErrorContext(ctx, "assigner: assignment exceeds the size budget; NOT published, the previous generation stands",
+			"generation", next.Generation, "bytes", size, "budget", budget)
+		r.lastFP = ""
+		return false, nil
+	}
+	l := r.currentLease()
+	_, err = r.s.deps.Store.PublishLeasedAssignment(ctx, l, pa, historyLimit, f)
+	switch {
+	case errors.Is(err, store.ErrFenced):
+		metrics.RecordFenced(ctx)
+		log.WarnContext(ctx, "assigner: publish fenced; another replica leads this job now", "generation", next.Generation, "epoch", l.Epoch)
+		return false, errFenced
+	case errors.Is(err, store.ErrStale):
+		metrics.RecordLeasePublishStale(ctx)
+		log.InfoContext(ctx, "assigner: a task dropped as dead came back; recomputing", "generation", next.Generation)
+		r.lastFP, r.handoffIn = "", staleRetry
+		return false, nil
+	case errors.Is(err, store.ErrConflict):
+		log.WarnContext(ctx, "assigner: generation conflict; reloading the latest assignment", "generation", next.Generation, "error", err)
+		r.prevLoaded, r.lastFP, r.handoffIn = false, "", staleRetry
+		return false, nil
+	case err != nil:
+		if ctx.Err() == nil {
+			log.ErrorContext(ctx, "assigner: publish failed", "generation", next.Generation, "error", err)
+		}
+		r.lastFP, r.handoffIn = "", time.Second
+		return false, nil
+	}
+	r.prev = next
+	r.highWater = max(r.highWater, next.Generation)
+	r.regressed = false
+	r.lastPublish = r.s.now()
+	metrics.RecordPublished(ctx, r.label, metrics.AssignmentStats{
+		Generation: next.Generation, Imbalance: next.Stats.Imbalance, KeyChurn: next.Stats.KeyChurn,
+		Ranges: len(next.Ranges), Reason: next.Stats.Reason, Bytes: size,
+	})
+	log.InfoContext(ctx, "assigner: published leased assignment",
+		"generation", next.Generation, "reason", next.Stats.Reason, "tasks", len(next.Tasks), "ranges", len(next.Ranges),
+		"in_flight", inFlightReplicas(next), "revoked", len(f.Revoke), "dropped_dead", len(f.DroppedDead), "detail", detail)
+	return true, nil
+}
+
+// runBalancer builds the job's balancer and runs it over prev (nil for a
+// bootstrap), checking the result. It returns the balancer's name.
+func (r *runner) runBalancer(ctx context.Context, st jobspec.Settings, eligible []store.Task, load []keyspace.RangeLoad, p plan, prev *keyspace.Assignment) (balancer.Result, string, error) {
+	var b balancer.Balancer
+	if err := r.guarded(ctx, "balancer", func() (err error) {
+		b, err = balancer.New(st.Balancer, st.BalancerParams)
+		return err
+	}); err != nil {
+		metrics.RecordBalance(ctx, st.Balancer, 0, err)
+		return balancer.Result{}, "", err
+	}
+	in := balancer.Input{
+		Previous: prev, Tasks: keyspaceTasks(eligible), Load: load,
+		MinReplicas: st.MinReplicas, MaxReplicas: st.MaxReplicas, MembershipOnly: p.membershipOnly,
+	}
+	if p.reason == reasonBootstrap {
+		in.Previous = nil
+	}
+	start := time.Now()
+	var res balancer.Result
+	err := r.guarded(ctx, "balancer", func() (err error) {
+		res, err = b.Balance(in)
+		return err
+	})
+	if err == nil {
+		err = r.guarded(ctx, "check_result", func() error { return balancer.CheckResult(in, res) })
+	}
+	metrics.RecordBalance(ctx, st.Balancer, time.Since(start).Seconds(), err)
+	return res, b.Name(), err
+}
+
+// inFlightReplicas counts a's replicas that are not active.
+func inFlightReplicas(a *keyspace.Assignment) int {
+	if a == nil {
+		return 0
+	}
+	n := 0
+	for _, s := range a.Ranges {
+		for _, rep := range s.Replicas {
+			if rep.State != keyspace.StateActive {
+				n++
+			}
+		}
+	}
+	return n
+}
+
+func taskIDs(ids []keyspace.TaskID) []string {
+	out := make([]string, len(ids))
+	for i, id := range ids {
+		out[i] = string(id)
+	}
+	return out
+}

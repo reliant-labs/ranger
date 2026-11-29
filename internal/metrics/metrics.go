@@ -54,7 +54,7 @@ func RecordCreated(ctx context.Context, entity string, err error) {
 // are closed sets.
 
 // Reasons a generation is published (AssignmentStats.reason).
-var publishReasons = []string{"bootstrap", "membership", "rebalance", "requested", "resync"}
+var publishReasons = []string{"bootstrap", "membership", "rebalance", "requested", "resync", "handoff"}
 
 var (
 	jobAttr    = metrics.Attribute{Key: "job"}
@@ -106,6 +106,14 @@ var (
 		Description: "Encoded size of a job's latest published assignment; compare with ranger.max_assignment_bytes.",
 		Attributes:  []metrics.Attribute{jobAttr},
 		Since:       "v0.1.0",
+	}
+	handoffsInFlightSpec = metrics.Spec{
+		Name:        "ranger_handoffs_in_flight",
+		Type:        metrics.Gauge,
+		Unit:        "{replica}",
+		Description: "Replicas of a LEASED job's latest published assignment that are PENDING or REVOKING: a two-phase move in progress. Load rebalancing waits while it is above zero.",
+		Attributes:  []metrics.Attribute{jobAttr},
+		Since:       "v0.2.0",
 	}
 	liveTasksSpec = metrics.Spec{
 		Name:        "ranger_live_tasks",
@@ -187,6 +195,19 @@ var (
 		Description: "Jobs whose lease this replica holds.",
 		Since:       "v0.1.0",
 	})
+	handoffDuration = metrics.Default().Float64Histogram(metrics.Spec{
+		Name:        "ranger_handoff_duration",
+		Unit:        "s",
+		Description: "LEASED jobs: time from the generation that started a two-phase move to the one that completed it, by how the leaving replicas were released (ack: they acknowledged; expiry: their leases ran out; dead: they stopped heartbeating).",
+		Attributes:  []metrics.Attribute{{Key: "released_by", Values: []string{"ack", "expiry", "dead"}}},
+		Since:       "v0.2.0",
+	})
+	leasePublishStale = metrics.Default().Int64Counter(metrics.Spec{
+		Name:        "ranger_lease_publish_stale",
+		Unit:        "{generation}",
+		Description: "LEASED publishes refused because a task they dropped as dead had heartbeated since; the leader recomputes at once.",
+		Since:       "v0.2.0",
+	})
 	distributorWatchers = metrics.Default().Int64UpDownCounter(metrics.Spec{
 		Name:        "ranger_distributor_watchers",
 		Unit:        "{stream}",
@@ -212,6 +233,10 @@ type jobGauge struct {
 	st        AssignmentStats
 	liveTasks int64
 	hasLive   bool
+	// inFlight is the replicas in flight of a LEASED job (hasInFlight: one
+	// has been recorded).
+	inFlight    int64
+	hasInFlight bool
 }
 
 var (
@@ -221,7 +246,7 @@ var (
 
 func init() {
 	for _, s := range []metrics.Spec{assignmentGenerationSpec, assignmentImbalanceSpec, assignmentKeyChurnSpec,
-		assignmentRangesSpec, assignmentBytesSpec, liveTasksSpec} {
+		assignmentRangesSpec, assignmentBytesSpec, liveTasksSpec, handoffsInFlightSpec} {
 		if err := metrics.Default().Describe(s); err != nil {
 			panic(err)
 		}
@@ -239,7 +264,9 @@ func init() {
 		metric.WithUnit(assignmentBytesSpec.Unit), metric.WithDescription(assignmentBytesSpec.Description))
 	live, err6 := meter.Int64ObservableGauge(liveTasksSpec.Name,
 		metric.WithUnit(liveTasksSpec.Unit), metric.WithDescription(liveTasksSpec.Description))
-	if err := errors.Join(err1, err2, err3, err4, err5, err6); err != nil {
+	inflight, err7 := meter.Int64ObservableGauge(handoffsInFlightSpec.Name,
+		metric.WithUnit(handoffsInFlightSpec.Unit), metric.WithDescription(handoffsInFlightSpec.Description))
+	if err := errors.Join(err1, err2, err3, err4, err5, err6, err7); err != nil {
 		panic(err)
 	}
 	if _, err := meter.RegisterCallback(func(_ context.Context, o metric.Observer) error {
@@ -257,9 +284,12 @@ func init() {
 			if g.hasLive {
 				o.ObserveInt64(live, g.liveTasks, j)
 			}
+			if g.hasInFlight {
+				o.ObserveInt64(inflight, g.inFlight, j)
+			}
 		}
 		return nil
-	}, gen, imb, churn, ranges, size, live); err != nil {
+	}, gen, imb, churn, ranges, size, live, inflight); err != nil {
 		panic(err)
 	}
 }
@@ -289,6 +319,25 @@ func RecordLiveTasks(_ context.Context, job string, n int) {
 	g.liveTasks, g.hasLive = int64(n), true
 	jobGaugesMu.Unlock()
 }
+
+// RecordHandoffsInFlight records how many replicas of a LEASED job's latest
+// assignment are pending or revoking.
+func RecordHandoffsInFlight(_ context.Context, job string, n int) {
+	jobGaugesMu.Lock()
+	g := gaugeOf(job)
+	g.inFlight, g.hasInFlight = int64(n), true
+	jobGaugesMu.Unlock()
+}
+
+// RecordHandoff records one completed two-phase move of a LEASED job and how
+// its leaving replicas were released: "ack", "expiry" or "dead".
+func RecordHandoff(ctx context.Context, seconds float64, releasedBy string) {
+	handoffDuration.Record(ctx, seconds, metric.WithAttributes(attribute.String("released_by", releasedBy)))
+}
+
+// RecordLeasePublishStale counts one LEASED publish refused by the dead
+// re-check.
+func RecordLeasePublishStale(ctx context.Context) { leasePublishStale.Add(ctx, 1) }
 
 // ForgetJob drops job's per-job gauges: this replica no longer leads it, so
 // it must stop reporting the job's last values (the new leader reports its

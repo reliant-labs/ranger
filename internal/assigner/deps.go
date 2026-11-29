@@ -22,6 +22,7 @@ type Store interface {
 	ReleaseLease(ctx context.Context, lease store.Lease) (bool, error)
 	LatestAssignment(ctx context.Context, jobID string) (*sharedv1.Assignment, store.AssignmentMeta, error)
 	PublishAssignment(ctx context.Context, lease store.Lease, a *sharedv1.Assignment, historyLimit int) (store.AssignmentMeta, error)
+	PublishLeasedAssignment(ctx context.Context, lease store.Lease, a *sharedv1.Assignment, historyLimit int, f store.Fencing) (store.AssignmentMeta, error)
 	ListTasks(ctx context.Context, jobID string) ([]store.Task, error)
 	DeleteStaleTasks(ctx context.Context, jobID string, before time.Time) (int, error)
 	ListLoadReports(ctx context.Context, jobID string, within time.Duration) ([]store.LoadReport, error)

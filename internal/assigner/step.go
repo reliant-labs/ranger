@@ -30,6 +30,10 @@ const (
 	// trigPoll: the periodic membership backstop. Like trigMembership, plus
 	// a check that the store's history has not regressed under this leader.
 	trigPoll
+	// trigHandoff: LEASED jobs only. A task acknowledged its lease fence, or
+	// a lease fact the in-flight handoff waits on may have turned true by
+	// time (the handoff timer). Reconcile runs whatever the fingerprint says.
+	trigHandoff
 )
 
 // membershipTrigger reports whether trig is one of the membership-driven
@@ -174,6 +178,7 @@ func (r *runner) step(ctx context.Context, trig trigger) error {
 		log.WarnContext(ctx, "assigner: job spec is invalid; not balancing", "error", err)
 		return nil
 	}
+	wasRegressed := r.regressed
 	if !r.prevLoaded {
 		if err := r.loadPrevious(ctx); err != nil {
 			log.WarnContext(ctx, "assigner: load latest assignment failed", "error", err)
@@ -192,11 +197,22 @@ func (r *runner) step(ctx context.Context, trig trigger) error {
 		return nil
 	}
 	r.observeApplied(maxApplied(tasks), log)
+	if r.regressed && !wasRegressed {
+		// Rows may describe heartbeats older than grants tasks hold (a
+		// restored database): trust no lease fact for one lease.
+		r.quarantineFrom = r.s.now()
+	}
 	eligible, live, nextExpiry := classify(r.withTakeoverGrace(tasks), st.TaskTTL)
 	r.nextExpiry = nextExpiry
 	metrics.RecordLiveTasks(ctx, r.label, len(eligible))
 
 	fp := fingerprint(eligible)
+	if st.Leased {
+		return r.stepLeased(ctx, log, job, st, trig, tasks, eligible, live, fp)
+	}
+	if trig == trigHandoff {
+		return nil // only LEASED jobs have handoffs
+	}
 	if membershipTrigger(trig) && fp == r.lastFP && !r.regressed {
 		return nil
 	}
