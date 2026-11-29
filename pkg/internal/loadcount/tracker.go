@@ -12,6 +12,13 @@ const (
 	// report after failures; older load no longer describes the present.
 	MaxCarry = 5 * time.Minute
 
+	// MinWindow is the shortest window a client sends: the server refuses a
+	// load report whose window is shorter (loadreport.MinWindow, which a test
+	// keeps equal to this). A window that short is carried into the next
+	// report instead, so a Flush right after a scheduled report is not
+	// refused.
+	MinWindow = 100 * time.Millisecond
+
 	// maxGrace bounds how many replaced views are kept to catch straggling
 	// recorders that read the view just before it was replaced.
 	maxGrace = 32

@@ -259,13 +259,13 @@ func TestLateLoadSurvivesTwoHarvests(t *testing.T) {
 	srv := rangertest.New(t, rangertest.WithHeartbeatInterval(time.Hour))
 	srv.Publish(rangertest.Even(1, 1, "a"))
 	sl := start(t, srv, nil)
-	if err := sl.Flush(testCtx(t)); err != nil { // baseline report
+	if err := flushLoad(t, sl); err != nil { // baseline report
 		t.Fatal(err)
 	}
 	sl.RecordLoadKey(keyIn(0, keyspace.Size), 3)
 	publish(t, srv, sl, rangertest.Even(2, 1, "a"))
 	for range 2 {
-		if err := sl.Flush(testCtx(t)); err != nil {
+		if err := flushLoad(t, sl); err != nil {
 			t.Fatal(err)
 		}
 	}

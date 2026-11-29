@@ -323,7 +323,8 @@ func RecordPublishDeferred(ctx context.Context) { publishesDeferred.Add(ctx, 1) 
 func RecordSuperseded(ctx context.Context) { heartbeatsSuperseded.Add(ctx, 1) }
 
 // RecordLoadReport counts one accepted load report; source is "rangelet" or
-// "router".
+// "router", or "ignored" for a router report of a job whose load source does
+// not read them (acknowledged, not stored).
 func RecordLoadReport(ctx context.Context, source string) {
 	loadReportsReceived.Add(ctx, 1, metric.WithAttributes(attribute.String("source", source)))
 }

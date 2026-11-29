@@ -19,12 +19,43 @@ import (
 // (ranger.max_load_reporters).
 const DefaultMaxLoadReporters = 256
 
-// maxLoadReportersLimit is the configured cap, or the default.
+const (
+	// minLoadReportInterval is the report cadence the row cap assumes at
+	// the fastest. Routers are told to report every heartbeat_interval (5s
+	// by default; the routing client floors its own loop at 20ms only to
+	// stop a spin), and ReportLoad rejects windows shorter than
+	// loadreport.MinWindow, so a legitimate reporter writes at most one row
+	// per heartbeat interval. Sizing the history for one row per second is
+	// 5x the default cadence and still holds a full load_report_max_age of
+	// reports from a reporter configured to report every second; a faster
+	// one simply keeps its newest maxLoadReportRows windows, which is far
+	// more than any load window (2x load_window, minutes at the very most)
+	// reads.
+	minLoadReportInterval = time.Second
+	// maxLoadReportRowsLimit bounds the per-incarnation history whatever
+	// load_report_max_age says, so a long retention cannot turn into an
+	// unbounded row count (reporters x rows is what ListRouterLoadReports
+	// may load into memory).
+	maxLoadReportRowsLimit = 600
+)
+
+// maxLoadReporters is the configured cap on reporter incarnations per job,
+// or the default.
 func (s *service) maxLoadReporters() int {
 	if n := int(s.deps.Config.GetRanger().GetMaxLoadReporters()); n > 0 {
 		return n
 	}
 	return DefaultMaxLoadReporters
+}
+
+// maxLoadReportRows is how many windows one reporter incarnation keeps:
+// load_report_max_age at one report per minLoadReportInterval, capped at
+// maxLoadReportRowsLimit (300 for the 5m default). A reporter sending
+// non-overlapping forward windows adds a row per call, so without this the
+// table would grow with the call rate for the whole retention.
+func (s *service) maxLoadReportRows() int {
+	n := int((s.loadReportRetention() + minLoadReportInterval - 1) / minLoadReportInterval)
+	return min(max(n, 1), maxLoadReportRowsLimit)
 }
 
 // ReportRouterLoad records one window of load that a router (an Envoy
@@ -46,6 +77,11 @@ func (s *service) maxLoadReporters() int {
 // reporter id per request) cannot grow the table without bound. The check and
 // the insert run under one per-job advisory lock, so concurrent new reporters
 // cannot overshoot the cap together.
+//
+// Rows per incarnation are bounded too (maxLoadReportRows): after the insert
+// only the newest windows by window_end are kept, so the table holds at most
+// max_load_reporters x maxLoadReportRows rows per job however fast or
+// erratically a reporter sends.
 //
 // An unknown job is ErrNotFound; malformed input is ErrInvalid.
 func (s *service) ReportRouterLoad(ctx context.Context, jobID string, in RouterLoadInput, load *sharedv1.LoadReport) error {
@@ -71,6 +107,7 @@ func (s *service) ReportRouterLoad(ctx context.Context, jobID string, in RouterL
 	}
 	retention := s.loadReportRetention().Seconds()
 	limit := s.maxLoadReporters()
+	keep := s.maxLoadReportRows()
 
 	err = s.deps.DB.RunTx(ctx, orm.ReadCommitted, func(ctx context.Context) error {
 		// READ COMMITTED: correctness comes from the advisory lock.
@@ -100,6 +137,15 @@ func (s *service) ReportRouterLoad(ctx context.Context, jobID string, in RouterL
 			ON CONFLICT (job_id, reporter_id, incarnation, window_end) DO UPDATE SET generation = EXCLUDED.generation,
 				window_start = EXCLUDED.window_start, payload = EXCLUDED.payload, reported_at = now()`,
 			jobID, in.ReporterID, in.Incarnation, int64(load.GetGeneration()), ws, we, payload)
+		if err != nil {
+			return err
+		}
+		// Keep the incarnation's newest `keep` windows: delete what is older
+		// than the keep-th newest window_end (no rows, when there are fewer).
+		_, err = s.deps.DB.Exec(ctx, `DELETE FROM router_load_reports WHERE job_id = $1 AND reporter_id = $2 AND incarnation = $3
+			AND window_end < (SELECT window_end FROM router_load_reports WHERE job_id = $1 AND reporter_id = $2 AND incarnation = $3
+				ORDER BY window_end DESC LIMIT 1 OFFSET $4::int)`,
+			jobID, in.ReporterID, in.Incarnation, keep-1)
 		return err
 	})
 	if err != nil {
@@ -119,17 +165,25 @@ func (s *service) ReportRouterLoad(ctx context.Context, jobID string, in RouterL
 // stored report), ordered by reporter, incarnation and window. A report whose
 // payload cannot be decoded is skipped with a warning: load is advisory, and
 // one bad row must not stall the rebalance sweep.
+//
+// The read is bounded: ReportRouterLoad keeps at most maxLoadReporters x
+// maxLoadReportRows rows per job, and that product is also the query's LIMIT,
+// a safety net so the result (and its decoded payloads) can never outgrow it
+// even if rows were written outside that path. Hitting it is logged.
 func (s *service) ListRouterLoadReports(ctx context.Context, jobID string, within time.Duration) ([]RouterLoadReport, error) {
+	bound := s.maxLoadReporters() * s.maxLoadReportRows()
 	rows, err := s.deps.DB.Query(ctx, `SELECT reporter_id, incarnation, generation, window_start, window_end, payload, reported_at,
 			EXTRACT(EPOCH FROM (now() - reported_at))::float8
 		FROM router_load_reports WHERE job_id = $1 AND ($2 <= 0 OR reported_at > now() - make_interval(secs => $2))
-		ORDER BY reporter_id, incarnation, window_end`, jobID, within.Seconds())
+		ORDER BY reporter_id, incarnation, window_end LIMIT $3`, jobID, within.Seconds(), bound)
 	if err != nil {
 		return nil, fmt.Errorf("store: list router load reports %s: %w", jobID, err)
 	}
 	defer func() { _ = rows.Close() }()
 	var out []RouterLoadReport
+	scanned := 0
 	for rows.Next() {
+		scanned++
 		var (
 			r       RouterLoadReport
 			gen     int64
@@ -150,6 +204,10 @@ func (s *service) ListRouterLoadReports(ctx context.Context, jobID string, withi
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("store: list router load reports %s: %w", jobID, err)
+	}
+	if scanned >= bound {
+		s.log().Warn("router load reports hit the read bound; some may be missing",
+			"job_id", jobID, "bound", bound)
 	}
 	return out, nil
 }
