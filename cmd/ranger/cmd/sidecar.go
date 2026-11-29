@@ -39,6 +39,7 @@ func resolveSidecar(cfg *config.SidecarConfig, labels []string, hostname func() 
 		DrainTimeout:     cfg.GetDrainTimeout().AsDuration(),
 		Linger:           cfg.GetLinger().AsDuration(),
 		HealthAddr:       cfg.GetHealthAddr(),
+		DrainAllowRemote: cfg.GetDrainAllowRemote(),
 	}
 	if out.TaskID == "" {
 		h, err := hostname()
@@ -93,6 +94,11 @@ there, and its /readyz (on --health-addr) reports "registered and app ready",
 so a pod can put it in its readiness gate. An app that turns unready later
 fails /readyz but stays registered, so a blip does not move ranges; set
 --app-unready-drain to drain and exit after a sustained outage instead.
+
+The app's preStop hook can drain before the app is stopped by calling
+POST /drain on --health-addr (loopback only unless --drain-allow-remote): it
+blocks until the ranges moved away and the linger is over. SIGTERM then only
+deregisters. See the internal/sidecar package documentation.
 
 Exits non-zero if a newer process registered under the same task ID.`,
 		Example: `  RANGER_API_KEY=... ranger sidecar --ranger https://ranger:8080 --job cache \

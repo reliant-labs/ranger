@@ -21,7 +21,59 @@
 //     wait until the task owns no ranges (bounded by DrainTimeout), linger
 //     (bounded; so routers still on the old generation finish their
 //     requests), then Close (deregister, bounded). The health listener is
-//     closed last, so probes keep answering during the drain.
+//     closed last, so probes keep answering during the drain. If /drain
+//     already ran the drain and linger, this step only deregisters.
+//
+// Draining before the app stops (the preStop hook):
+//
+// Kubernetes stops the containers of a pod at the same moment, so a sidecar
+// that only drains on SIGTERM starts handing its ranges off while the app is
+// already shutting down. (A native sidecar, an init container with
+// restartPolicy: Always, is worse: it is SIGTERMed only AFTER the main
+// containers exit, so it cannot drain before the app is gone.) The sidecar
+// therefore serves a blocking drain endpoint on its health listener,
+//
+//	POST /drain    (GET is accepted too)
+//
+// which runs the shutdown sequence up to and including the linger: /readyz
+// goes 503, DRAINING heartbeats start, and the call waits until the task owns
+// no ranges (bounded by DrainTimeout) and the linger is over. It then answers
+// 200 ("drained"), or 504 if the ranges were not all released in time (the
+// task is still draining then, and the app may proceed to stop). The app's
+// preStop hook calls it, so the app only receives SIGTERM once the ranges have
+// moved away, and keeps serving the whole time. /drain is idempotent and safe
+// to call concurrently: every call, and a later SIGTERM, shares ONE drain. The
+// SIGTERM that follows only deregisters. Before the task has registered (the
+// app never became ready) /drain answers 200 at once, "not registered".
+//
+// The recommended Kubernetes shape is ranger sidecar as a REGULAR container
+// (not a native sidecar) next to the app, with a preStop on the APP container
+// and terminationGracePeriodSeconds above drain-timeout + linger + the app's
+// own shutdown time:
+//
+//	containers:
+//	- name: app
+//	  lifecycle:
+//	    preStop:
+//	      exec:
+//	        command: ["wget", "-qO-", "--post-data=", "http://127.0.0.1:9004/drain"]
+//	- name: ranger-sidecar
+//	  args: ["sidecar", ...]
+//	terminationGracePeriodSeconds: 90   # > 30s drain + 2s linger + app shutdown
+//
+// Use exec, not httpGet: the kubelet runs httpGet hooks from the NODE, so the
+// request would come from the node's address and not from inside the pod. The
+// exec hook runs in the app container, shares the pod's network namespace and
+// reaches the sidecar over loopback, which is what /drain accepts by default
+// (so does any caller whose source is the pod's own IP). The app image needs
+// wget or curl; if it has neither (distroless), use the httpGet form
+//
+//	preStop: {httpGet: {path: /drain, port: 9004}}
+//
+// and run the sidecar with --drain-allow-remote, accepting that any peer able
+// to reach the health port can then drain the task; restrict that port with a
+// NetworkPolicy. The kubelet counts the hook's time against
+// terminationGracePeriodSeconds.
 //
 // An app that turns unready after registration makes /readyz fail but does
 // NOT make the sidecar deregister or drain: a transient blip (a GC pause, a
@@ -122,9 +174,16 @@ type Config struct {
 	// moved away, so routers still on the old generation can finish.
 	Linger time.Duration
 
-	// HealthAddr is the listen address of the /healthz and /readyz server.
+	// HealthAddr is the listen address of the /healthz, /readyz and /drain server.
 	// Empty disables it unless HealthListener is set.
 	HealthAddr string
+	// DrainAllowRemote lets /drain be called from outside the pod. Off, only
+	// loopback callers and callers coming from the pod's own address (same
+	// network namespace) may drain; anyone else gets 403. The health listener
+	// is usually bound to all interfaces so the kubelet can probe it, and an
+	// unauthenticated /drain reachable by arbitrary peers would let any of
+	// them take the task out of service.
+	DrainAllowRemote bool
 	// HealthListener, if non-nil, is used instead of listening on
 	// HealthAddr. Run closes it. Tests use it to learn the port.
 	HealthListener net.Listener
@@ -205,11 +264,17 @@ func Run(ctx context.Context, cfg Config, log *slog.Logger) error {
 	}
 
 	st := &state{gated: cfg.AppReadyURL != ""}
-	health, err := startHealth(ctx, cfg, st, log)
+	// The drain outlives ctx (it is what SIGTERM triggers) but must not
+	// outlive Run.
+	drainCtx, stopDrain := context.WithCancel(context.WithoutCancel(ctx))
+	dr := &drainer{ctx: drainCtx, sl: sl, cfg: cfg, st: st, log: log, done: make(chan struct{})}
+	health, err := startHealth(ctx, cfg, st, dr, log)
 	if err != nil {
+		stopDrain()
 		return err
 	}
 	defer health.stop()
+	defer stopDrain() // runs before health.stop: releases /drain callers still waiting
 
 	// monCtx ends the background watchers when shutdown begins.
 	monCtx, stopMon := context.WithCancel(ctx)
@@ -272,41 +337,130 @@ func Run(ctx context.Context, cfg Config, log *slog.Logger) error {
 
 	st.stopping.Store(true)
 	stopMon()
-	shutdown(context.WithoutCancel(ctx), sl, cfg, log)
+	<-dr.start()
+	deregister(context.WithoutCancel(ctx), sl, log)
 	return cause
 }
 
-// shutdown is the graceful leave: Drain, wait for release, linger, Close.
-func shutdown(ctx context.Context, sl *rangelet.Rangelet, cfg Config, log *slog.Logger) {
-	ctx, cancel := context.WithTimeout(ctx, cfg.DrainTimeout+cfg.Linger+closeTimeout)
+// drainer is the shared drain: Drain, wait for the ranges to be released,
+// linger. Everything that wants the task drained (the /drain endpoint, the
+// shutdown signal, a sustained app outage) calls start and waits on the
+// channel, so the sequence runs exactly once.
+type drainer struct {
+	ctx  context.Context
+	sl   *rangelet.Rangelet
+	cfg  Config
+	st   *state
+	log  *slog.Logger
+	once sync.Once
+	done chan struct{}
+	// timedOut is written before done is closed and read only after.
+	timedOut bool
+}
+
+// start begins the drain if it has not begun, and returns a channel closed
+// when it is over. Readiness goes 503 at once.
+func (d *drainer) start() <-chan struct{} {
+	d.once.Do(func() {
+		d.st.stopping.Store(true)
+		go func() {
+			defer close(d.done)
+			d.run()
+		}()
+	})
+	return d.done
+}
+
+func (d *drainer) run() {
+	ctx, cancel := context.WithTimeout(d.ctx, d.cfg.DrainTimeout+d.cfg.Linger+closeTimeout)
 	defer cancel()
+	log, cfg := d.log, d.cfg
 
 	log.InfoContext(ctx, "phase: drain", "task", cfg.TaskID)
-	if err := sl.Drain(ctx); err != nil {
+	if err := d.sl.Drain(ctx); err != nil {
 		log.WarnContext(ctx, "drain request failed; heartbeats will retry it", "err", err)
 	}
-	if cfg.DrainTimeout > 0 {
-		waitCtx, stopWaiting := context.WithTimeout(ctx, cfg.DrainTimeout)
-		err := sl.WaitReleased(waitCtx)
-		stopWaiting()
-		if err != nil {
-			log.WarnContext(ctx, "phase: wait released: ranges were not all released in time; deregistering anyway", "timeout", cfg.DrainTimeout, "err", err)
-		} else {
-			log.InfoContext(ctx, "phase: wait released: all ranges moved away", "lingering", cfg.Linger)
-			// Routers learn of the new generation a moment after we do.
-			t := time.NewTimer(cfg.Linger)
-			select {
-			case <-t.C:
-			case <-ctx.Done():
-				t.Stop()
-			}
-		}
+	if cfg.DrainTimeout <= 0 {
+		return
 	}
+	waitCtx, stopWaiting := context.WithTimeout(ctx, cfg.DrainTimeout)
+	err := d.sl.WaitReleased(waitCtx)
+	stopWaiting()
+	if err != nil {
+		d.timedOut = true
+		log.WarnContext(ctx, "phase: wait released: ranges were not all released in time; deregistering anyway", "timeout", cfg.DrainTimeout, "err", err)
+		return
+	}
+	log.InfoContext(ctx, "phase: wait released: all ranges moved away", "lingering", cfg.Linger)
+	// Routers learn of the new generation a moment after we do.
+	t := time.NewTimer(cfg.Linger)
+	defer t.Stop()
+	select {
+	case <-t.C:
+	case <-ctx.Done():
+	}
+}
 
+// deregister is the last step of leaving: Close, bounded.
+func deregister(ctx context.Context, sl *rangelet.Rangelet, log *slog.Logger) {
+	ctx, cancel := context.WithTimeout(ctx, closeTimeout)
+	defer cancel()
 	log.InfoContext(ctx, "phase: deregister")
 	if err := sl.Close(ctx); err != nil {
 		log.WarnContext(ctx, "deregister failed; ranger will drop the task when its heartbeats stop", "err", err)
 	}
+}
+
+// drainCallerAllowed reports whether a /drain caller may drain the task:
+// loopback, or a source address equal to the address the connection arrived
+// on (a caller in the pod's own network namespace using the pod IP).
+func drainCallerAllowed(remoteAddr string, local net.Addr) bool {
+	host, _, err := net.SplitHostPort(remoteAddr)
+	if err != nil {
+		host = remoteAddr
+	}
+	ip := net.ParseIP(host)
+	if ip == nil {
+		return false
+	}
+	if ip.IsLoopback() {
+		return true
+	}
+	if ta, ok := local.(*net.TCPAddr); ok && ta.IP != nil {
+		return ta.IP.Equal(ip)
+	}
+	return false
+}
+
+func (d *drainer) handle(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost && r.Method != http.MethodGet {
+		w.Header().Set("Allow", "GET, POST")
+		http.Error(w, "use POST or GET", http.StatusMethodNotAllowed)
+		return
+	}
+	local, _ := r.Context().Value(http.LocalAddrContextKey).(net.Addr)
+	if !d.cfg.DrainAllowRemote && !drainCallerAllowed(r.RemoteAddr, local) {
+		d.log.WarnContext(r.Context(), "refused /drain from a non-local caller; see --drain-allow-remote", "remote", r.RemoteAddr)
+		http.Error(w, "drain is only allowed from inside the pod (see --drain-allow-remote)", http.StatusForbidden)
+		return
+	}
+	if !d.st.registered.Load() {
+		_, _ = io.WriteString(w, "not registered; nothing to drain\n")
+		return
+	}
+	d.log.InfoContext(r.Context(), "drain requested", "remote", r.RemoteAddr)
+	select {
+	case <-d.start():
+	case <-r.Context().Done():
+		// The drain carries on without this caller.
+		http.Error(w, "request ended; drain continues", http.StatusServiceUnavailable)
+		return
+	}
+	if d.timedOut {
+		http.Error(w, "drain timed out: ranges were not all released", http.StatusGatewayTimeout)
+		return
+	}
+	_, _ = io.WriteString(w, "drained\n")
 }
 
 // watchApp probes the app's readiness URL until ctx ends: it closes firstReady
@@ -380,14 +534,14 @@ func probe(ctx context.Context, client *http.Client, target string, timeout time
 	return true, ""
 }
 
-// healthServer is the /healthz + /readyz listener; a nil receiver is a
+// healthServer is the /healthz, /readyz and /drain listener; a nil receiver is a
 // disabled one.
 type healthServer struct {
 	srv *http.Server
 	log *slog.Logger
 }
 
-func startHealth(ctx context.Context, cfg Config, st *state, log *slog.Logger) (*healthServer, error) {
+func startHealth(ctx context.Context, cfg Config, st *state, dr *drainer, log *slog.Logger) (*healthServer, error) {
 	l := cfg.HealthListener
 	if l == nil {
 		if cfg.HealthAddr == "" {
@@ -409,6 +563,7 @@ func startHealth(ctx context.Context, cfg Config, st *state, log *slog.Logger) (
 		}
 		_, _ = io.WriteString(w, "ok\n")
 	})
+	mux.HandleFunc("/drain", dr.handle)
 	h := &healthServer{srv: &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}, log: log}
 	go func() {
 		if err := h.srv.Serve(l); err != nil && !errors.Is(err, http.ErrServerClosed) {

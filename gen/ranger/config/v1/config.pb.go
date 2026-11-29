@@ -984,6 +984,7 @@ type SidecarConfig struct {
 	Linger           *durationpb.Duration   `protobuf:"bytes,15,opt,name=linger,proto3" json:"linger,omitempty"`
 	HealthAddr       string                 `protobuf:"bytes,16,opt,name=health_addr,json=healthAddr,proto3" json:"health_addr,omitempty"`
 	LogLevel         string                 `protobuf:"bytes,17,opt,name=log_level,json=logLevel,proto3" json:"log_level,omitempty"`
+	DrainAllowRemote bool                   `protobuf:"varint,18,opt,name=drain_allow_remote,json=drainAllowRemote,proto3" json:"drain_allow_remote,omitempty"`
 	unknownFields    protoimpl.UnknownFields
 	sizeCache        protoimpl.SizeCache
 }
@@ -1135,6 +1136,13 @@ func (x *SidecarConfig) GetLogLevel() string {
 		return x.LogLevel
 	}
 	return ""
+}
+
+func (x *SidecarConfig) GetDrainAllowRemote() bool {
+	if x != nil {
+		return x.DrainAllowRemote
+	}
+	return false
 }
 
 var File_ranger_config_v1_config_proto protoreflect.FileDescriptor
@@ -1342,7 +1350,7 @@ const file_ranger_config_v1_config_proto_rawDesc = "" +
 	"%RANGER_EXTPROC_MAX_CONCURRENT_STREAMS\x12\x16max-concurrent-streams\x1a\x041024*\xb8\x01Most ext_proc streams (in-flight requests) one Envoy connection may hold, 1 to 65536. Envoy opens another connection at the limit, so this bounds per-connection memory, not throughput.R\x14maxConcurrentStreams\x12\xa2\x03\n" +
 	"\rready_timeout\x18\x0e \x01(\v2\x19.google.protobuf.DurationB\xe1\x02\x82\xce\x18\xdc\x02\n" +
 	"\x1cRANGER_EXTPROC_READY_TIMEOUT\x12\rready-timeout\x1a\x0330s*\xa7\x02How long readiness waits for every job's first assignment. Past it the process is ready with the jobs it has; a job still waiting is logged as an error and reported by ranger_extproc_jobs_waiting, and its routes fall back. A job that does not exist or the key may not read fails startup instead.R\freadyTimeout:\x15\xca\xc1\x18\x11\n" +
-	"\x06ranger\x12\aextproc\"\x8e\x14\n" +
+	"\x06ranger\x12\aextproc\"\xf9\x16\n" +
 	"\rSidecarConfig\x12`\n" +
 	"\n" +
 	"ranger_url\x18\x01 \x01(\tBA\x82\xce\x18=\n" +
@@ -1384,7 +1392,9 @@ const file_ranger_config_v1_config_proto_rawDesc = "" +
 	"\x1aRANGER_SIDECAR_HEALTH_ADDR\x12\vhealth-addr\x1a\x05:9004*:Listen address of /healthz and /readyz. Empty disables it.R\n" +
 	"healthAddr\x12s\n" +
 	"\tlog_level\x18\x11 \x01(\tBV\x82\xce\x18R\n" +
-	"\x18RANGER_SIDECAR_LOG_LEVEL\x12\tlog-level\x1a\x04info*%Log level (debug, info, warn, error).R\blogLevel:\x15\xca\xc1\x18\x11\n" +
+	"\x18RANGER_SIDECAR_LOG_LEVEL\x12\tlog-level\x1a\x04info*%Log level (debug, info, warn, error).R\blogLevel\x12\xe8\x02\n" +
+	"\x12drain_allow_remote\x18\x12 \x01(\bB\xb9\x02\x82\xce\x18\xb4\x02\n" +
+	"\x19RANGER_DRAIN_ALLOW_REMOTE\x12\x12drain-allow-remote\x1a\x05false*\xfb\x01Let /drain on the health listener be called from outside the pod. Off by default: only loopback (and the pod's own IP) may drain. Needed for a kubelet httpGet preStop hook, which calls from the node; then restrict the health port with a NetworkPolicy.R\x10drainAllowRemote:\x15\xca\xc1\x18\x11\n" +
 	"\x06ranger\x12\asidecarB>Z<github.com/reliant-labs/ranger/gen/ranger/config/v1;configv1b\x06proto3"
 
 var (

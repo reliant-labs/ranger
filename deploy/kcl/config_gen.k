@@ -441,7 +441,7 @@ extprocConfigEnvMap = lambda c: ExtprocConfig, config_secrets: [str] -> {str: st
 }
 
 # forge:section schema SidecarConfig
-# forge:hash=def38cae224fafa11624a66f5c792fe6bc9dc72e92336b6b2ff7854ef47a3858
+# forge:hash=92baf4bdce264e695302afefdd97674ed61f120bd19df2676ef72d661ae42fc2
 schema SidecarConfig:
     # Base URL of the Ranger control plane.
     ranger_url: str
@@ -477,6 +477,8 @@ schema SidecarConfig:
     health_addr: str = ":9004"
     # Log level (debug, info, warn, error).
     log_level: str = "info"
+    # Let /drain on the health listener be called from outside the pod. Off by default: only loopback (and the pod's own IP) may drain. Needed for a kubelet httpGet preStop hook, which calls from the node; then restrict the health port with a NetworkPolicy.
+    drain_allow_remote: bool = False
 
     check:
         namespace != "", "namespace = \"\" cannot reach the process: an empty RANGER_NAMESPACE counts as unset, so it would load the default \"default\" — set a value, or pass --namespace= in the workload's args to make it empty"
@@ -540,7 +542,7 @@ sidecarConfigEnvMap = lambda c: SidecarConfig, config_secrets: [str] -> {str: st
         "sidecarConfigEnvMap: config_secrets names ${[_n for _n in config_secrets if _n not in _sensitive]}, which is not a `sensitive` field of SidecarConfig. Sensitive fields: ${sorted([_k for _k in _sensitive])}. Add `sensitive: true` to the field's (forge.v1.config) annotation in its config proto, or drop the name from this workload's config_secrets."
     {
         # forge:section sidecarConfigEnvMap values (root)
-        # forge:hash=71a5aaa8c272efeff070b5c1e245af0e1687eadfe6c9d2179dcc0449e0b6dd13
+        # forge:hash=07ab0e3d8020312c53a2467724f9c10bccc6997eef0ca6ae56f7a6a1088e9c8d
         "RANGER_URL" = c.ranger_url
         "RANGER_NAMESPACE" = c.namespace
         "RANGER_JOB" = c.job
@@ -557,6 +559,7 @@ sidecarConfigEnvMap = lambda c: SidecarConfig, config_secrets: [str] -> {str: st
         "RANGER_LINGER" = c.linger
         "RANGER_SIDECAR_HEALTH_ADDR" = c.health_addr
         "RANGER_SIDECAR_LOG_LEVEL" = c.log_level
+        "RANGER_DRAIN_ALLOW_REMOTE" = "true" if c.drain_allow_remote else "false"
 
         # forge:section sidecarConfigEnvMap values (end)
         # forge:hash=ae5aa6ac8e0ec836391c4b2504c8c11aa301795fb33cff959ecd242d6d8f1fb3

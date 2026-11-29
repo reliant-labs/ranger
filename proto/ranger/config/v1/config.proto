@@ -963,4 +963,11 @@ message SidecarConfig {
     default_value: "info"
     description: "Log level (debug, info, warn, error)."
   }];
+
+  bool drain_allow_remote = 18 [(forge.v1.config) = {
+    env_var: "RANGER_DRAIN_ALLOW_REMOTE"
+    flag: "drain-allow-remote"
+    default_value: "false"
+    description: "Let /drain on the health listener be called from outside the pod. Off by default: only loopback (and the pod's own IP) may drain. Needed for a kubelet httpGet preStop hook, which calls from the node; then restrict the health port with a NetworkPolicy."
+  }];
 }
