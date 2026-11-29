@@ -8,8 +8,12 @@
 #   2. the route names which Ranger route applies (gRPC initial metadata
 #      x-ranger-route on the ext_proc stream; clients cannot set it);
 #   3. the `backends` cluster's OverrideHost load-balancing policy sends the
-#      request to that endpoint, or — when Ranger names none (no key, no
-#      assignment yet, ext_proc down) — falls back to round robin.
+#      request to the endpoint named in the envoy.lb METADATA, or — when Ranger
+#      names none (no key, no assignment yet, ext_proc down or timed out) —
+#      falls back to round robin. It never reads the header: a client can send
+#      a header, never dynamic metadata, so a client cannot pin a backend even
+#      when ext_proc is skipped. The header is stripped before the request
+#      leaves Envoy, so backends never see a forged one either.
 admin:
   address: { socket_address: { address: 0.0.0.0, port_value: 9901 } }
 
@@ -24,6 +28,10 @@ static_resources:
                 "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
                 stat_prefix: ingress
                 route_config:
+                  # Removed in the router, after ext_proc ran: OverrideHost
+                  # reads the metadata, so nothing upstream needs the header,
+                  # and a client-sent one never reaches a backend.
+                  request_headers_to_remove: [x-gateway-destination-endpoint]
                   virtual_hosts:
                     - name: kv
                       domains: ["*"]
@@ -132,13 +140,14 @@ static_resources:
               typed_config:
                 "@type": type.googleapis.com/envoy.extensions.load_balancing_policies.override_host.v3.OverrideHost
                 override_host_sources:
-                  # Metadata first: a client can send the header, never the metadata.
+                  # Metadata only: a client can send the header, never the
+                  # metadata, so reading the header would let a client pin a
+                  # backend whenever ext_proc is skipped, down or slow.
                   - metadata:
                       {
                         key: envoy.lb,
                         path: [{ key: x-gateway-destination-endpoint }],
                       }
-                  - header: x-gateway-destination-endpoint
                 fallback_policy:
                   policies:
                     - typed_extension_config:

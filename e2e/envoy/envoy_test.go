@@ -202,6 +202,7 @@ static_resources:
                 "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
                 stat_prefix: ingress
                 route_config:
+                  request_headers_to_remove: [x-gateway-destination-endpoint]
                   virtual_hosts:
                     - name: kv
                       domains: ["*"]
@@ -213,6 +214,12 @@ static_resources:
                               "@type": type.googleapis.com/envoy.extensions.filters.http.ext_proc.v3.ExtProcPerRoute
                               overrides:
                                 grpc_initial_metadata: [{ key: x-ranger-route, value: kv }]
+                        - match: { prefix: "/raw/" }
+                          route: { cluster: backends, prefix_rewrite: "/kv/" }
+                          typed_per_filter_config:
+                            envoy.filters.http.ext_proc:
+                              "@type": type.googleapis.com/envoy.extensions.filters.http.ext_proc.v3.ExtProcPerRoute
+                              disabled: true
                 http_filters:
                   - name: envoy.filters.http.ext_proc
                     typed_config:
@@ -252,7 +259,6 @@ static_resources:
                 "@type": type.googleapis.com/envoy.extensions.load_balancing_policies.override_host.v3.OverrideHost
                 override_host_sources:
                   - metadata: { key: envoy.lb, path: [{ key: x-gateway-destination-endpoint }] }
-                  - header: x-gateway-destination-endpoint
                 fallback_policy:
                   policies:
                     - typed_extension_config:
@@ -284,7 +290,14 @@ func getCtx(ctx context.Context, envoy, key string) (string, int) {
 // get sends GET /kv/<key> through Envoy and returns which backend served it.
 func get(t *testing.T, envoy, key string, hdr ...string) (string, int) {
 	t.Helper()
-	r, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, envoy+"/kv/"+key, nil)
+	return getPath(t, envoy, "/kv/"+key, hdr...)
+}
+
+// getPath sends GET path through Envoy with the given headers.
+func getPath(t *testing.T, envoy, path string, hdr ...string) (string, int) {
+	t.Helper()
+	key := path
+	r, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, envoy+path, nil)
 	for i := 0; i+1 < len(hdr); i += 2 {
 		r.Header.Set(hdr[i], hdr[i+1])
 	}
@@ -616,6 +629,36 @@ routes:
 		}
 	})
 
+	// cannotSteer sends n requests on path, each forging the destination of
+	// one live backend, and requires the forgery to steer nothing: requests
+	// keep spreading over the live backends (round robin), never pinned to
+	// the forged one.
+	cannotSteer := func(t *testing.T, path, where string) {
+		t.Helper()
+		live := backends[1:] // backends[0] was drained above
+		forged := live[0]
+		seen := map[string]int{}
+		const n = 60
+		for range n {
+			got, code := getPath(t, envoy, path, "x-gateway-destination-endpoint", forged.addr())
+			if code != 200 {
+				t.Fatalf("%s: status %d; want Envoy to fail open", where, code)
+			}
+			seen[got]++
+		}
+		t.Logf("%s, every request forging %s: %v", where, forged.name, seen)
+		if seen[forged.name] == n {
+			t.Fatalf("%s: a forged x-gateway-destination-endpoint pinned every request to %s", where, forged.name)
+		}
+		if len(seen) < len(live) {
+			t.Fatalf("%s: requests did not spread over the live backends: %v", where, seen)
+		}
+	}
+
+	t.Run("forged destination on a route without ext_proc", func(t *testing.T) {
+		cannotSteer(t, "/raw/"+keys[0], "ext_proc disabled on the route")
+	})
+
 	t.Run("fail open without ext_proc", func(t *testing.T) {
 		extproc.stop(10 * time.Second)
 		seen := map[string]int{}
@@ -627,6 +670,7 @@ routes:
 			seen[got]++
 		}
 		t.Logf("fallback spread with ext_proc down: %v", seen)
+		cannotSteer(t, "/kv/"+keys[0], "ext_proc down")
 		// Back up: affinity returns.
 		startExtproc()
 		served := checkAffinity(t, 1, backends[0].name)
