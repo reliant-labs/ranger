@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"testing"
 	"time"
@@ -478,5 +479,79 @@ func TestServerReportsLoad(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("10 routed requests never showed up as reported load: %v (reports: %d)", err, len(h.fake.LoadReports()))
+	}
+}
+
+// slowCloseRouter takes a second to close, like a Router flushing its last
+// load report to a slow control plane.
+type slowCloseRouter struct{ stuckRouter }
+
+func (slowCloseRouter) Close() { time.Sleep(time.Second) }
+
+func TestCloseIsConcurrent(t *testing.T) {
+	f, err := ParseFile([]byte(`
+jobs: [{name: a}, {name: b}, {name: c}, {name: d}]
+routes: [{name: r, job: a, key: [{header: x}]}]`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := New(Options{Routes: f, Ranger: rangerclient.Config{Target: "http://127.0.0.1:1"}, Logger: slog.New(slog.DiscardHandler),
+		NewRouter: func(routing.Config) (Router, error) { return slowCloseRouter{}, nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	srv.Close()
+	srv.Close() // idempotent
+	if d := time.Since(start); d > 2500*time.Millisecond {
+		t.Fatalf("closing four routers that take 1s each took %v; they must close concurrently", d)
+	}
+}
+
+func TestReadyWaitsForFirstResolve(t *testing.T) {
+	fake := rangertest.New(t)
+	f, err := ParseFile([]byte(serverRoutes))
+	if err != nil {
+		t.Fatal(err)
+	}
+	release := make(chan struct{})
+	srv, err := New(Options{
+		Routes: f, Ranger: fake.Config(), Logger: slog.New(slog.DiscardHandler), ResolveInterval: time.Hour,
+		CheckJob: func(context.Context, string, string) error { return nil },
+		Lookup: func(ctx context.Context, host string) ([]netip.Addr, error) {
+			select {
+			case <-release:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+			return []netip.Addr{netip.MustParseAddr("10.9.0.1")}, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := srv.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	a := rangertest.Even(1, 1, "kv-0")
+	tk := a.Tasks["kv-0"]
+	tk.Address = "kv-0.kv:9000" // a host name: needs a resolution pass
+	a.Tasks["kv-0"] = tk
+	fake.Publish(a)
+
+	early, cancelEarly := context.WithTimeout(ctx, 300*time.Millisecond)
+	defer cancelEarly()
+	if err := srv.Ready(early); err == nil {
+		t.Fatal("ready before the task's host name was resolved")
+	}
+	close(release)
+	if err := srv.Ready(testCtx(t)); err != nil {
+		t.Fatalf("never ready after the resolution pass: %v", err)
+	}
+	if d := srv.proc.decide("", hdrs(":path", "/kv/k1"), nil); d.dest != "10.9.0.1:9000" {
+		t.Fatalf("first decision after ready = %+v, want the resolved address", d)
 	}
 }
