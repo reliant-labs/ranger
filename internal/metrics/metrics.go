@@ -141,6 +141,13 @@ var (
 		Description: "Heartbeats refused because a newer incarnation of the same task id is registered (a zombie or duplicated process).",
 		Since:       "v0.1.0",
 	})
+	loadReportsReceived = metrics.Default().Int64Counter(metrics.Spec{
+		Name:        "ranger_load_reports_received",
+		Unit:        "{report}",
+		Description: "Load reports accepted from reporters, by source: \"rangelet\" (carried by a task heartbeat) or \"router\" (LoadService.ReportLoad).",
+		Attributes:  []metrics.Attribute{{Key: "source", Values: []string{"rangelet", "router"}}},
+		Since:       "v0.2.0",
+	})
 	watchesRefused = metrics.Default().Int64Counter(metrics.Spec{
 		Name:        "ranger_watches_refused",
 		Unit:        "{stream}",
@@ -314,6 +321,12 @@ func RecordPublishDeferred(ctx context.Context) { publishesDeferred.Add(ctx, 1) 
 
 // RecordSuperseded counts one heartbeat refused as superseded.
 func RecordSuperseded(ctx context.Context) { heartbeatsSuperseded.Add(ctx, 1) }
+
+// RecordLoadReport counts one accepted load report; source is "rangelet" or
+// "router".
+func RecordLoadReport(ctx context.Context, source string) {
+	loadReportsReceived.Add(ctx, 1, metric.WithAttributes(attribute.String("source", source)))
+}
 
 // RecordWatchRefused counts one watch refused by the per-principal cap.
 func RecordWatchRefused(ctx context.Context) { watchesRefused.Add(ctx, 1) }

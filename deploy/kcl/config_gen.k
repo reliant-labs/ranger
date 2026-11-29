@@ -9,7 +9,7 @@ schema ConfigSecretRef:
     key: str
 
 # forge:section schema AppConfigRanger
-# forge:hash=4f4f129a42088d8e21ce628b061d7f345a8f4161a82fd195f5be5daa35948e08
+# forge:hash=40dbaa7be7de58c771cdc49602f2500f197a541ce421c79a284fdb701c45abc4
 # AppConfigRanger is the ranger block (RangerConfig) — author its values in config.k as `ranger.<field> = ...`.
 schema AppConfigRanger:
     # Default interval between load-driven rebalances of a job (JobSpec.rebalance_interval overrides it). Membership changes are handled immediately regardless.
@@ -50,6 +50,8 @@ schema AppConfigRanger:
     min_membership_publish_interval: str = "2s"
     # Comma-separated hosts (host or host:port) a job's prometheus load source may query besides the host of prometheus_url. A job's load_source_params url naming any other host is refused, so the control plane cannot be pointed at arbitrary internal addresses.
     prometheus_allowed_hosts: str = ""
+    # Most distinct router incarnations (reporter_id plus incarnation) that may have a load report inside load_report_max_age for one job; a new one past that is refused with ResourceExhausted, so a leaking proxy deployment cannot grow router_load_reports without bound. 0 means the default. Routers are told to report every heartbeat_interval.
+    max_load_reporters: int = 256
 
     check:
         rebalance_interval != "", "rebalance_interval = \"\" cannot reach the process: an empty RANGER_REBALANCE_INTERVAL counts as unset, so it would load the default \"60s\" — set a value"
@@ -298,7 +300,7 @@ appConfigEnvMap = lambda c: AppConfig, config_secrets: [str] -> {str: str | forg
         "JWT_JWKS_SNAPSHOT_MAX_AGE" = c.jwt_jwks_snapshot_max_age
 
         # forge:section appConfigEnvMap values ranger
-        # forge:hash=d6baffd3838422dea9193a12ea686f4bf711627043ab871d96d097e5fe15e33d
+        # forge:hash=6120da54b975f269b2093cb260aedc8ee3710636585e301b6fb8338a3da393a9
         "RANGER_REBALANCE_INTERVAL" = c.ranger.rebalance_interval
         "RANGER_TASK_TTL" = c.ranger.task_ttl
         "RANGER_HEARTBEAT_INTERVAL" = c.ranger.heartbeat_interval
@@ -318,9 +320,10 @@ appConfigEnvMap = lambda c: AppConfig, config_secrets: [str] -> {str: str | forg
         "RANGER_MAX_ASSIGNMENT_BYTES" = str(c.ranger.max_assignment_bytes)
         "RANGER_MIN_MEMBERSHIP_PUBLISH_INTERVAL" = c.ranger.min_membership_publish_interval
         "RANGER_PROMETHEUS_ALLOWED_HOSTS" = c.ranger.prometheus_allowed_hosts
+        "RANGER_MAX_LOAD_REPORTERS" = str(c.ranger.max_load_reporters)
 
         # forge:section appConfigEnvMap values (end)
-        # forge:hash=d19a86c739a5d43a7ac799b34ea4df380c2ad10c4cfc55be6e0e0a129902884e
+        # forge:hash=5560d91789df535fbf68a6bf44d647ef7d16c5014e6907b99b846121a2094f9c
     } | {_k: _sensitive[_k] for _k in _sensitive if _k in config_secrets}
 }
 
@@ -348,7 +351,7 @@ schema Root:
 ROOTS: {str: Root} = {
     "server" = Root {
         args = ["server"]
-        env = ["PORT", "LOG_LEVEL", "CORS_ORIGINS", "CORS_ALLOW_CREDENTIALS", "CORS_ALLOW_HEADERS", "CORS_EXPOSE_HEADERS", "TLS_CERT_PATH", "TLS_KEY_PATH", "PRE_STOP_DELAY", "SHUTDOWN_TIMEOUT", "LOG_FORMAT", "LOG_SUCCESS_SAMPLE_WINDOW", "AUTO_MIGRATE", "ENVIRONMENT", "RATE_LIMIT_RPS", "RATE_LIMIT_BURST", "DB_MAX_OPEN_CONNS", "DB_MAX_IDLE_CONNS", "DB_CONN_MAX_IDLE_TIME", "DB_CONN_MAX_LIFETIME", "DB_CONNECT_TIMEOUT", "PPROF_ADDR", "SECURITY_HEADERS_ENABLED", "LIVENESS_PATHS", "READINESS_PATHS", "OTEL_EXPORTER_OTLP_ENDPOINT", "READ_MAX_BYTES", "SEND_MAX_BYTES", "JWT_SIGNING_METHOD", "JWT_ISSUER", "JWT_AUDIENCE", "JWT_JWKS_URL", "OIDC_CLIENT_ID", "OIDC_REDIRECT_URI", "OIDC_SCOPES", "IDP_LOGIN_URI", "IDP_BASE", "IDP_HOST", "IDP_BROKER_TOKEN_FILE", "TRUSTED_PROXY_HOPS", "AUTH_SELF_SIGNUP", "HANDOFF_REDIRECTS", "JWT_ROLES_CLAIM", "JWT_JWKS_SNAPSHOT_FILE", "JWT_JWKS_SNAPSHOT_MAX_AGE", "RANGER_REBALANCE_INTERVAL", "RANGER_TASK_TTL", "RANGER_HEARTBEAT_INTERVAL", "RANGER_LEASE_TTL", "RANGER_HISTORY_LIMIT", "RANGER_REPLICA_ID", "RANGER_SWEEP_INTERVAL", "RANGER_LOAD_REPORT_MAX_AGE", "RANGER_PROMETHEUS_URL", "RANGER_MEMBERSHIP_POLL_INTERVAL", "RANGER_TASK_GC_AFTER", "RANGER_DISTRIBUTOR_POLL_INTERVAL", "RANGER_DISTRIBUTOR_EVICT_AFTER", "RANGER_WATCH_KEEPALIVE_INTERVAL", "RANGER_MAX_WATCHES_PER_PRINCIPAL", "RANGER_ASSIGNMENTS_SEND_MAX_BYTES", "RANGER_MAX_ASSIGNMENT_BYTES", "RANGER_MIN_MEMBERSHIP_PUBLISH_INTERVAL", "RANGER_PROMETHEUS_ALLOWED_HOSTS"]
+        env = ["PORT", "LOG_LEVEL", "CORS_ORIGINS", "CORS_ALLOW_CREDENTIALS", "CORS_ALLOW_HEADERS", "CORS_EXPOSE_HEADERS", "TLS_CERT_PATH", "TLS_KEY_PATH", "PRE_STOP_DELAY", "SHUTDOWN_TIMEOUT", "LOG_FORMAT", "LOG_SUCCESS_SAMPLE_WINDOW", "AUTO_MIGRATE", "ENVIRONMENT", "RATE_LIMIT_RPS", "RATE_LIMIT_BURST", "DB_MAX_OPEN_CONNS", "DB_MAX_IDLE_CONNS", "DB_CONN_MAX_IDLE_TIME", "DB_CONN_MAX_LIFETIME", "DB_CONNECT_TIMEOUT", "PPROF_ADDR", "SECURITY_HEADERS_ENABLED", "LIVENESS_PATHS", "READINESS_PATHS", "OTEL_EXPORTER_OTLP_ENDPOINT", "READ_MAX_BYTES", "SEND_MAX_BYTES", "JWT_SIGNING_METHOD", "JWT_ISSUER", "JWT_AUDIENCE", "JWT_JWKS_URL", "OIDC_CLIENT_ID", "OIDC_REDIRECT_URI", "OIDC_SCOPES", "IDP_LOGIN_URI", "IDP_BASE", "IDP_HOST", "IDP_BROKER_TOKEN_FILE", "TRUSTED_PROXY_HOPS", "AUTH_SELF_SIGNUP", "HANDOFF_REDIRECTS", "JWT_ROLES_CLAIM", "JWT_JWKS_SNAPSHOT_FILE", "JWT_JWKS_SNAPSHOT_MAX_AGE", "RANGER_REBALANCE_INTERVAL", "RANGER_TASK_TTL", "RANGER_HEARTBEAT_INTERVAL", "RANGER_LEASE_TTL", "RANGER_HISTORY_LIMIT", "RANGER_REPLICA_ID", "RANGER_SWEEP_INTERVAL", "RANGER_LOAD_REPORT_MAX_AGE", "RANGER_PROMETHEUS_URL", "RANGER_MEMBERSHIP_POLL_INTERVAL", "RANGER_TASK_GC_AFTER", "RANGER_DISTRIBUTOR_POLL_INTERVAL", "RANGER_DISTRIBUTOR_EVICT_AFTER", "RANGER_WATCH_KEEPALIVE_INTERVAL", "RANGER_MAX_WATCHES_PER_PRINCIPAL", "RANGER_ASSIGNMENTS_SEND_MAX_BYTES", "RANGER_MAX_ASSIGNMENT_BYTES", "RANGER_MIN_MEMBERSHIP_PUBLISH_INTERVAL", "RANGER_PROMETHEUS_ALLOWED_HOSTS", "RANGER_MAX_LOAD_REPORTERS"]
         secrets = ["DATABASE_URL", "JWT_SECRET", "IDP_BROKER_TOKEN", "IDP_LOGIN_POLICY", "JWT_JWKS_SNAPSHOT"]
         required_secrets = ["DATABASE_URL"]
     }

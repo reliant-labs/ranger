@@ -64,7 +64,7 @@ func (m *MockService) LedJobs() []string {
 var _ Service = (*MockService)(nil)
 
 // forge:section MockStore
-// forge:hash=f3df6b953fd6595456b21605da18d4fa22394e057d00a14ada9abca721999357
+// forge:hash=f97b2856e4d45bb4adba1d676225f19e367c30ce68371ee1ad80d53651eecace
 
 // MockStore is a test mock for the Store interface.
 //
@@ -74,18 +74,19 @@ var _ Service = (*MockService)(nil)
 // "MockStore.<Method>Func not set" error.
 type MockStore struct {
 	contractkit.Recorder
-	ListJobsFunc             func(context.Context) ([]store.Job, error)
-	LeaseCandidatesFunc      func(context.Context, string) ([]string, error)
-	LatestGenerationFunc     func(context.Context, string) (uint64, error)
-	MaxAppliedGenerationFunc func(context.Context, string) (uint64, error)
-	AcquireLeaseFunc         func(context.Context, string, string, time.Duration) (store.Lease, bool, error)
-	ReleaseLeaseFunc         func(context.Context, store.Lease) (bool, error)
-	LatestAssignmentFunc     func(context.Context, string) (*sharedv1.Assignment, store.AssignmentMeta, error)
-	PublishAssignmentFunc    func(context.Context, store.Lease, *sharedv1.Assignment, int) (store.AssignmentMeta, error)
-	ListTasksFunc            func(context.Context, string) ([]store.Task, error)
-	DeleteStaleTasksFunc     func(context.Context, string, time.Time) (int, error)
-	ListLoadReportsFunc      func(context.Context, string, time.Duration) ([]store.LoadReport, error)
-	ListenJobEventsFunc      func(context.Context, func(jobID string, event store.JobEvent)) error
+	ListJobsFunc              func(context.Context) ([]store.Job, error)
+	LeaseCandidatesFunc       func(context.Context, string) ([]string, error)
+	LatestGenerationFunc      func(context.Context, string) (uint64, error)
+	MaxAppliedGenerationFunc  func(context.Context, string) (uint64, error)
+	AcquireLeaseFunc          func(context.Context, string, string, time.Duration) (store.Lease, bool, error)
+	ReleaseLeaseFunc          func(context.Context, store.Lease) (bool, error)
+	LatestAssignmentFunc      func(context.Context, string) (*sharedv1.Assignment, store.AssignmentMeta, error)
+	PublishAssignmentFunc     func(context.Context, store.Lease, *sharedv1.Assignment, int) (store.AssignmentMeta, error)
+	ListTasksFunc             func(context.Context, string) ([]store.Task, error)
+	DeleteStaleTasksFunc      func(context.Context, string, time.Time) (int, error)
+	ListLoadReportsFunc       func(context.Context, string, time.Duration) ([]store.LoadReport, error)
+	ListRouterLoadReportsFunc func(context.Context, string, time.Duration) ([]store.RouterLoadReport, error)
+	ListenJobEventsFunc       func(context.Context, func(jobID string, event store.JobEvent)) error
 }
 
 // ListJobs records the call and delegates to ListJobsFunc when set.
@@ -185,6 +186,15 @@ func (m *MockStore) ListLoadReports(ctx context.Context, jobID string, within ti
 		return m.ListLoadReportsFunc(ctx, jobID, within)
 	}
 	return nil, contractkit.MockNotSet("MockStore", "ListLoadReports")
+}
+
+// ListRouterLoadReports records the call and delegates to ListRouterLoadReportsFunc when set.
+func (m *MockStore) ListRouterLoadReports(ctx context.Context, jobID string, within time.Duration) ([]store.RouterLoadReport, error) {
+	m.Recorder.Record("ListRouterLoadReports", ctx, jobID, within)
+	if m.ListRouterLoadReportsFunc != nil {
+		return m.ListRouterLoadReportsFunc(ctx, jobID, within)
+	}
+	return nil, contractkit.MockNotSet("MockStore", "ListRouterLoadReports")
 }
 
 // ListenJobEvents records the call and delegates to ListenJobEventsFunc when set.

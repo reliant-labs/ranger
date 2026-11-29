@@ -20,7 +20,7 @@ import (
 )
 
 // forge:section MockService
-// forge:hash=0a02c2efd26b8c0c3f96bdee7d0205941ac69695896d297bd60c53a6e973bb58
+// forge:hash=130e9f575156c3b3feddc1791530293b5e9a181cbd3e14f5ea5d44ceac1aff45
 
 // MockService is a test mock for the Service interface.
 //
@@ -30,34 +30,36 @@ import (
 // "MockService.<Method>Func not set" error.
 type MockService struct {
 	contractkit.Recorder
-	CreateAPIKeyFunc         func(context.Context, CreateAPIKeyInput) (CreatedAPIKey, error)
-	ValidateAPIKeyFunc       func(context.Context, string) (Principal, error)
-	RevokeAPIKeyFunc         func(context.Context, string) error
-	TouchAPIKeyFunc          func(context.Context, string) error
-	ListAPIKeysFunc          func(context.Context) ([]APIKey, error)
-	LatestAssignmentFunc     func(context.Context, string) (*sharedv1.Assignment, AssignmentMeta, error)
-	GetAssignmentFunc        func(context.Context, string, uint64) (*sharedv1.Assignment, AssignmentMeta, error)
-	LatestGenerationFunc     func(context.Context, string) (uint64, error)
-	LatestAssignmentMetaFunc func(context.Context, string) (AssignmentMeta, error)
-	LatestGenerationsFunc    func(context.Context, []string) (map[string]uint64, error)
-	ListGenerationsFunc      func(context.Context, string, int, uint64) ([]AssignmentMeta, error)
-	PublishAssignmentFunc    func(context.Context, Lease, *sharedv1.Assignment, int) (AssignmentMeta, error)
-	NotifyJobFunc            func(context.Context, string, JobEvent) error
-	ListenJobEventsFunc      func(context.Context, func(jobID string, event JobEvent)) error
-	ResolveJobFunc           func(context.Context, string, string) (Job, error)
-	GetJobFunc               func(context.Context, string) (Job, error)
-	ListJobsFunc             func(context.Context) ([]Job, error)
-	AcquireLeaseFunc         func(context.Context, string, string, time.Duration) (Lease, bool, error)
-	LeaseCandidatesFunc      func(context.Context, string) ([]string, error)
-	ReleaseLeaseFunc         func(context.Context, Lease) (bool, error)
-	GetLeaseFunc             func(context.Context, string) (Lease, error)
-	ListenAssignmentsFunc    func(context.Context, func(jobID string, generation uint64)) error
-	HeartbeatFunc            func(context.Context, string, HeartbeatInput, *sharedv1.LoadReport) (HeartbeatResult, error)
-	MaxAppliedGenerationFunc func(context.Context, string) (uint64, error)
-	DeregisterFunc           func(context.Context, string, string, string) (bool, error)
-	ListTasksFunc            func(context.Context, string) ([]Task, error)
-	DeleteStaleTasksFunc     func(context.Context, string, time.Time) (int, error)
-	ListLoadReportsFunc      func(context.Context, string, time.Duration) ([]LoadReport, error)
+	CreateAPIKeyFunc          func(context.Context, CreateAPIKeyInput) (CreatedAPIKey, error)
+	ValidateAPIKeyFunc        func(context.Context, string) (Principal, error)
+	RevokeAPIKeyFunc          func(context.Context, string) error
+	TouchAPIKeyFunc           func(context.Context, string) error
+	ListAPIKeysFunc           func(context.Context) ([]APIKey, error)
+	LatestAssignmentFunc      func(context.Context, string) (*sharedv1.Assignment, AssignmentMeta, error)
+	GetAssignmentFunc         func(context.Context, string, uint64) (*sharedv1.Assignment, AssignmentMeta, error)
+	LatestGenerationFunc      func(context.Context, string) (uint64, error)
+	LatestAssignmentMetaFunc  func(context.Context, string) (AssignmentMeta, error)
+	LatestGenerationsFunc     func(context.Context, []string) (map[string]uint64, error)
+	ListGenerationsFunc       func(context.Context, string, int, uint64) ([]AssignmentMeta, error)
+	PublishAssignmentFunc     func(context.Context, Lease, *sharedv1.Assignment, int) (AssignmentMeta, error)
+	NotifyJobFunc             func(context.Context, string, JobEvent) error
+	ListenJobEventsFunc       func(context.Context, func(jobID string, event JobEvent)) error
+	ResolveJobFunc            func(context.Context, string, string) (Job, error)
+	GetJobFunc                func(context.Context, string) (Job, error)
+	ListJobsFunc              func(context.Context) ([]Job, error)
+	AcquireLeaseFunc          func(context.Context, string, string, time.Duration) (Lease, bool, error)
+	LeaseCandidatesFunc       func(context.Context, string) ([]string, error)
+	ReleaseLeaseFunc          func(context.Context, Lease) (bool, error)
+	GetLeaseFunc              func(context.Context, string) (Lease, error)
+	ListenAssignmentsFunc     func(context.Context, func(jobID string, generation uint64)) error
+	ReportRouterLoadFunc      func(context.Context, string, RouterLoadInput, *sharedv1.LoadReport) error
+	ListRouterLoadReportsFunc func(context.Context, string, time.Duration) ([]RouterLoadReport, error)
+	HeartbeatFunc             func(context.Context, string, HeartbeatInput, *sharedv1.LoadReport) (HeartbeatResult, error)
+	MaxAppliedGenerationFunc  func(context.Context, string) (uint64, error)
+	DeregisterFunc            func(context.Context, string, string, string) (bool, error)
+	ListTasksFunc             func(context.Context, string) ([]Task, error)
+	DeleteStaleTasksFunc      func(context.Context, string, time.Time) (int, error)
+	ListLoadReportsFunc       func(context.Context, string, time.Duration) ([]LoadReport, error)
 }
 
 // CreateAPIKey records the call and delegates to CreateAPIKeyFunc when set.
@@ -256,6 +258,24 @@ func (m *MockService) ListenAssignments(ctx context.Context, fn func(jobID strin
 		return m.ListenAssignmentsFunc(ctx, fn)
 	}
 	return contractkit.MockNotSet("MockService", "ListenAssignments")
+}
+
+// ReportRouterLoad records the call and delegates to ReportRouterLoadFunc when set.
+func (m *MockService) ReportRouterLoad(ctx context.Context, jobID string, in RouterLoadInput, load *sharedv1.LoadReport) error {
+	m.Recorder.Record("ReportRouterLoad", ctx, jobID, in, load)
+	if m.ReportRouterLoadFunc != nil {
+		return m.ReportRouterLoadFunc(ctx, jobID, in, load)
+	}
+	return contractkit.MockNotSet("MockService", "ReportRouterLoad")
+}
+
+// ListRouterLoadReports records the call and delegates to ListRouterLoadReportsFunc when set.
+func (m *MockService) ListRouterLoadReports(ctx context.Context, jobID string, within time.Duration) ([]RouterLoadReport, error) {
+	m.Recorder.Record("ListRouterLoadReports", ctx, jobID, within)
+	if m.ListRouterLoadReportsFunc != nil {
+		return m.ListRouterLoadReportsFunc(ctx, jobID, within)
+	}
+	return nil, contractkit.MockNotSet("MockService", "ListRouterLoadReports")
 }
 
 // Heartbeat records the call and delegates to HeartbeatFunc when set.

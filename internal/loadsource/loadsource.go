@@ -5,6 +5,10 @@
 //   - "rangelet" (the default): the per-range load reports live tasks send
 //     with their heartbeats (table task_load_reports), summed over a window
 //     (the job's rebalance_interval, or its `window` parameter).
+//   - "router": the per-range load reports routers (an Envoy ext_proc, an SDK
+//     client) send through LoadService.ReportLoad (table router_load_reports),
+//     summed over a window and over reporters. For jobs whose servers run no
+//     Rangelet, or whose proxies see the traffic.
 //   - "prometheus": one PromQL value per task, spread over the task's ranges
 //     in proportion to their key-space width. Coarser — it cannot find a hot
 //     range — but needs nothing from the application.
@@ -53,12 +57,13 @@ type Timeouter interface {
 // Store is the part of the store the sources read.
 type Store interface {
 	ListLoadReports(ctx context.Context, jobID string, within time.Duration) ([]store.LoadReport, error)
+	ListRouterLoadReports(ctx context.Context, jobID string, within time.Duration) ([]store.RouterLoadReport, error)
 }
 
 // Env is what a source may use besides its parameters. A Factory must not do
 // I/O: Validate builds sources with the server's Env to check a JobSpec.
 type Env struct {
-	// Store serves the rangelet source's load reports.
+	// Store serves the rangelet and router sources' load reports.
 	Store Store
 	// HTTPClient carries the prometheus source's queries.
 	HTTPClient *http.Client
@@ -69,9 +74,9 @@ type Env struct {
 	// besides the host of PrometheusURL. Without it a job could aim the
 	// control plane's HTTP client at any address it can reach.
 	PrometheusAllowedHosts string
-	// MaxReportAge is how old a rangelet load report may be and still count.
+	// MaxReportAge is how old a rangelet or router load report may be and still count.
 	MaxReportAge time.Duration
-	// LoadWindow is the rangelet source's default window for this job: the
+	// LoadWindow is the rangelet and router sources' default window for this job: the
 	// assigner sets it to the job's effective rebalance_interval. Zero means
 	// DefaultLoadWindow.
 	LoadWindow time.Duration

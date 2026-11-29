@@ -1,0 +1,55 @@
+syntax = "proto3";
+
+package services.load.v1;
+
+import "forge/v1/forge.proto";
+import "google/protobuf/duration.proto";
+import "shared/v1/types.proto";
+
+option go_package = "github.com/reliant-labs/ranger/gen/services/load/v1;loadv1";
+
+// LoadService is how a process that routes requests to a job's tasks (an
+// Envoy ext_proc, an SDK client) reports the load it sent to each key range.
+// A reporter is not a task: it has no address, owns no ranges and cannot touch
+// membership, so its reports go here rather than through TasksService.Heartbeat.
+service LoadService {
+  option (forge.v1.service) = {
+    name: "LoadService"
+    version: "1.0.0"
+    description: "Per-range load reports from routers and proxies"
+  };
+
+  // ReportLoad records one window of load a router sent to the job's key
+  // ranges. Only the "proxy" and "admin" roles may call it; the job must use
+  // the "router" load source for the balancer to read what is reported.
+  rpc ReportLoad(ReportLoadRequest) returns (ReportLoadResponse) {
+    option (forge.v1.method) = {
+      // Periodic reports are telemetry, not operator activity.
+      activity: {none: "load telemetry sent every few seconds by every router; it changes nothing an operator manages"}
+    };
+  }
+}
+
+message ReportLoadRequest {
+  shared.v1.JobRef job = 1;
+  // Stable name of the reporting process, e.g. its pod name. Bounded: at most
+  // ranger.max_load_reporters distinct (reporter_id, incarnation) pairs may
+  // have reports inside the retention per job.
+  string reporter_id = 2;
+  // Random per process start. A restarted process reports under a new
+  // incarnation; the old one stops counting once its reports go quiet.
+  string incarnation = 3;
+  // The load since the previous report. Validated exactly like the load of a
+  // task heartbeat: finite, non-negative loads, a non-empty window, ranges
+  // inside the key space, and a server-capped number of ranges.
+  shared.v1.LoadReport load = 4;
+}
+
+message ReportLoadResponse {
+  // When to report next: the server's heartbeat_interval, clamped as the
+  // job's heartbeats are.
+  google.protobuf.Duration report_interval = 1;
+  // The job's latest assignment generation, so a router can notice a missed
+  // watch.
+  uint64 latest_generation = 2;
+}
