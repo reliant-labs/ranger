@@ -261,9 +261,18 @@ func TestLeasedRegressionStartsOver(t *testing.T) {
 		t.Fatal(err)
 	}
 	g1 := decodeLast(t, w)
-	// A task reports a generation far above the stored history.
+	// A task reports a generation far above the stored history. The clock
+	// moves on while the start-over publish runs, so a quarantine restarted
+	// at detection and one restarted at the commit can be told apart.
 	w.tasks = []store.Task{leasedTask("a", g1.Generation+20, 0), leasedTask("b", g1.Generation, 0)}
-	before := r.s.now()
+	clock := r.s.now()
+	r.s.now = func() time.Time { return clock }
+	publish := w.m.PublishLeasedAssignmentFunc
+	w.m.PublishLeasedAssignmentFunc = func(ctx context.Context, l store.Lease, a *sharedv1.Assignment, h int, f store.Fencing) (store.AssignmentMeta, error) {
+		clock = clock.Add(time.Minute)
+		return publish(ctx, l, a, h, f)
+	}
+	before := clock.Add(time.Minute)
 	if err := r.step(t.Context(), trigPoll); err != nil {
 		t.Fatal(err)
 	}
@@ -280,7 +289,7 @@ func TestLeasedRegressionStartsOver(t *testing.T) {
 		t.Errorf("fencing = %+v, want FenceAll without a CAS", f)
 	}
 	if r.quarantineFrom.Before(before) {
-		t.Error("the quarantine must restart at the start-over publish")
+		t.Errorf("quarantine restarted at %v, want at the start-over publish's commit (%v)", r.quarantineFrom, before)
 	}
 }
 
