@@ -203,8 +203,13 @@ func (s *Rangelet) WaitOwnsKey(ctx context.Context, key keyspace.Key) (Handle, e
 }
 
 // aboutToOwn reports whether this task may soon serve key without anything
-// else changing hands: no assignment yet, a PENDING replica, or (LEASED) an
-// ACTIVE replica of its own incarnation waiting for a covering lease.
+// else changing hands (LEASED): no assignment yet, or a PENDING or ACTIVE
+// replica of its task id — under its own incarnation (waiting for promotion
+// or a covering lease) or another one (design fix 20). The assignment cannot
+// say whether another incarnation is older or newer: a restarted process
+// will be PENDING in a coming generation, so it waits; a superseded zombie
+// learns so at its next heartbeat, which closes Done and ends the wait with
+// ErrClosed. A REVOKING replica is never about to serve.
 func (s *Rangelet) aboutToOwn(key keyspace.Key) bool {
 	if s.superseded.Load() || s.stopped.Load() {
 		return false
@@ -217,7 +222,7 @@ func (s *Rangelet) aboutToOwn(key keyspace.Key) bool {
 	if m.slot < 0 || !v.leased {
 		return false
 	}
-	return m.pending || (m.active && v.self)
+	return m.pending || m.active
 }
 
 // Token is a fencing token for the key a Handle was taken for: the job and

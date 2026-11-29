@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -590,5 +591,67 @@ func TestCancelledStartContextWarnsOnce(t *testing.T) {
 	w2.Close()
 	if n := sink2.count("Start context"); n != 0 {
 		t.Fatalf("warned on a clean Close: %q", sink2.lines)
+	}
+}
+
+// TestWatcherNeverReadoptsAnOldJob (design fix 21): once a watcher moved to
+// a recreated job, a lagging distributor's assignment of the deleted job —
+// or of any job older than the held one — is never installed again.
+func TestWatcherNeverReadoptsAnOldJob(t *testing.T) {
+	const (
+		oldJob = "01JAAAAAAAAAAAAAAAAAAAAAAA"
+		newJob = "01JBBBBBBBBBBBBBBBBBBBBBBB"
+		older  = "01J0000000000000000000000A"
+	)
+	srv := rangertest.New(t)
+	a := rangertest.Even(50, 1, "a", "b")
+	a.JobID = oldJob
+	srv.Publish(a)
+	w, err := rangerclient.NewWatcher(srv.Config())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var (
+		mu        sync.Mutex
+		installed []string
+	)
+	w.OnApply(func(_, cur *keyspace.Assignment) {
+		mu.Lock()
+		installed = append(installed, cur.JobID)
+		mu.Unlock()
+	})
+	if err := w.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(w.Close)
+	waitGen(t, w, 50)
+
+	b := rangertest.Even(3, 1, "a", "b")
+	b.JobID = newJob
+	srv.Publish(b)
+	if err := w.Wait(testCtx(t), func(cur *keyspace.Assignment) bool { return cur.JobID == newJob }); err != nil {
+		t.Fatal(err)
+	}
+	for _, stale := range []struct {
+		job string
+		gen uint64
+	}{{oldJob, 51}, {older, 99}} {
+		x := rangertest.Even(stale.gen, 1, "a", "b")
+		x.JobID = stale.job
+		srv.Push(x)
+	}
+	// A later generation of the held job proves the stale ones were seen
+	// (the stream is ordered) and ignored.
+	c := rangertest.Even(4, 1, "a", "b")
+	c.JobID = newJob
+	srv.Publish(c)
+	waitGen(t, w, 4)
+	if cur := w.Current(); cur.JobID != newJob || cur.Generation != 4 {
+		t.Errorf("held %s generation %d, want %s generation 4", cur.JobID, cur.Generation, newJob)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if want := []string{oldJob, newJob, newJob}; !slices.Equal(installed, want) {
+		t.Errorf("installed job ids %v, want %v (no stale job re-adopted)", installed, want)
 	}
 }

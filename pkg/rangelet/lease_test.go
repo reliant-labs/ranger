@@ -9,6 +9,7 @@ import (
 
 	"github.com/reliant-labs/ranger/pkg/keyspace"
 	"github.com/reliant-labs/ranger/pkg/rangelet"
+	"github.com/reliant-labs/ranger/pkg/rangerclient"
 	"github.com/reliant-labs/ranger/pkg/rangerclient/rangertest"
 )
 
@@ -229,5 +230,53 @@ func TestLeasedJobRefusesUnawareHeartbeat(t *testing.T) {
 	sl := start(t, srv, nil)
 	if err := sl.Registered(testCtx(t)); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// TestLeasedWaitOwnsAcrossIncarnations (design fix 20): a restarted
+// process whose task id is ACTIVE under its predecessor's incarnation waits
+// (it will be PENDING, then ACTIVE, under its own) instead of failing with
+// ErrNotOwner; a superseded zombie stops waiting at its next heartbeat.
+func TestLeasedWaitOwnsAcrossIncarnations(t *testing.T) {
+	srv := rangertest.New(t, rangertest.WithLeases(time.Hour))
+	srv.Publish(rangertest.Even(1, 1, "a", "b"))
+	sl := start(t, srv, nil)
+	lo := keyIn(0, half)
+	publish(t, srv, sl, leasedFor(2, "predecessor", keyspace.StateActive))
+	waitLeased(t, "a lease", func() bool { return !sl.LeaseExpiry().IsZero() })
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := sl.WaitOwnsKey(testCtx(t), lo)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		t.Fatalf("a restarted process must wait for its own replica, got %v", err)
+	case <-time.After(30 * time.Millisecond):
+	}
+	srv.Publish(leasedFor(3, sl.Incarnation(), keyspace.StateActive))
+	if err := <-done; err != nil {
+		t.Fatalf("WaitOwns after the promotion: %v", err)
+	}
+
+	// Now the roles reverse: a newer process owns the id and this one is a
+	// zombie. It waits only until a heartbeat says it was superseded.
+	publish(t, srv, sl, leasedFor(4, "successor", keyspace.StatePending))
+	go func() {
+		_, err := sl.WaitOwnsKey(context.Background(), lo)
+		done <- err
+	}()
+	srv.SupersedeHeartbeats(true)
+	if err := sl.Flush(testCtx(t)); !errors.Is(err, rangelet.ErrSuperseded) {
+		t.Fatalf("Flush = %v, want ErrSuperseded", err)
+	}
+	select {
+	case err := <-done:
+		if !errors.Is(err, rangerclient.ErrClosed) && !errors.Is(err, rangelet.ErrNotOwner) {
+			t.Errorf("zombie WaitOwns = %v, want ErrClosed or ErrNotOwner", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("a superseded zombie kept waiting")
 	}
 }
