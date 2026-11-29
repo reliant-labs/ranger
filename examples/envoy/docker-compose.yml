@@ -1,0 +1,117 @@
+# Ranger behind Envoy, with no Ranger code in the application.
+#
+#   docker compose -f examples/envoy/docker-compose.yml up --build
+#
+# Then watch the load generator: each backend's cache hit rate climbs toward
+# 100% (every key keeps reaching the backend that cached it) and, as Ranger
+# rebalances on the load ranger extproc measures, the request shares converge
+# although the key popularity is Zipf-skewed. Envoy listens on
+# localhost:10000 (try `curl -i localhost:10000/kv/hello` twice: same
+# X-Served-By), its admin on localhost:9901, Ranger on localhost:8080.
+#
+#   postgres ─ ranger (server) ◄── watch/heartbeat/load ───┐
+#                                                          │
+#   loadgen ─► envoy ──ext_proc──► extproc ────────────────┤
+#                │                                         │
+#                └─► backend-{a,b,c} (unmodified) ◄─ sidecar-{a,b,c}
+#
+# See README.md here and docs/envoy.md.
+
+x-ranger: &ranger
+  build: { context: ../.., dockerfile: Dockerfile, target: production }
+  image: ranger-example:local
+  restart: unless-stopped
+
+x-backend: &backend
+  build: { context: ../.., dockerfile: examples/envoy/Dockerfile }
+  image: ranger-example-apps:local
+  restart: unless-stopped
+
+x-sidecar: &sidecar
+  <<: *ranger
+  entrypoint: ["/bin/sh", "-c"]
+  environment:
+    RANGER_URL: http://ranger:8080
+  volumes: [keys:/keys:ro]
+  depends_on:
+    bootstrap: { condition: service_completed_successfully }
+
+services:
+  postgres:
+    image: public.ecr.aws/docker/library/postgres:17-alpine@sha256:1bcc18d81671b02906296aad470ec9778a6b71016ce953092024b680bad007b0
+    environment: { POSTGRES_USER: ranger, POSTGRES_PASSWORD: ranger, POSTGRES_DB: ranger }
+    tmpfs: [/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ranger"]
+      interval: 2s
+      retries: 20
+
+  ranger:
+    <<: *ranger
+    command: [server]
+    environment:
+      DATABASE_URL: postgres://ranger:ranger@postgres:5432/ranger?sslmode=disable
+      AUTO_MIGRATE: "true"
+      RANGER_HEARTBEAT_INTERVAL: 2s
+    ports: ["8080:8080"]
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  bootstrap:
+    <<: *ranger
+    restart: "no"
+    user: "0:0" # writes the shared key volume
+    entrypoint: ["/bin/sh", "/bootstrap.sh"]
+    environment:
+      DATABASE_URL: postgres://ranger:ranger@postgres:5432/ranger?sslmode=disable
+    volumes: [keys:/keys, ./bootstrap.sh:/bootstrap.sh:ro]
+    depends_on:
+      ranger: { condition: service_started }
+
+  extproc:
+    <<: *ranger
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - RANGER_API_KEY=$$(cat /keys/proxy) exec /app/ranger extproc --routes /etc/ranger/routes.yaml
+    environment:
+      RANGER_URL: http://ranger:8080
+    volumes: [keys:/keys:ro, ./routes.yaml:/etc/ranger/routes.yaml:ro]
+    depends_on:
+      bootstrap: { condition: service_completed_successfully }
+
+  envoy:
+    image: envoyproxy/envoy:v1.40.2
+    volumes: [./envoy.yaml:/etc/envoy/envoy.yaml:ro]
+    ports: ["10000:10000", "9901:9901"]
+    depends_on: [extproc, backend-a, backend-b, backend-c]
+
+  # Three unmodified backends. Each sidecar shares its backend's network
+  # namespace (as a Kubernetes sidecar shares the pod's), registers it as a
+  # task of the job and drains it on shutdown.
+  backend-a: { <<: *backend, command: [backend, -name, backend-a] }
+  backend-b: { <<: *backend, command: [backend, -name, backend-b] }
+  backend-c: { <<: *backend, command: [backend, -name, backend-c] }
+
+  sidecar-a:
+    <<: *sidecar
+    network_mode: service:backend-a
+    command:
+      - RANGER_API_KEY=$$(cat /keys/dataplane) exec /app/ranger sidecar --job kvcache --task-id backend-a --address backend-a:8000 --app-ready-url http://127.0.0.1:8000/healthz
+  sidecar-b:
+    <<: *sidecar
+    network_mode: service:backend-b
+    command:
+      - RANGER_API_KEY=$$(cat /keys/dataplane) exec /app/ranger sidecar --job kvcache --task-id backend-b --address backend-b:8000 --app-ready-url http://127.0.0.1:8000/healthz
+  sidecar-c:
+    <<: *sidecar
+    network_mode: service:backend-c
+    command:
+      - RANGER_API_KEY=$$(cat /keys/dataplane) exec /app/ranger sidecar --job kvcache --task-id backend-c --address backend-c:8000 --app-ready-url http://127.0.0.1:8000/healthz
+
+  loadgen:
+    <<: *backend
+    command: [loadgen, -target, "http://envoy:10000", -keys, "20000", -zipf, "1.2", -rate, "400"]
+    depends_on: [envoy]
+
+volumes:
+  keys: {}

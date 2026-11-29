@@ -30,3 +30,13 @@ runAsGroup: 65532
 seccompProfile:
   type: RuntimeDefault
 {{- end -}}
+
+{{- define "ranger.extproc.fullname" -}}
+{{- printf "%s-ranger-extproc" .Release.Name | trunc 55 | trimSuffix "-" -}}
+{{- end -}}
+
+{{- define "ranger.extproc.selectorLabels" -}}
+app.kubernetes.io/name: ranger
+app.kubernetes.io/instance: {{ .Release.Name | quote }}
+app.kubernetes.io/component: extproc
+{{- end -}}

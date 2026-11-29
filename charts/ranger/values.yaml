@@ -39,3 +39,39 @@ resources:
   requests:
     cpu: 100m
     memory: 128Mi
+
+# `ranger extproc`: the Envoy ext_proc endpoint picker (docs/envoy.md). Envoy
+# sends each request's headers here and routes to the task owning its key.
+# Off by default. It needs no database: only a proxy-role API key and a route
+# table.
+extproc:
+  enabled: false
+  replicaCount: 2
+  # Secret (in the release namespace) holding a proxy-role key scoped to the
+  # routed jobs: `ranger apikey create --role proxy --job <ns/name>`.
+  # A routing-role key works too when no route records load.
+  apiKey:
+    existingSecret: "" # Required when extproc.enabled.
+    secretKey: RANGER_API_KEY
+  # Control plane URL; empty means this release's own server Service.
+  rangerURL: ""
+  # The route table, rendered as routes.yaml into a ConfigMap. Required when
+  # extproc.enabled. Example:
+  #   jobs: [{name: default/kvcache}]
+  #   routes:
+  #     - name: kv
+  #       job: default/kvcache
+  #       key: [{header: x-session-id}, {path_segment: 1}]
+  routes: {}
+  service:
+    # Envoy's ext_proc cluster targets this port with HTTP/2 (h2c).
+    port: 9002
+  logLevel: info
+  podDisruptionBudget:
+    enabled: true # Created only with two or more replicas.
+  # Additional environment variables (standard Kubernetes EnvVar objects).
+  extraEnv: []
+  resources:
+    requests:
+      cpu: 100m
+      memory: 64Mi

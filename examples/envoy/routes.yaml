@@ -1,0 +1,14 @@
+# `ranger extproc`'s route table for the example (docs/envoy.md documents
+# every field). Envoy names the route through the ext_proc stream's
+# x-ranger-route metadata (see envoy.yaml), so no `match` is needed.
+jobs:
+  - name: default/kvcache
+routes:
+  - name: kv
+    job: default/kvcache
+    key:
+      - header: x-cache-key # a client may name the key explicitly...
+      - path_segment: 1 # ...otherwise it is the {key} of /kv/{key}
+    # No key, or no assignment yet: let Envoy's round robin pick.
+    on_missing_key: fallback
+    on_unroutable: fallback
