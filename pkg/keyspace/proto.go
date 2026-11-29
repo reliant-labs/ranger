@@ -81,19 +81,31 @@ func (a *Assignment) ToProto() (*sharedv1.Assignment, error) {
 	}, nil
 }
 
+// stateToProto is how a LEASED assignment encodes each state. An active
+// replica is LEASED_ACTIVE, never ACTIVE: v0.1 readers accept only
+// UNSPECIFIED and ACTIVE, so a LEASED assignment, made only of states 2-4,
+// is refused by every reader that does not honor leases.
 var stateToProto = [...]sharedv1.ReplicaState{
-	StateActive:   sharedv1.ReplicaState_REPLICA_STATE_ACTIVE,
+	StateActive:   sharedv1.ReplicaState_REPLICA_STATE_LEASED_ACTIVE,
 	StatePending:  sharedv1.ReplicaState_REPLICA_STATE_PENDING,
 	StateRevoking: sharedv1.ReplicaState_REPLICA_STATE_REVOKING,
 }
 
-// stateFromProto maps every wire state a reader accepts; UNSPECIFIED is
-// ACTIVE, as in v0.1.
-var stateFromProto = map[sharedv1.ReplicaState]ReplicaState{
-	sharedv1.ReplicaState_REPLICA_STATE_UNSPECIFIED: StateActive,
-	sharedv1.ReplicaState_REPLICA_STATE_ACTIVE:      StateActive,
-	sharedv1.ReplicaState_REPLICA_STATE_PENDING:     StatePending,
-	sharedv1.ReplicaState_REPLICA_STATE_REVOKING:    StateRevoking,
+// wireState is one accepted wire state: its meaning and whether it belongs
+// to a LEASED assignment.
+type wireState struct {
+	state  ReplicaState
+	leased bool
+}
+
+// stateFromProto maps every wire state a reader accepts. UNSPECIFIED and
+// ACTIVE are an EVENTUAL assignment's (v0.1); the rest a LEASED one's.
+var stateFromProto = map[sharedv1.ReplicaState]wireState{
+	sharedv1.ReplicaState_REPLICA_STATE_UNSPECIFIED:   {StateActive, false},
+	sharedv1.ReplicaState_REPLICA_STATE_ACTIVE:        {StateActive, false},
+	sharedv1.ReplicaState_REPLICA_STATE_LEASED_ACTIVE: {StateActive, true},
+	sharedv1.ReplicaState_REPLICA_STATE_PENDING:       {StatePending, true},
+	sharedv1.ReplicaState_REPLICA_STATE_REVOKING:      {StateRevoking, true},
 }
 
 // MaxWireRanges bounds how many ranges FromProto accepts, so a corrupt or
@@ -121,17 +133,24 @@ func FromProto(p *sharedv1.Assignment) (*Assignment, error) {
 		return nil, fmt.Errorf("%w: %d replica tasks but %d replica since values", ErrInvalid, nrep, len(tbl.GetReplicaSince()))
 	}
 	states := tbl.GetReplicaStates()
+	leased := false
 	if len(states) != 0 {
 		if len(states) != nrep {
 			return nil, fmt.Errorf("%w: %d replica tasks but %d replica states", ErrInvalid, nrep, len(states))
 		}
 		// Ignoring a state that means "stop serving" would be worse than
 		// refusing the assignment, so a reader that sees a state it does not
-		// know fails static instead.
+		// know fails static instead. A table is LEASED or not as a whole.
+		eventual := false
 		for i, v := range states {
-			if _, ok := stateFromProto[v]; !ok {
+			ws, ok := stateFromProto[v]
+			if !ok {
 				return nil, fmt.Errorf("%w: replica %d has unsupported state %v", ErrInvalid, i, v)
 			}
+			leased, eventual = leased || ws.leased, eventual || !ws.leased
+		}
+		if leased && eventual {
+			return nil, fmt.Errorf("%w: replica states mix LEASED states with ACTIVE/UNSPECIFIED", ErrInvalid)
 		}
 	}
 	a := &Assignment{
@@ -139,7 +158,7 @@ func FromProto(p *sharedv1.Assignment) (*Assignment, error) {
 		Namespace:  p.GetJob().GetNamespace(),
 		JobName:    p.GetJob().GetName(),
 		Generation: p.GetGeneration(),
-		Leased:     len(states) != 0,
+		Leased:     leased,
 		Tasks:      make(map[TaskID]Task, len(p.GetTasks())),
 		Ranges:     make([]RangeAssignment, n),
 	}
@@ -179,7 +198,7 @@ func FromProto(p *sharedv1.Assignment) (*Assignment, error) {
 			}
 			reps[j] = Replica{Task: ids[ti], Since: a.Generation - age}
 			if len(states) != 0 {
-				reps[j].State = stateFromProto[states[k]]
+				reps[j].State = stateFromProto[states[k]].state
 			}
 			k++
 		}

@@ -127,15 +127,22 @@ func TestProtoRoundTripEdges(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	t.Run("states ACTIVE and UNSPECIFIED accepted, and mark the assignment leased", func(t *testing.T) {
+	t.Run("states ACTIVE and UNSPECIFIED are an eventual assignment (v0.1)", func(t *testing.T) {
 		p, _ := asg(1, []uint64{0, half}, [][]TaskID{own("a"), own("b")}).ToProto()
 		p.Ranges.ReplicaStates = []sharedv1.ReplicaState{sharedv1.ReplicaState_REPLICA_STATE_ACTIVE, sharedv1.ReplicaState_REPLICA_STATE_UNSPECIFIED}
 		a, err := FromProto(p)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !a.Leased {
-			t.Error("an assignment carrying replica states must decode as Leased")
+		if a.Leased {
+			t.Error("only LEASED states (2-4) mark an assignment Leased")
+		}
+	})
+	t.Run("LEASED states mixed with ACTIVE are refused", func(t *testing.T) {
+		p, _ := asg(1, []uint64{0, half}, [][]TaskID{own("a"), own("b")}).ToProto()
+		p.Ranges.ReplicaStates = []sharedv1.ReplicaState{sharedv1.ReplicaState_REPLICA_STATE_ACTIVE, sharedv1.ReplicaState_REPLICA_STATE_LEASED_ACTIVE}
+		if _, err := FromProto(p); err == nil {
+			t.Error("a table mixing ACTIVE with LEASED states must be refused")
 		}
 	})
 }

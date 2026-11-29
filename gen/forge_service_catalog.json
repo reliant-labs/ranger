@@ -526,7 +526,8 @@
             "REPLICA_STATE_UNSPECIFIED",
             "REPLICA_STATE_ACTIVE",
             "REPLICA_STATE_PENDING",
-            "REPLICA_STATE_REVOKING"
+            "REPLICA_STATE_REVOKING",
+            "REPLICA_STATE_LEASED_ACTIVE"
           ]
         },
         "EnumNumbers": {
@@ -534,7 +535,8 @@
             0,
             1,
             2,
-            3
+            3,
+            4
           ]
         },
         "EnumGoRefs": {

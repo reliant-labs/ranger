@@ -405,10 +405,12 @@ membership repairs (a dead owner's ranges) still run, so moves never pile up.
   the dead process may still be serving on a partitioned node. `Deregister` of
   a task whose predecessor may still hold a lease keeps the row (`DRAINING`)
   until it expires.
-- **New SDK required.** The Rangelet always sends `lease_aware`; a LEASED job
-  refuses (FailedPrecondition) heartbeats without it, and v0.1 readers refuse
-  LEASED assignments (they carry `replica_states`), so a v0.1 SDK can neither
-  join nor read a LEASED job. EVENTUAL jobs are unchanged on the wire.
+- **v0.2 SDKs required, for Routers and Rangelets.** The Rangelet always sends
+  `lease_aware`; a LEASED job refuses (FailedPrecondition) heartbeats without
+  it. LEASED assignments encode active replicas as
+  `REPLICA_STATE_LEASED_ACTIVE` and so carry only states v0.1 readers refuse:
+  a v0.1 Rangelet cannot register or decode one, and a v0.1 Router cannot route
+  a LEASED job. EVENTUAL jobs are unchanged on the wire.
 
 ### `lease_duration`
 

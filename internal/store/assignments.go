@@ -170,10 +170,11 @@ func (s *service) PublishAssignment(ctx context.Context, lease Lease, a *sharedv
 //     with heartbeats: one that committed first is in the snapshot, one that
 //     commits after returns the new fence.
 //
-// The assignment must be Leased (carry replica states), else ErrInvalid.
+// The assignment must be Leased (keyspace: LEASED replica states only), else
+// ErrInvalid.
 func (s *service) PublishLeasedAssignment(ctx context.Context, lease Lease, a *sharedv1.Assignment, historyLimit int, f Fencing) (AssignmentMeta, error) {
-	if len(a.GetRanges().GetReplicaStates()) == 0 {
-		return AssignmentMeta{}, invalidf("a leased assignment carries replica states")
+	if ka, err := keyspace.FromProto(a); err != nil || !ka.Leased {
+		return AssignmentMeta{}, invalidf("a leased assignment carries only LEASED replica states (PENDING, REVOKING, LEASED_ACTIVE)")
 	}
 	if f.Gap <= 0 || f.ExpectLatest > math.MaxInt64 {
 		return AssignmentMeta{}, invalidf("leased publish needs a positive lease gap and a valid expected generation")

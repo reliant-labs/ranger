@@ -22,7 +22,7 @@ func leasedAssignment(gen uint64, ids ...string) *sharedv1.Assignment {
 	a := assignment(gen, ids...)
 	a.Ranges.ReplicaStates = make([]sharedv1.ReplicaState, len(a.Ranges.ReplicaTasks))
 	for i := range a.Ranges.ReplicaStates {
-		a.Ranges.ReplicaStates[i] = sharedv1.ReplicaState_REPLICA_STATE_ACTIVE
+		a.Ranges.ReplicaStates[i] = sharedv1.ReplicaState_REPLICA_STATE_LEASED_ACTIVE
 	}
 	return a
 }

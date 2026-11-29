@@ -48,6 +48,11 @@ enum ReplicaState {
   // LEASED only: being taken away; the task must not serve the range and
   // routers must not send it traffic.
   REPLICA_STATE_REVOKING = 3;
+  // LEASED only: serving the range (under a lease). A LEASED assignment
+  // encodes every active replica with this value, never ACTIVE, so that it
+  // contains only states 2-4, which v0.1 readers refuse: a reader that does
+  // not honor leases must never decode a LEASED assignment.
+  REPLICA_STATE_LEASED_ACTIVE = 4;
 }
 
 // Assignment maps the whole keyspace [0, 2^63) of one job, at one
@@ -106,9 +111,11 @@ message AssignedTask {
 //                   generation). Encoded as an age so it stays small.
 //   replica_states  r values parallel to replica_tasks, or empty, meaning
 //                   every replica is REPLICA_STATE_ACTIVE. Assignments of a
-//                   LEASED job always carry them (even when all are ACTIVE),
-//                   which is how a reader knows the job is LEASED; EVENTUAL
-//                   jobs never do.
+//                   LEASED job always carry them, using only PENDING,
+//                   REVOKING and LEASED_ACTIVE (never ACTIVE), which is how
+//                   a reader knows the job is LEASED; EVENTUAL jobs never
+//                   carry them. A reader refuses a table mixing ACTIVE or
+//                   UNSPECIFIED with the LEASED states.
 message RangeTable {
   repeated uint64 start_deltas = 1;
   repeated uint32 replica_counts = 2;

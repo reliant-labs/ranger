@@ -37,8 +37,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   task's own incarnation under a covering lease, `Handle.Continuous` is false
   across a lease lapse, `OnChange` follows `ACTIVE` plus lease, and `Close`
   drops the lease before `Deregister`. A LEASED Rangelet stops serving when it
-  cannot renew (servers are not fail static in this mode; routers are). A v0.1
-  SDK can neither join nor read a LEASED job.
+  cannot renew (servers are not fail static in this mode; routers are). LEASED
+  jobs need v0.2 SDKs for Routers and Rangelets: their assignments use the new
+  `REPLICA_STATE_LEASED_ACTIVE`, which v0.1 readers refuse.
 - The Router routes to a range's `ACTIVE` replicas, or its `PENDING` ones when
   none is `ACTIVE`, and never to `REVOKING`, in LEASED jobs only.
 

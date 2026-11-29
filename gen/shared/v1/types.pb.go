@@ -145,6 +145,11 @@ const (
 	// LEASED only: being taken away; the task must not serve the range and
 	// routers must not send it traffic.
 	ReplicaState_REPLICA_STATE_REVOKING ReplicaState = 3
+	// LEASED only: serving the range (under a lease). A LEASED assignment
+	// encodes every active replica with this value, never ACTIVE, so that it
+	// contains only states 2-4, which v0.1 readers refuse: a reader that does
+	// not honor leases must never decode a LEASED assignment.
+	ReplicaState_REPLICA_STATE_LEASED_ACTIVE ReplicaState = 4
 )
 
 // Enum value maps for ReplicaState.
@@ -154,12 +159,14 @@ var (
 		1: "REPLICA_STATE_ACTIVE",
 		2: "REPLICA_STATE_PENDING",
 		3: "REPLICA_STATE_REVOKING",
+		4: "REPLICA_STATE_LEASED_ACTIVE",
 	}
 	ReplicaState_value = map[string]int32{
-		"REPLICA_STATE_UNSPECIFIED": 0,
-		"REPLICA_STATE_ACTIVE":      1,
-		"REPLICA_STATE_PENDING":     2,
-		"REPLICA_STATE_REVOKING":    3,
+		"REPLICA_STATE_UNSPECIFIED":   0,
+		"REPLICA_STATE_ACTIVE":        1,
+		"REPLICA_STATE_PENDING":       2,
+		"REPLICA_STATE_REVOKING":      3,
+		"REPLICA_STATE_LEASED_ACTIVE": 4,
 	}
 )
 
@@ -438,9 +445,11 @@ func (x *AssignedTask) GetZone() string {
 //	                generation). Encoded as an age so it stays small.
 //	replica_states  r values parallel to replica_tasks, or empty, meaning
 //	                every replica is REPLICA_STATE_ACTIVE. Assignments of a
-//	                LEASED job always carry them (even when all are ACTIVE),
-//	                which is how a reader knows the job is LEASED; EVENTUAL
-//	                jobs never do.
+//	                LEASED job always carry them, using only PENDING,
+//	                REVOKING and LEASED_ACTIVE (never ACTIVE), which is how
+//	                a reader knows the job is LEASED; EVENTUAL jobs never
+//	                carry them. A reader refuses a table mixing ACTIVE or
+//	                UNSPECIFIED with the LEASED states.
 type RangeTable struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	StartDeltas   []uint64               `protobuf:"varint,1,rep,packed,name=start_deltas,json=startDeltas,proto3" json:"start_deltas,omitempty"`
@@ -826,12 +835,13 @@ const file_shared_v1_types_proto_rawDesc = "" +
 	"\x0fConsistencyMode\x12 \n" +
 	"\x1cCONSISTENCY_MODE_UNSPECIFIED\x10\x00\x12\x1d\n" +
 	"\x19CONSISTENCY_MODE_EVENTUAL\x10\x01\x12\x1b\n" +
-	"\x17CONSISTENCY_MODE_LEASED\x10\x02*~\n" +
+	"\x17CONSISTENCY_MODE_LEASED\x10\x02*\x9f\x01\n" +
 	"\fReplicaState\x12\x1d\n" +
 	"\x19REPLICA_STATE_UNSPECIFIED\x10\x00\x12\x18\n" +
 	"\x14REPLICA_STATE_ACTIVE\x10\x01\x12\x19\n" +
 	"\x15REPLICA_STATE_PENDING\x10\x02\x12\x1a\n" +
-	"\x16REPLICA_STATE_REVOKING\x10\x03B7Z5github.com/reliant-labs/ranger/gen/shared/v1;sharedv1b\x06proto3"
+	"\x16REPLICA_STATE_REVOKING\x10\x03\x12\x1f\n" +
+	"\x1bREPLICA_STATE_LEASED_ACTIVE\x10\x04B7Z5github.com/reliant-labs/ranger/gen/shared/v1;sharedv1b\x06proto3"
 
 var (
 	file_shared_v1_types_proto_rawDescOnce sync.Once

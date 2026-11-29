@@ -288,7 +288,12 @@ A job created with `CONSISTENCY_MODE_LEASED` guarantees that at most
 has the model, the costs and `lease_duration`). The Rangelet API is the same;
 what changes is what `Owns` and `Handle` mean and a few additions. No code is
 needed to opt in: the Rangelet always sends `lease_aware`, and a LEASED job
-refuses heartbeats without it. A v0.1 SDK can neither join nor read a LEASED job.
+refuses heartbeats without it. **LEASED jobs need v0.2 SDKs for Routers as well
+as Rangelets:** a LEASED assignment encodes active replicas as
+`REPLICA_STATE_LEASED_ACTIVE` and so contains only replica states a v0.1 reader
+refuses. A v0.1 Rangelet can neither register nor decode a LEASED assignment
+(it fails static on whatever it held before), and a v0.1 Router cannot route
+the job at all.
 
 **`Owns` and `Handle` are true only while the task may actually serve.** In a
 LEASED job that means all of: the replica is `ACTIVE` (not `PENDING` or
