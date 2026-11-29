@@ -218,6 +218,8 @@ heartbeat membership works on VMs, Nomad, or a laptop.
 2. Asymmetric replication of hot ranges.
 3. Kubernetes membership source; operator + `RangerJob` CRD.
 4. Delta-encoded watch streams; hierarchical distributors for very large fan-out.
-5. Envoy integration: an xDS / `ext_proc` route-by-key filter fed by a router.
+5. Envoy integration: an `ext_proc` route-by-key endpoint picker fed by a
+   router, load reported by the proxy, and a membership sidecar — v0.2, see
+   [envoy.md](envoy.md).
 6. Router SDKs in other languages (spec'd hash makes them interoperable).
 7. Hosted multi-tenant Ranger (namespaces already in the schema).
