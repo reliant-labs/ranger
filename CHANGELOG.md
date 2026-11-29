@@ -20,14 +20,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     creation along with `consistency`. `HeartbeatRequest.lease_aware` (12) and
     `HeartbeatResponse.lease` (5, `Lease{valid_for, min_generation, job_id}`).
     LEASED assignments always carry `RangeTable.replica_states` and encode
-    active replicas as the new `REPLICA_STATE_LEASED_ACTIVE` (4). EVENTUAL is
+    active replicas as the new `REPLICA_STATE_LEASED_ACTIVE` (4) and a random
+    `Assignment.publish_id` (11), which tasks echo in
+    `HeartbeatRequest.applied_publish_id` (13): a lease is granted only for
+    the stored assignment of the reported generation. EVENTUAL is
     unchanged on the wire except that assignments now carry incarnation
     digests (below).
   - Control plane: `handoff` publish reason; leader quarantine of one lease
     after taking a LEASED job, and until a deleted LEASED job of the same name
     has lost its leases (`job_tombstones`); only in-flight ranges are pinned
     during a handoff; crash-looping tasks are ineligible while flapping.
-    Migrations `20261130000000`–`20261130000003` add `tasks.lease_fence`,
+    Migrations `20261130000000`–`20261130000004` add `assignments.publish_id`, `tasks.lease_fence`,
     `fence_heartbeat_at`, `predecessor_heartbeat_at`, `active_incarnation`,
     the `job_tombstones` table and triggers (tombstones on LEASED job
     deletion; a guard refusing non-lease-aware deletes of LEASED task rows).

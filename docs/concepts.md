@@ -468,7 +468,10 @@ The guarantee assumes:
   task holding a generation inside the restored history can be granted a lease
   on a range that another task still serves under its pre-restore lease, for
   up to `lease_duration`. Ranger narrows the rest: a task reporting a
-  generation above the stored history gets no lease (and drops its own), and a
+  generation above the stored history, or an assignment the store does not
+  hold under that generation (every LEASED publish carries a random
+  `publish_id`, so a generation number reused after a restore is told
+  apart), gets no lease (and drops its own), and a
   leader that sees the regression republishes every replica `PENDING` with
   every fence raised and waits out a lease.
 - **Clock rates, not offsets, are bounded.** Task and database clocks may differ
