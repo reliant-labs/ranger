@@ -31,6 +31,9 @@ func TestLeasedJobFixedFields(t *testing.T) {
 	if got := job.GetSpec().GetLeaseDuration().AsDuration(); got != 10*time.Second {
 		t.Fatalf("stored lease_duration = %v, want the resolved default 10s written at creation", got)
 	}
+	if got := job.GetSpec().GetTaskTtl().AsDuration(); got != 15*time.Second {
+		t.Fatalf("stored task_ttl = %v, want the resolved default 15s written at creation (review fix 16)", got)
+	}
 
 	update := func(mut func(*pb.JobSpec)) error {
 		j := proto.Clone(job).(*pb.Job)

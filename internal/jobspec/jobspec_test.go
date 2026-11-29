@@ -94,6 +94,7 @@ func TestValidateRejects(t *testing.T) {
 		{"lease_duration on eventual", &jobsv1.JobSpec{LeaseDuration: durationpb.New(5 * time.Second)}, "applies only to consistency LEASED"},
 		{"lease past ttl", &jobsv1.JobSpec{Consistency: sharedv1.ConsistencyMode_CONSISTENCY_MODE_LEASED, LeaseDuration: durationpb.New(14600 * time.Millisecond)}, "at most task_ttl"},
 		{"lease under two heartbeats", &jobsv1.JobSpec{Consistency: sharedv1.ConsistencyMode_CONSISTENCY_MODE_LEASED, LeaseDuration: durationpb.New(9 * time.Second)}, "twice the heartbeat"},
+		{"lease under a second", &jobsv1.JobSpec{Consistency: sharedv1.ConsistencyMode_CONSISTENCY_MODE_LEASED, TaskTtl: durationpb.New(1200 * time.Millisecond), LeaseDuration: durationpb.New(500 * time.Millisecond)}, "at least 1s"},
 		{"negative lease", &jobsv1.JobSpec{Consistency: sharedv1.ConsistencyMode_CONSISTENCY_MODE_LEASED, LeaseDuration: durationpb.New(-time.Second)}, "lease_duration"},
 		{"membership source", &jobsv1.JobSpec{MembershipSource: "kubernetes"}, "membership_source"},
 		{"load source", &jobsv1.JobSpec{LoadSource: "carrier-pigeon"}, "unknown load source"},
@@ -331,5 +332,36 @@ func TestResolveLeased(t *testing.T) {
 	ev, err := jobspec.Resolve(&jobsv1.JobSpec{}, config.DefaultsRangerConfig())
 	if err != nil || ev.Leased || ev.LeaseGap != 0 {
 		t.Errorf("an eventual job has no lease: %+v, %v", ev, err)
+	}
+}
+
+// TestLeasedSpecSurvivesServerDefaultChanges (review fix 16): a LEASED spec
+// as CreateJob stores it (lease_duration and task_ttl materialized) keeps
+// resolving when the server's heartbeat_interval or task_ttl default
+// changes; the heartbeat interval tasks are told is clamped instead.
+func TestLeasedSpecSurvivesServerDefaultChanges(t *testing.T) {
+	spec := &jobsv1.JobSpec{Consistency: sharedv1.ConsistencyMode_CONSISTENCY_MODE_LEASED,
+		LeaseDuration: durationpb.New(10 * time.Second), TaskTtl: durationpb.New(15 * time.Second)}
+	if _, err := jobspec.Validate(spec, config.DefaultsRangerConfig(), loadsource.Env{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, cfg := range []*config.RangerConfig{
+		{HeartbeatInterval: durationpb.New(12 * time.Second)},
+		{HeartbeatInterval: durationpb.New(7 * time.Second), TaskTtl: durationpb.New(5 * time.Second)},
+	} {
+		st, err := jobspec.Resolve(spec, cfg)
+		if err != nil {
+			t.Fatalf("server defaults %v made a stored LEASED spec unresolvable: %v", cfg, err)
+		}
+		if st.HeartbeatInterval > st.LeaseDuration/2 || st.LeaseDuration != 10*time.Second || st.TaskTTL != 15*time.Second {
+			t.Errorf("resolved %+v: want lease 10s, ttl 15s, heartbeat at most half the lease", st)
+		}
+	}
+	// Written today against a slow server heartbeat, a lease shorter than two
+	// heartbeats is refused.
+	long := &jobsv1.JobSpec{Consistency: sharedv1.ConsistencyMode_CONSISTENCY_MODE_LEASED,
+		LeaseDuration: durationpb.New(10 * time.Second), TaskTtl: durationpb.New(30 * time.Second)}
+	if _, err := jobspec.Validate(long, &config.RangerConfig{HeartbeatInterval: durationpb.New(6 * time.Second)}, loadsource.Env{}); err == nil {
+		t.Error("write-time: a lease shorter than two heartbeats must be refused")
 	}
 }

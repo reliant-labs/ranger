@@ -50,13 +50,20 @@ func (s *Service) validateSpec(spec *pb.JobSpec) (jobspec.Settings, error) {
 	return st, svcerr.Wrap(err)
 }
 
-// fixLease writes a LEASED spec's resolved lease_duration into it, so the
-// stored job keeps the lease length it was created with even if task_ttl or
-// the server's defaults change later: the control plane judges expiry by
-// the current value, and grants already handed out must not outlive it.
+// fixLease writes a LEASED spec's resolved lease_duration and task_ttl into
+// it, so the stored job keeps the lease length it was created with even if
+// the server's defaults change later (the control plane judges expiry by the
+// current value, and grants already handed out must not outlive it), and so
+// the stored spec resolves from itself alone (design fix 16).
 func fixLease(spec *pb.JobSpec, st jobspec.Settings) {
-	if st.Leased && spec.GetLeaseDuration() == nil {
+	if !st.Leased {
+		return
+	}
+	if spec.GetLeaseDuration() == nil {
 		spec.LeaseDuration = durationpb.New(st.LeaseDuration)
+	}
+	if spec.GetTaskTtl() == nil {
+		spec.TaskTtl = durationpb.New(st.TaskTTL)
 	}
 }
 
@@ -87,15 +94,20 @@ func (s *Service) checkFixedFields(ctx context.Context, id string, next *pb.JobS
 	if !st.Leased {
 		return nil
 	}
+	if next.GetTaskTtl() == nil {
+		// task_ttl may change (it is not safety-relevant), but an update that
+		// omits it keeps the stored one rather than the server default.
+		next.TaskTtl = durationpb.New(old.TaskTTL)
+	}
 	if next.GetLeaseDuration() == nil {
 		next.LeaseDuration = durationpb.New(old.LeaseDuration)
-		return nil
+		return s.revalidate(next)
 	}
 	if st.LeaseDuration != old.LeaseDuration {
 		return svcerr.Wrap(svcerr.FailedPrecondition(fmt.Sprintf(
 			"lease_duration is fixed when a LEASED job is created (%s); shortening it would let leases already granted outlive what Ranger assumes", old.LeaseDuration)))
 	}
-	return nil
+	return s.revalidate(next)
 }
 
 // touchesSpec reports whether an update mask writes the spec (an empty mask
@@ -178,6 +190,14 @@ func (s *Service) UpdateJob(
 		}
 	}
 	return crud.Update(s.crudUpdateJobOp())(ctx, req)
+}
+
+// revalidate re-checks a spec after checkFixedFields filled in stored
+// values, which may conflict with what the update set (a task_ttl too short
+// for the kept lease_duration).
+func (s *Service) revalidate(spec *pb.JobSpec) error {
+	_, err := s.validateSpec(spec)
+	return err
 }
 
 // prepareSpecUpdate validates the spec an update writes and refuses changes

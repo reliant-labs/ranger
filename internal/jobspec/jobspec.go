@@ -147,7 +147,11 @@ func Resolve(spec *jobsv1.JobSpec, cfg *config.RangerConfig) (Settings, error) {
 	}
 
 	hb := orDefault(cfg.GetHeartbeatInterval(), fallbackHeartbeat)
-	if ttlSet && s.TaskTTL <= 2*hb {
+	// A LEASED spec must keep resolving whatever the server's defaults later
+	// become (a failed Resolve fails every heartbeat of the job), so for it
+	// this server-dependent check is a write-time one (Validate), and the
+	// interval is clamped instead (resolveLease).
+	if ttlSet && s.TaskTTL <= 2*hb && !leasedSpec(spec) {
 		errs = append(errs, fmt.Errorf("task_ttl %s must exceed twice the server's heartbeat interval (%s)", s.TaskTTL, hb))
 	}
 	s.HeartbeatInterval = min(hb, s.TaskTTL/3)
@@ -199,10 +203,22 @@ const (
 	DefaultLeaseDen = 3
 )
 
-// resolveLease sets s.LeaseDuration for a LEASED spec and checks it: at
-// least two heartbeat intervals (two renewals per lease) and at most
-// task_ttl - lease.Slack, so a task that missed its TTL has already lost its
-// lease. Call it after TaskTTL and HeartbeatInterval are resolved.
+// MinLeaseDuration bounds lease_duration from below: with heartbeats every
+// half lease, shorter would hammer the database.
+const MinLeaseDuration = time.Second
+
+func leasedSpec(spec *jobsv1.JobSpec) bool {
+	return spec.GetConsistency() == sharedv1.ConsistencyMode_CONSISTENCY_MODE_LEASED
+}
+
+// resolveLease sets s.LeaseDuration for a LEASED spec and checks what
+// depends on the spec alone: at least MinLeaseDuration, and at most task_ttl
+// - lease.Slack, so a task that missed its TTL has already lost its lease.
+// The heartbeat interval tasks are told is clamped to half the lease, so a
+// later change of the server's heartbeat_interval can never make a stored
+// LEASED spec stop resolving (design fix 16); "two renewals per lease"
+// against the server defaults of the day is Validate's write-time check.
+// Call it after TaskTTL and HeartbeatInterval are resolved.
 func (s *Settings) resolveLease(spec *jobsv1.JobSpec) []error {
 	d, set, err := duration(spec.GetLeaseDuration(), "lease_duration")
 	if err != nil {
@@ -212,9 +228,10 @@ func (s *Settings) resolveLease(spec *jobsv1.JobSpec) []error {
 		d = s.TaskTTL * DefaultLeaseNum / DefaultLeaseDen
 	}
 	s.LeaseDuration, s.LeaseGap = d, lease.Gap(d)
+	s.HeartbeatInterval = min(s.HeartbeatInterval, d/2)
 	var errs []error
-	if d < 2*s.HeartbeatInterval {
-		errs = append(errs, fmt.Errorf("lease_duration %s must be at least twice the heartbeat interval tasks are told (%s), so every lease gets two renewals", d, s.HeartbeatInterval))
+	if d < MinLeaseDuration {
+		errs = append(errs, fmt.Errorf("lease_duration %s must be at least %s", d, MinLeaseDuration))
 	}
 	if d+lease.Slack > s.TaskTTL {
 		errs = append(errs, fmt.Errorf("lease_duration %s must be at most task_ttl %s minus %s, so a task past its TTL has lost its lease", d, s.TaskTTL, lease.Slack))
@@ -230,6 +247,17 @@ func Validate(spec *jobsv1.JobSpec, cfg *config.RangerConfig, env loadsource.Env
 	s, err := Resolve(spec, cfg)
 	if err != nil {
 		return Settings{}, err
+	}
+	if s.Leased {
+		// Write-time only (see resolveLease): two renewals per lease at the
+		// heartbeat interval the server would tell tasks today.
+		hb := min(orDefault(cfg.GetHeartbeatInterval(), fallbackHeartbeat), s.TaskTTL/3)
+		if s.LeaseDuration < 2*hb {
+			return Settings{}, invalid(fmt.Errorf("lease_duration %s must be at least twice the heartbeat interval tasks are told (%s), so every lease gets two renewals", s.LeaseDuration, hb))
+		}
+		if s.TaskTTL <= 2*orDefault(cfg.GetHeartbeatInterval(), fallbackHeartbeat) && spec.GetTaskTtl() != nil {
+			return Settings{}, invalid(fmt.Errorf("task_ttl %s must exceed twice the server's heartbeat interval (%s)", s.TaskTTL, orDefault(cfg.GetHeartbeatInterval(), fallbackHeartbeat)))
+		}
 	}
 	if _, err := balancer.New(s.Balancer, s.BalancerParams); err != nil {
 		return Settings{}, invalid(err)
