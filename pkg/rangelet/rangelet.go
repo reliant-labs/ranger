@@ -585,7 +585,14 @@ func (s *Rangelet) heartbeat(ctx context.Context) (*tasksv1.HeartbeatResponse, e
 	var report *sharedv1.LoadReport
 	if haveLoad {
 		loads, start = s.load.Resume(now, loads, start)
-		report = loadcount.Report(gen, loads, start, now)
+		if now.Sub(start) < loadcount.MinWindow {
+			// Too short for the server to accept: the heartbeat goes
+			// without a report and the window joins the next one.
+			s.load.Keep(loads, start)
+			haveLoad = false
+		} else {
+			report = loadcount.Report(gen, loads, start, now)
+		}
 	}
 
 	state := tasksv1.TaskState_TASK_STATE_ACTIVE

@@ -226,3 +226,68 @@ func TestReportRouterLoadValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestReportRouterLoadCapsRowsPerIncarnation(t *testing.T) {
+	h := newHarness(t)
+	job := h.seedJob(t, "", "kv", "")
+	base := time.Now().Add(-time.Hour)
+
+	// 1,000 non-overlapping forward windows from one incarnation: each is a
+	// new row, none supersedes another, and without a cap all would stay for
+	// the whole retention.
+	const sent = 1000
+	for i := range sent {
+		end := base.Add(time.Duration(i+1) * 2 * time.Second)
+		if err := h.st.ReportRouterLoad(h.ctx, job, routerIn("e0", "a"), reportAt(1, end, time.Second, float64(i))); err != nil {
+			t.Fatalf("window %d: %v", i, err)
+		}
+	}
+	// A second incarnation is capped on its own.
+	if err := h.st.ReportRouterLoad(h.ctx, job, routerIn("e1", "a"), reportAt(1, base, time.Second, 5)); err != nil {
+		t.Fatal(err)
+	}
+
+	// load_report_max_age defaults to 5m and the floor is one report a
+	// second: 300 rows.
+	const keep = 300
+	got := routerLoads(t, h, job)
+	loads := got["e0/a"]
+	if len(loads) != keep {
+		t.Fatalf("e0/a rows = %d, want the cap of %d", len(loads), keep)
+	}
+	// The newest are the ones kept, in window order.
+	for i, v := range loads {
+		if want := float64(sent - keep + i); v != want {
+			t.Fatalf("e0/a kept row %d has load %v, want %v (the newest %d windows)", i, v, want, keep)
+		}
+	}
+	if len(got["e1/a"]) != 1 {
+		t.Errorf("another incarnation's rows were trimmed: %v", got["e1/a"])
+	}
+}
+
+func TestListRouterLoadReportsIsBounded(t *testing.T) {
+	client := testkit.NewMigratedPostgresDB(t, forgedb.MigrationsFS).(*orm.Client)
+	st, err := store.New(store.Deps{
+		DB: client, Logger: testkit.DiscardLogger(),
+		Config: &config.Config{Ranger: &config.RangerConfig{MaxLoadReporters: 2, LoadReportMaxAge: durationpb.New(10 * time.Second)}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := &harness{st: st, db: client.DB(), ctx: t.Context()}
+	job := h.seedJob(t, "", "kv", "")
+	// 10s of retention at one row a second is 10 rows a reporter, 2 reporters.
+	// Rows written behind the store's back must not widen what a read returns.
+	for i := range 50 {
+		h.exec(t, `INSERT INTO router_load_reports (job_id, reporter_id, incarnation, generation, window_start, window_end, payload)
+			VALUES ($1, 'e0', 'a', 1, now() + $2 * interval '1 second', now() + $2 * interval '1 second' + interval '1 second', ''::bytea)`, job, i)
+	}
+	reports, err := st.ListRouterLoadReports(h.ctx, job, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reports) != 20 {
+		t.Errorf("list returned %d reports, want the bound reporters x rows = 20", len(reports))
+	}
+}

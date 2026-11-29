@@ -52,7 +52,8 @@ func (s *Service) Heartbeat(
 	if err != nil {
 		return nil, err
 	}
-	state, startedAt, err := validateHeartbeat(req, time.Now())
+	now := time.Now()
+	state, startedAt, err := validateHeartbeat(req, now)
 	if err != nil {
 		return nil, svcerr.Wrap(err)
 	}
@@ -64,7 +65,7 @@ func (s *Service) Heartbeat(
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return nil, svcerr.Wrap(err)
 	}
-	if err := loadreport.Validate(req.GetLoad(), meta.RangeCount); err != nil {
+	if err := loadreport.Validate(req.GetLoad(), meta.RangeCount, now); err != nil {
 		return nil, svcerr.Wrap(err)
 	}
 
