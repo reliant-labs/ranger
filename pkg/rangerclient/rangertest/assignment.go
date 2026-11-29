@@ -50,6 +50,14 @@ func Even(gen, since uint64, tasks ...string) *keyspace.Assignment {
 	return Assignment(gen, ranges...)
 }
 
+// Incarnation is what a published assignment carries for task id of job
+// jobID running incarnation inc (keyspace.IncarnationDigest): use it to build
+// a LEASED assignment that names a Rangelet's own incarnation, e.g.
+// Incarnation("job-1", "a", rl.Incarnation()).
+func Incarnation(jobID, id, inc string) string {
+	return keyspace.IncarnationDigest(jobID, keyspace.TaskID(id), inc)
+}
+
 // Leased returns a copy of a marked as an assignment of a LEASED job, with
 // the replica of task id on every range it holds set to state.
 func Leased(a *keyspace.Assignment, states map[string]keyspace.ReplicaState) *keyspace.Assignment {

@@ -7,6 +7,8 @@
 package keyspace
 
 import (
+	"crypto/sha256"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"math"
@@ -81,6 +83,23 @@ type Task struct {
 	Zone        string
 	// Capacity is relative; 0 is treated as 1.
 	Capacity float64
+}
+
+// IncarnationDigest is what an assignment carries for a task's incarnation:
+// a truncated SHA-256 of (job id, task id, incarnation), base64url. Real
+// incarnations are 128-bit random and are what Deregister takes, which in a
+// LEASED job asserts the process stopped serving; publishing them would let
+// any reader of the job's assignment (a routing or dataplane key) evict a
+// live task and get another promoted at once. The digest still tells two
+// incarnations apart, and a task compares the digest of its own (design fix
+// 19).
+func IncarnationDigest(jobID string, id TaskID, incarnation string) string {
+	h := sha256.New()
+	for _, part := range []string{"ranger-incarnation/v1", jobID, string(id), incarnation} {
+		h.Write([]byte(part))
+		h.Write([]byte{0})
+	}
+	return base64.RawURLEncoding.EncodeToString(h.Sum(nil)[:16])
 }
 
 // Capacity bounds. A capacity outside [MinCapacity, MaxCapacity] is clamped

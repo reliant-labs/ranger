@@ -192,7 +192,7 @@ func (r *runner) stepLeased(ctx context.Context, log *slog.Logger, job store.Job
 		Revoke:       taskIDs(out.Fencing.Revoke),
 		DroppedDead:  taskIDs(out.Fencing.DroppedDead),
 		FenceAll:     out.Fencing.FenceAll,
-		Active:       activeIncarnations(next),
+		Active:       activeIncarnations(next, tasks),
 		Gap:          st.LeaseGap,
 	}
 	ok, err := r.publishLeased(ctx, next, st.HistoryLimit, reason, f)
@@ -263,7 +263,7 @@ func (r *runner) leasedTarget(ctx context.Context, log *slog.Logger, job store.J
 	}
 	if inFlight {
 		current := make(map[keyspace.TaskID]keyspace.Task, len(m.eligible))
-		for _, t := range keyspaceTasks(m.eligible) {
+		for _, t := range keyspaceTasks(r.jobID, m.eligible) {
 			current[t.ID] = t
 		}
 		target = keyspace.PinInFlight(r.prev, target, current)
@@ -271,15 +271,27 @@ func (r *runner) leasedTarget(ctx context.Context, log *slog.Logger, job store.J
 	return target, reason, true
 }
 
-// activeIncarnations maps each task with an ACTIVE replica in a to the
-// incarnation a lists for it: the publish records it (and checks the task
-// has not restarted since), see store.Fencing.Active.
-func activeIncarnations(a *keyspace.Assignment) map[string]string {
+// activeIncarnations maps each task with an ACTIVE replica in a to the real
+// incarnation a lists for it (a carries digests; rows have the real ones):
+// the publish records it and checks the task has not restarted since, see
+// store.Fencing.Active. A listed incarnation that is not the row's current
+// one is passed as the digest, which no row matches, so the publish is
+// refused as stale.
+func activeIncarnations(a *keyspace.Assignment, rows []store.Task) map[string]string {
+	real := make(map[keyspace.TaskID]string, len(rows))
+	for _, t := range rows {
+		real[keyspace.TaskID(t.TaskID)] = t.Incarnation
+	}
 	out := map[string]string{}
 	for _, r := range a.Ranges {
 		for _, rep := range r.Replicas {
-			if rep.State == keyspace.StateActive {
-				out[string(rep.Task)] = a.Tasks[rep.Task].Incarnation
+			if rep.State != keyspace.StateActive {
+				continue
+			}
+			listed := a.Tasks[rep.Task].Incarnation
+			out[string(rep.Task)] = listed
+			if inc, ok := real[rep.Task]; ok && keyspace.IncarnationDigest(a.JobID, rep.Task, inc) == listed {
+				out[string(rep.Task)] = inc
 			}
 		}
 	}
@@ -355,7 +367,7 @@ func (r *runner) runBalancer(ctx context.Context, st jobspec.Settings, eligible 
 		return balancer.Result{}, "", err
 	}
 	in := balancer.Input{
-		Previous: prev, Tasks: keyspaceTasks(eligible), Load: load,
+		Previous: prev, Tasks: keyspaceTasks(r.jobID, eligible), Load: load,
 		MinReplicas: st.MinReplicas, MaxReplicas: st.MaxReplicas, MembershipOnly: p.membershipOnly,
 	}
 	if p.reason == reasonBootstrap {

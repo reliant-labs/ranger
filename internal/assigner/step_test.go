@@ -277,7 +277,7 @@ func TestStepRestartRefreshesIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	after := decodeLast(t, w)
-	if got := after.Tasks["a"]; got.Incarnation != "reborn" || got.Address != "a:81" {
+	if got := after.Tasks["a"]; got.Incarnation != keyspace.IncarnationDigest("job-1", "a", "reborn") || got.Address != "a:81" {
 		t.Errorf("task a = %+v", got)
 	}
 	if after.Stats.KeyChurn != 0 {

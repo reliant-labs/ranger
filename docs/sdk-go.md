@@ -298,7 +298,9 @@ the job at all.
 **`Owns` and `Handle` are true only while the task may actually serve.** In a
 LEASED job that means all of: the replica is `ACTIVE` (not `PENDING` or
 `REVOKING`); the assignment names _this process's own incarnation_ (a restarted
-process does not inherit its predecessor's ranges); and a lease covers the
+process does not inherit its predecessor's ranges; assignments carry a digest of
+each incarnation, `keyspace.IncarnationDigest`, never the incarnation itself,
+which only the task and admins know); and a lease covers the
 assignment: same job id, assignment generation at least the lease's
 `min_generation`, not expired. The lease is `t_send + valid_for × 0.99` on the
 monotonic clock, where `t_send` is read immediately before the heartbeat was

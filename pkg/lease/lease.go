@@ -80,9 +80,10 @@ func (g Grant) Covers(now time.Duration, jobID string, gen uint64) bool {
 }
 
 // Serves is the task-side ownership rule for a LEASED assignment, the
-// reference the Rangelet's precomputed views implement: task self, running as
-// incarnation, may serve key k at now iff the assignment carries its own
-// incarnation for self, its replica of k's range is active, and grant (nil:
+// reference the Rangelet's precomputed views implement: task self, whose
+// incarnation the assignment would carry as incarnation (production
+// assignments carry keyspace.IncarnationDigest, so pass that), may serve key
+// k at now iff the assignment carries that incarnation for self, its replica of k's range is active, and grant (nil:
 // none yet) covers the assignment. For an assignment that is not Leased the
 // rule is v0.1's: being a replica of the range is enough.
 func Serves(a *keyspace.Assignment, self keyspace.TaskID, incarnation string, grant *Grant, now time.Duration, k keyspace.Key) bool {

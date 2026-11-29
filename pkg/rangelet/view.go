@@ -53,7 +53,7 @@ func newView(a *keyspace.Assignment, id keyspace.TaskID, incarnation string) *vi
 		starts:    make([]uint64, len(a.Ranges)),
 		mine:      make([]mine, len(a.Ranges)),
 		leased:    a.Leased,
-		self:      !a.Leased || a.Tasks[id].Incarnation == incarnation,
+		self:      !a.Leased || a.Tasks[id].Incarnation == keyspace.IncarnationDigest(a.JobID, id, incarnation),
 		allActive: true,
 	}
 	for i, s := range a.Ranges {

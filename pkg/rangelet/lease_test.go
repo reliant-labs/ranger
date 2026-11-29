@@ -25,7 +25,7 @@ func leasedFor(gen uint64, inc string, st keyspace.ReplicaState) *keyspace.Assig
 	}
 	a.Leased = true
 	t := a.Tasks["a"]
-	t.Incarnation = inc
+	t.Incarnation = rangertest.Incarnation(a.JobID, "a", inc)
 	a.Tasks["a"] = t
 	return a
 }

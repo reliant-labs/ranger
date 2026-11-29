@@ -70,9 +70,13 @@ automation that manage jobs.
   another task (pointing clients at its own address), or deregister a task
   and have its ranges reassigned at once. Treat every process holding a
   job's `dataplane` key as trusted by every other task of that job. A
-  `routing` key can do neither, and `GetJobStatus` hides task incarnations
-  from everyone but admins, so a routing or data-plane key cannot learn the
-  value `Deregister` needs. **Durable per-incarnation task credentials
+  `routing` key can do neither. Since v0.2 no non-admin reader learns another
+  task's incarnation, the value `Deregister` needs: `GetJobStatus` hides
+  incarnations from everyone but admins, and assignments (`WatchAssignment`,
+  `GetAssignment`) carry only a digest of each (a truncated SHA-256 of job,
+  task id and incarnation, which a task compares with the digest of its own).
+  In v0.1 assignments carried the real incarnation, so any reader of a job's
+  assignment could deregister its tasks. **Durable per-incarnation task credentials
   (a secret issued at registration and required on later calls) are
   deferred**; until then, scope data-plane keys to one job each and revoke
   one the moment its holder is suspect.
@@ -113,26 +117,42 @@ A job created with `CONSISTENCY_MODE_LEASED` promises that at most
 these hold, and several are about who may call what:
 
 - **The database is the arbiter.** It must never lose a committed write.
-  Restoring a LEASED job's database to an earlier point while its tasks run can
-  void the guarantee (stored heartbeats then predate grants tasks still hold).
-  Ranger detects the common case and waits out one lease, but cannot detect a
-  restore whose snapshot postdates the job's last publish: stop the job's tasks,
-  or wait `lease_duration`, first. Anyone who can write the database can grant
+  Restoring it to an earlier point while LEASED tasks hold leases can void the
+  guarantee for up to `lease_duration`: the restored rows have forgotten fences
+  raised after the snapshot, so a task holding a generation inside the restored
+  history can be granted a lease covering a range that another task, holding a
+  newer generation, still serves under its pre-restore lease. Ranger refuses
+  leases to tasks reporting generations above the stored history and, once it
+  sees the regression, republishes everything `PENDING` with every fence raised
+  and waits out a lease, but it cannot see that first window. **After a
+  restore, keep the control plane unreachable to tasks for at least
+  `lease_duration + 500ms` from when it last served before the restore, or stop
+  the LEASED jobs' tasks first.** Anyone who can write the database can grant
   ownership; protect it as you do the control plane.
 - **Clock rates are bounded, offsets are not trusted.** Leases are measured on
   each task's monotonic clock and expiry on the database's clock; a task or
   database whose clock rate is off by more than 1% over a lease (or whose
   database clock jumps) breaks the argument. Task wall clocks are never used.
-- **An `admin` key is powerful.** It sees task incarnations and so can call
-  `Deregister` for a live task, which asserts "this task stopped serving" and
-  lets its ranges move at once while the task may still be serving. Treat an
-  admin key as you would the task's own credential, and keep admin keys out of
-  anything that runs next to tasks.
-- **A `dataplane` key can impersonate tasks of its job.** Beyond the existing
-  `Heartbeat` impersonation above, a holder can heartbeat as another task and so
-  obtain that task's leases, or deregister it, and thereby be granted ranges in
-  its place. Exclusivity is only as strong as the set of processes holding the
-  job's data-plane key; scope one key per job and treat every holder as trusted.
+- **An `admin` key is powerful.** It is the only non-task credential that sees
+  task incarnations (`GetJobStatus`), and so can call `Deregister` for a live
+  task, which asserts "this task stopped serving" and lets its ranges move at
+  once while the task may still be serving. Treat an admin key as you would the
+  task's own credential, and keep admin keys out of anything that runs next to
+  tasks.
+- **A `dataplane` key can impersonate tasks of its job.** A holder can
+  heartbeat as another task id under a new incarnation and a later
+  `started_at`, superseding the real process. That does not break exclusivity:
+  the replacement stays `PENDING` until the superseded process's last lease has
+  run out, and the superseded process stops serving at its next heartbeat. It
+  is still an availability attack, and the holder is granted ranges in the
+  task's place: scope one key per job and treat every holder as trusted. A
+  data-plane key cannot `Deregister` a task it does not run, because
+  assignments carry incarnation digests, not incarnations.
+- **Upgrade every control-plane replica before creating LEASED jobs.** A v0.1
+  replica cannot act on a LEASED job (it rejects the spec), and the database
+  refuses its `Deregister`/garbage-collection deletes of a LEASED job's task
+  rows, but a mixed fleet makes LEASED jobs stall whenever a v0.1 replica leads
+  them.
 - **Exclusive side effects need fencing tokens.** A lease bounds when a task
   _believes_ it owns a key; it cannot stop a process paused (GC, VM freeze)
   between checking `Handle.Continuous()` and writing from acting after its lease

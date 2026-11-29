@@ -213,7 +213,9 @@ Every RPC is authenticated (forge fails closed). Data-plane callers
 (Rangelets, Routers) and operators use API keys (`X-API-Key`), stored hashed in
 `api_keys` with a role and an optional job scope: `admin` (everything),
 `dataplane` (tasks: heartbeat and deregister, plus reads) and `routing`
-(read-only: assignments and job status). Only admins see task incarnations.
+(read-only: assignments and job status). Only admins see task incarnations:
+assignments carry `keyspace.IncarnationDigest` of each, so no reader of an
+assignment learns the value `Deregister` takes.
 A JWT issuer can be configured for human admins. The trust boundary (what a
 dataplane key can do to other tasks of its job) is spelled out in
 [SECURITY.md](../../SECURITY.md).
