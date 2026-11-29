@@ -3,6 +3,7 @@ package load
 import (
 	"context"
 	"errors"
+	"time"
 
 	"google.golang.org/protobuf/types/known/durationpb"
 
@@ -16,6 +17,10 @@ import (
 	"github.com/reliant-labs/ranger/internal/store"
 )
 
+// routerLoadSource names the load source that consumes router reports
+// (internal/loadsource/router.go).
+const routerLoadSource = "router"
+
 // Limits on how a router names itself, matching a task's.
 const (
 	maxReporterIDLen  = 253
@@ -25,7 +30,9 @@ const (
 // ReportLoad records one window of load a router sent to the job's key
 // ranges. Only an admin or a proxy key valid for the job may report: a
 // reporter is not a task, owns no ranges and touches no membership, and a
-// routing key stays read-only. The report is validated exactly like the load
+// routing key stays read-only. A job whose load source is not "router" does
+// not read router reports, so one for it is validated and acknowledged but
+// not stored (counted as source "ignored"). The report is validated exactly like the load
 // of a heartbeat (loadreport.Validate), and a reporter incarnation beyond
 // ranger.max_load_reporters for the job is refused with ResourceExhausted.
 //
@@ -53,8 +60,19 @@ func (s *Service) ReportLoad(
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return nil, svcerr.Wrap(err)
 	}
-	if err := loadreport.Validate(req.GetLoad(), meta.RangeCount); err != nil {
+	if err := loadreport.Validate(req.GetLoad(), meta.RangeCount, time.Now()); err != nil {
 		return nil, svcerr.Wrap(err)
+	}
+	// Only a job whose load source is the router one reads these reports;
+	// for any other, storing them would only fill router_load_reports. The
+	// router still gets its interval and the latest generation, so its
+	// assignment watch and cadence are unaffected.
+	if settings.LoadSource != routerLoadSource {
+		metrics.RecordLoadReport(ctx, "ignored")
+		return &pb.ReportLoadResponse{
+			ReportInterval:   durationpb.New(settings.HeartbeatInterval),
+			LatestGeneration: meta.Generation,
+		}, nil
 	}
 	if err := s.deps.Store.ReportRouterLoad(ctx, job.ID, store.RouterLoadInput{
 		ReporterID:  req.GetReporterId(),

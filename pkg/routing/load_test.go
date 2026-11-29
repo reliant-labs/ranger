@@ -2,6 +2,7 @@ package routing_test
 
 import (
 	"context"
+	"log/slog"
 	"math"
 	"strings"
 	"sync"
@@ -63,7 +64,7 @@ func TestRecordLoadReportsPerRange(t *testing.T) {
 	ck.RecordLoadString("user:42", 10)
 	hot := uint64(keyspace.Hash([]byte("user:42"))) / q * q
 
-	if err := ck.FlushLoad(testCtx(t)); err != nil {
+	if err := flushLoad(t, ck); err != nil {
 		t.Fatal(err)
 	}
 	reps := srv.LoadReports()
@@ -97,7 +98,7 @@ func TestRecordLoadReportsPerRange(t *testing.T) {
 
 	// A second report holds only what came after the first.
 	ck.RecordLoadKey(keyspace.Key(3*q), 5)
-	if err := ck.FlushLoad(testCtx(t)); err != nil {
+	if err := flushLoad(t, ck); err != nil {
 		t.Fatal(err)
 	}
 	got = ranges(srv.LoadReports()[1].Request)
@@ -117,7 +118,7 @@ func TestRecordLoadIgnoresBadCosts(t *testing.T) {
 		ck.RecordLoadKey(5, c)
 	}
 	ck.RecordLoadKey(5, 1.5)
-	if err := ck.FlushLoad(testCtx(t)); err != nil {
+	if err := flushLoad(t, ck); err != nil {
 		t.Fatal(err)
 	}
 	req := srv.LoadReports()[0].Request
@@ -136,7 +137,7 @@ func TestRecordLoadDisabledIsANoOp(t *testing.T) {
 	ck.RecordLoad([]byte("k"), 1)
 	ck.RecordLoadString("k", 1)
 	ck.RecordLoadKey(1, 1)
-	if err := ck.FlushLoad(testCtx(t)); err != nil {
+	if err := flushLoad(t, ck); err != nil {
 		t.Fatalf("FlushLoad without ReportLoad = %v, want nil", err)
 	}
 	if ck.Incarnation() != "" {
@@ -156,7 +157,7 @@ func TestRecordLoadBeforeTheFirstAssignment(t *testing.T) {
 	srv := rangertest.New(t) // nothing published
 	ck := newRouter(t, srv, slowReports)
 	ck.RecordLoadString("k", 1) // nothing to attribute it to; must not panic
-	if err := ck.FlushLoad(testCtx(t)); err != nil {
+	if err := flushLoad(t, ck); err != nil {
 		t.Fatalf("FlushLoad before an assignment = %v, want nil", err)
 	}
 	if n := len(srv.LoadReports()); n != 0 {
@@ -174,7 +175,7 @@ func TestReportLoopFollowsServerInterval(t *testing.T) {
 		c.ReportLoad = true
 		c.ReporterID = "envoy-1"
 	})
-	if err := ck.FlushLoad(testCtx(t)); err != nil {
+	if err := flushLoad(t, ck); err != nil {
 		t.Fatal(err)
 	}
 	if n := len(srv.LoadReports()); n != 1 {
@@ -235,12 +236,12 @@ func TestFailedReportIsCarriedToTheNext(t *testing.T) {
 
 	srv.FailLoadReports(connect.NewError(connect.CodeUnavailable, "down"))
 	ck.RecordLoadKey(1, 4)
-	if err := ck.FlushLoad(testCtx(t)); err == nil {
+	if err := flushLoad(t, ck); err == nil {
 		t.Fatal("a failing server reported success")
 	}
 	ck.RecordLoadKey(1, 6)
 	srv.FailLoadReports(nil)
-	if err := ck.FlushLoad(testCtx(t)); err != nil {
+	if err := flushLoad(t, ck); err != nil {
 		t.Fatal(err)
 	}
 	reps := srv.LoadReports()
@@ -255,7 +256,7 @@ func TestFailedReportIsCarriedToTheNext(t *testing.T) {
 		t.Errorf("carried window starts %v, want the failed window's start %v", second.GetWindowStart().AsTime(), first.GetWindowStart().AsTime())
 	}
 	// Once sent, it is not sent again.
-	if err := ck.FlushLoad(testCtx(t)); err != nil {
+	if err := flushLoad(t, ck); err != nil {
 		t.Fatal(err)
 	}
 	if got := ranges(srv.LoadReports()[2].Request)[0]; got != 0 {
@@ -275,7 +276,7 @@ func TestLoadSurvivesAnAssignmentChange(t *testing.T) {
 	srv.Publish(rangertest.Even(2, 2, "a", "b", "c", "d"))
 	waitGen(t, ck, 2)
 	ck.RecordLoadKey(keyspace.Key(1), 1)
-	if err := ck.FlushLoad(testCtx(t)); err != nil {
+	if err := flushLoad(t, ck); err != nil {
 		t.Fatal(err)
 	}
 	req := srv.LoadReports()[0].Request
@@ -306,6 +307,8 @@ func TestCloseSendsAFinalReport(t *testing.T) {
 	srv.Publish(rangertest.Even(1, 1, "a"))
 	ck := readyRouter(t, srv, slowReports)
 	ck.RecordLoadKey(1, 7)
+	// forge:lint-disable-next-line forge-test-fixed-sleep: the window must age past the 100ms floor the server enforces; no event signals that
+	time.Sleep(120 * time.Millisecond) // a window shorter than the server's floor is not sent
 	ck.Close()
 	reps := srv.LoadReports()
 	if len(reps) != 1 || ranges(reps[0].Request)[0] != 7 {
@@ -357,7 +360,7 @@ func TestDefaultReporterIDIsTheHostname(t *testing.T) {
 	srv := rangertest.New(t)
 	srv.Publish(rangertest.Even(1, 1, "a"))
 	ck := readyRouter(t, srv, func(c *routing.Config) { c.ReportLoad, c.ReportInterval = true, time.Hour })
-	if err := ck.FlushLoad(testCtx(t)); err != nil {
+	if err := flushLoad(t, ck); err != nil {
 		t.Fatal(err)
 	}
 	if id := srv.LoadReports()[0].Request.GetReporterId(); id == "" {
@@ -381,7 +384,7 @@ func TestRecordLoadConcurrent(t *testing.T) {
 		}()
 	}
 	wg.Wait()
-	if err := ck.FlushLoad(testCtx(t)); err != nil {
+	if err := flushLoad(t, ck); err != nil {
 		t.Fatal(err)
 	}
 	var total float64
@@ -434,4 +437,67 @@ func BenchmarkRecordLoadParallel(b *testing.B) {
 			ck.RecordLoadKey(keyspace.Key(k%keyspace.Size), 1)
 		}
 	})
+}
+
+// recordLog is a slog handler that keeps the records it is given.
+type recordLog struct {
+	mu   sync.Mutex
+	recs []slog.Record
+}
+
+func (h *recordLog) Enabled(context.Context, slog.Level) bool { return true }
+func (h *recordLog) Handle(_ context.Context, r slog.Record) error {
+	h.mu.Lock()
+	h.recs = append(h.recs, r)
+	h.mu.Unlock()
+	return nil
+}
+func (h *recordLog) WithAttrs([]slog.Attr) slog.Handler { return h }
+func (h *recordLog) WithGroup(string) slog.Handler      { return h }
+
+func (h *recordLog) count(level slog.Level, substr string) int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	n := 0
+	for _, r := range h.recs {
+		if r.Level == level && strings.Contains(r.Message, substr) {
+			n++
+		}
+	}
+	return n
+}
+
+func TestPermissionDeniedReportIsExplainedOnce(t *testing.T) {
+	srv := rangertest.New(t)
+	srv.Publish(rangertest.Even(1, 1, "a"))
+	srv.FailLoadReports(connect.NewError(connect.CodePermissionDenied, "role routing may not report load"))
+	logs := &recordLog{}
+	readyRouter(t, srv, func(c *routing.Config) {
+		c.ReportLoad = true
+		c.ReporterID = "envoy-0"
+		c.ReportInterval = 20 * time.Millisecond
+		c.Logger = slog.New(logs)
+	})
+	// The thinned warning logs the first failure and every 12th: two of them
+	// mean at least thirteen refusals, and the hint must still be logged once.
+	deadline := time.Now().Add(10 * time.Second)
+	for logs.count(slog.LevelWarn, "load report failed") < 2 {
+		if time.Now().After(deadline) {
+			t.Fatal("the report loop did not keep failing")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if n := logs.count(slog.LevelError, "proxy- or admin-role key"); n != 1 {
+		t.Errorf("permission hint logged %d times, want once", n)
+	}
+}
+
+// flushLoad flushes after the shortest window the server accepts has passed
+// (the client otherwise carries the window into the next report, and sends
+// nothing now).
+func flushLoad(t *testing.T, ck *routing.Router) error {
+	t.Helper()
+	// forge:lint-disable-next-line forge-test-fixed-sleep: the window must age past the 100ms floor the server enforces; no event signals that
+	time.Sleep(120 * time.Millisecond)
+	return ck.FlushLoad(testCtx(t))
 }

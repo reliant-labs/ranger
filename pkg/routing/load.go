@@ -11,6 +11,8 @@ import (
 	"os"
 	"time"
 
+	connect "connectrpc.com/connect/v2"
+
 	loadv1 "github.com/reliant-labs/ranger/gen/services/load/v1"
 	"github.com/reliant-labs/ranger/pkg/internal/loadcount"
 	"github.com/reliant-labs/ranger/pkg/internal/rangerconn"
@@ -23,8 +25,10 @@ const (
 	DefaultReportInterval = 5 * time.Second
 
 	// minReportInterval floors the interval, so a pathologically short one
-	// (configured or announced) cannot make the loop spin.
-	minReportInterval = 20 * time.Millisecond
+	// (configured or announced) cannot make the loop spin. It is the
+	// shortest window the server accepts: a shorter interval would only
+	// produce windows that are carried on.
+	minReportInterval = loadcount.MinWindow
 	// minReportTimeout and maxReportTimeout bound the per-call deadline of
 	// one report: the report interval, within them.
 	minReportTimeout = 200 * time.Millisecond
@@ -37,6 +41,10 @@ const (
 	// warnEvery thins the log of a report that keeps failing: the first
 	// failure and every warnEvery-th after it.
 	warnEvery = 12
+	// permissionHint explains the usual cause of a PermissionDenied report:
+	// a routing-role key (enough to route, and what record_load routes
+	// carry) cannot report load.
+	permissionHint = "ReportLoad needs a proxy- or admin-role key scoped to this job; use a proxy key or set record_load: false on the routes"
 )
 
 // loadReporter is a Router's load accounting and reporting. It exists only
@@ -205,7 +213,7 @@ func (l *loadReporter) report(ctx context.Context, c *Router) (*loadv1.ReportLoa
 		return nil, nil
 	}
 	loads, start = l.tracker.Resume(now, loads, start)
-	if !now.After(start) {
+	if now.Sub(start) < loadcount.MinWindow {
 		l.tracker.Keep(loads, start)
 		return nil, nil
 	}
@@ -247,6 +255,7 @@ func (c *Router) reportInterval() time.Duration {
 func (c *Router) loop(ctx context.Context) {
 	log := c.load.conn.Logger
 	failures, lag := 0, 0
+	denied := false
 	wait := jitter(c.reportInterval())
 	for {
 		t := time.NewTimer(wait)
@@ -262,12 +271,16 @@ func (c *Router) loop(ctx context.Context) {
 			return
 		case err != nil:
 			wait = min(c.load.conn.Backoff(failures), jitter(c.reportInterval()))
+			if !denied && connect.CodeOf(err) == connect.CodePermissionDenied {
+				denied = true
+				log.Error("load report refused: "+permissionHint, "err", err)
+			}
 			if failures%warnEvery == 0 {
 				log.Warn("load report failed; the window is kept for the next one", "err", err, "failures", failures+1, "in", wait)
 			}
 			failures++
 		default:
-			failures = 0
+			failures, denied = 0, false
 			if d := resp.GetReportInterval().AsDuration(); d > 0 {
 				c.announced.Store(int64(d))
 			}

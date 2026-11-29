@@ -37,12 +37,13 @@ func testConfig() *config.Config {
 	}}
 }
 
-// jobStore is a store whose only job is testJobID, named web, at generation 7.
+// jobStore is a store whose only job is testJobID, named web, on the router
+// load source, at generation 7.
 func jobStore() *store.MockService {
 	m := &store.MockService{}
 	m.ResolveJobFunc = func(_ context.Context, ns, name string) (store.Job, error) {
 		if (ns == "" || ns == "default") && name == "web" {
-			return store.Job{ID: testJobID, Namespace: "default", Name: "web", Spec: &jobsv1.JobSpec{}}, nil
+			return store.Job{ID: testJobID, Namespace: "default", Name: "web", Spec: &jobsv1.JobSpec{LoadSource: "router"}}, nil
 		}
 		return store.Job{}, store.ErrNotFound
 	}
@@ -159,6 +160,20 @@ func TestReportLoad_Validation(t *testing.T) {
 			r.Load.WindowStart = &timestamppb.Timestamp{Seconds: 1 << 60}
 		}, connect.CodeInvalidArgument},
 		{"empty window", func(r *pb.ReportLoadRequest) { r.Load.WindowEnd = r.Load.WindowStart }, connect.CodeInvalidArgument},
+		{"window below the floor", func(r *pb.ReportLoadRequest) {
+			r.Load.WindowStart = timestamppb.New(r.Load.WindowEnd.AsTime().Add(-50 * time.Millisecond))
+		}, connect.CodeInvalidArgument},
+		{"window at the floor", func(r *pb.ReportLoadRequest) {
+			r.Load.WindowStart = timestamppb.New(r.Load.WindowEnd.AsTime().Add(-100 * time.Millisecond))
+		}, 0},
+		{"window_end far in the future", func(r *pb.ReportLoadRequest) {
+			r.Load.WindowStart = timestamppb.New(time.Now().Add(time.Hour))
+			r.Load.WindowEnd = timestamppb.New(time.Now().Add(time.Hour + time.Second))
+		}, connect.CodeInvalidArgument},
+		{"window_end a little ahead", func(r *pb.ReportLoadRequest) {
+			r.Load.WindowStart = timestamppb.New(time.Now().Add(30 * time.Second))
+			r.Load.WindowEnd = timestamppb.New(time.Now().Add(31 * time.Second))
+		}, 0},
 		{"NaN load", func(r *pb.ReportLoadRequest) { r.Load.Ranges[0].Load = math.NaN() }, connect.CodeInvalidArgument},
 		{"infinite load", func(r *pb.ReportLoadRequest) { r.Load.Ranges[0].Load = math.Inf(1) }, connect.CodeInvalidArgument},
 		{"negative load", func(r *pb.ReportLoadRequest) { r.Load.Ranges[0].Load = -1 }, connect.CodeInvalidArgument},
@@ -265,4 +280,47 @@ func TestReportLoad_StoreErrors(t *testing.T) {
 			assertCode(t, err, tc.want)
 		})
 	}
+}
+
+func TestReportLoad_IgnoredUnlessTheJobUsesTheRouterSource(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		source string
+		stored bool
+	}{
+		"router":         {"router", true},
+		"default source": {"", false},
+		"rangelet":       {"rangelet", false},
+		"prometheus":     {"prometheus", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			st := jobStore()
+			st.ResolveJobFunc = func(context.Context, string, string) (store.Job, error) {
+				return store.Job{ID: testJobID, Namespace: "default", Name: "web", Spec: &jobsv1.JobSpec{LoadSource: tc.source}}, nil
+			}
+			resp, err := newSvc(t, st).ReportLoad(load.AuthedContext(t), validReport())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := st.CallCount("ReportRouterLoad") == 1; got != tc.stored {
+				t.Errorf("stored = %v, want %v", got, tc.stored)
+			}
+			if resp.GetReportInterval().AsDuration() != 5*time.Second || resp.GetLatestGeneration() != 7 {
+				t.Errorf("response = %v, want the interval and latest generation either way", resp)
+			}
+		})
+	}
+}
+
+func TestReportLoad_IgnoredReportsAreStillValidated(t *testing.T) {
+	t.Parallel()
+	st := jobStore()
+	st.ResolveJobFunc = func(context.Context, string, string) (store.Job, error) {
+		return store.Job{ID: testJobID, Namespace: "default", Name: "web", Spec: &jobsv1.JobSpec{}}, nil
+	}
+	req := validReport()
+	req.Load.Ranges[0].Load = math.NaN()
+	_, err := newSvc(t, st).ReportLoad(load.AuthedContext(t), req)
+	assertCode(t, err, connect.CodeInvalidArgument)
 }
