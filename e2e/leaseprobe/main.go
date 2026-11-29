@@ -70,18 +70,18 @@ func main() {
 		fmt.Fprintln(os.Stderr, "leaseprobe:", err)
 		os.Exit(2)
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
-	defer stop()
 	if err := sl.Start(context.Background()); err != nil {
 		fmt.Fprintln(os.Stderr, "leaseprobe:", err)
 		os.Exit(2)
 	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+	defer stop()
 
 	out := bufio.NewWriter(os.Stdout)
 	var mu sync.Mutex
 	emit := func(format string, args ...any) {
 		mu.Lock()
-		fmt.Fprintf(out, format+"\n", args...)
+		_, _ = fmt.Fprintf(out, format+"\n", args...)
 		mu.Unlock()
 	}
 	emit("ready %d", os.Getpid())

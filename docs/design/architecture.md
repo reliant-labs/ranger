@@ -144,14 +144,14 @@ tokens (cannot express load-driven split/merge).
 
 ## Data model (Postgres)
 
-| Table               | Purpose                                                                                                                                                                                                                                                                                                                                                     |
-| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `jobs`              | forge entity. `namespace`, `name` (unique together), `spec JSONB` (`JobSpec`), managed timestamps. Deleting a job deletes it (no soft delete) and cascades to its tasks, load reports, assignments and lease; recreating the name makes a new job id whose generations restart.                                                                             |
-| `tasks`             | `(job_id, task_id)` PK, `incarnation`, `started_at` (orders incarnations: an older process heartbeating under a newer one's task id is refused as superseded), `address`, `capacity`, `zone`, `labels JSONB`, `state` (`ACTIVE`/`DRAINING`), `applied_generation`, `registered_at`, `last_heartbeat_at`. Liveness = `last_heartbeat_at > now() - task_ttl`. |
-| `task_load_reports` | `(job_id, task_id, window_end)` PK — one row per reported window, pruned by the task's next heartbeat after `ranger.load_report_max_age`; a report replaces earlier ones of its task whose window it overlaps. `generation` the report was measured against, `window_start`, `window_end`, `payload BYTEA` (proto `LoadReport`).                            |
-| `assignments`       | `(job_id, generation)` PK, `payload BYTEA` (proto `Assignment`, ranges encoded column-wise in a `RangeTable`), stats (`imbalance`, `key_churn`, `total_load`, `range_count`, `task_count`, `balancer`, `reason`), `leader`, `epoch`, `created_at`. History is pruned to the last `history_limit` generations.                                               |
-| `job_leases`        | `job_id` PK, `holder`, `epoch BIGINT`, `expires_at`.                                                                                                                                                                                                                                                                                                        |
-| `api_keys`          | hashed keys with a role and an optional job scope, `last_used_at` (see Security). No foreign key to `jobs`: a scoped key outlives its job and then authorizes nothing.                                                                                                                                                                                      |
+| Table               | Purpose                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `jobs`              | forge entity. `namespace`, `name` (unique together), `spec JSONB` (`JobSpec`), managed timestamps. Deleting a job deletes it (no soft delete) and cascades to its tasks, load reports, assignments and lease; recreating the name makes a new job id whose generations restart.                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `tasks`             | `(job_id, task_id)` PK, `incarnation`, `started_at` (orders incarnations: an older process heartbeating under a newer one's task id is refused as superseded), `address`, `capacity`, `zone`, `labels JSONB`, `state` (`ACTIVE`/`DRAINING`), `applied_generation`, `registered_at`, `last_heartbeat_at`, and for LEASED jobs `lease_fence` (the `min_generation` the next lease grant carries; only rises), `fence_heartbeat_at` (the heartbeat the last grant that could still cover a pre-fence generation came from) and `predecessor_heartbeat_at` (the previous incarnation's last heartbeat). Liveness = `last_heartbeat_at > now() - task_ttl` (a LEASED job: younger than `min(task_ttl, lease_duration + 500ms)`). |
+| `task_load_reports` | `(job_id, task_id, window_end)` PK — one row per reported window, pruned by the task's next heartbeat after `ranger.load_report_max_age`; a report replaces earlier ones of its task whose window it overlaps. `generation` the report was measured against, `window_start`, `window_end`, `payload BYTEA` (proto `LoadReport`).                                                                                                                                                                                                                                                                                                                                                                                            |
+| `assignments`       | `(job_id, generation)` PK, `payload BYTEA` (proto `Assignment`, ranges encoded column-wise in a `RangeTable`), stats (`imbalance`, `key_churn`, `total_load`, `range_count`, `task_count`, `balancer`, `reason`), `leader`, `epoch`, `created_at`. History is pruned to the last `history_limit` generations.                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `job_leases`        | `job_id` PK, `holder`, `epoch BIGINT`, `expires_at`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `api_keys`          | hashed keys with a role and an optional job scope, `last_used_at` (see Security). No foreign key to `jobs`: a scoped key outlives its job and then authorizes nothing.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 
 Assignments are stored as one proto blob per generation because they are
 always read whole and their shape will evolve faster than a relational
@@ -167,12 +167,26 @@ outside `internal/store` writes SQL.
 - **v0.1 — eventual (paper's default).** A range may briefly be believed
   owned by two tasks (old and new owner) during propagation. Applications
   that need more check `rangelet.Owns(key)` and reject/forward.
-- **Planned — leased (strong) mode.** `JobSpec.consistency = LEASED`: a task
-  may serve a range only while holding a lease for `(range, generation)`;
-  Ranger moves a range in two phases (revoke from the old owner and wait for
-  its ack or lease expiry, then grant). `RangeTable.replica_since` records
-  when each replica started serving continuously, and `replica_states` can
-  carry its state (`ACTIVE` now; `PENDING`/`REVOKING` reserved).
+- **v0.2 — leased (strong) mode.** `JobSpec.consistency = LEASED` (fixed at
+  creation): at most `max_replicas` tasks serve a key at any instant. No lock
+  service and no per-key leases: each task holds one **lease**, granted by its
+  heartbeats (`lease_duration`, default ⅔ `task_ttl`, measured on the task's
+  monotonic clock from when it sent the heartbeat, so clock offsets do not
+  matter), and may serve only an `ACTIVE` replica of an assignment at or above
+  the lease's fence. Ranges move in **two phases** through the replica states
+  already on the wire: generation _G_ makes the old owner `REVOKING` and the
+  new one `PENDING`; a later generation drops the old and activates the new,
+  once the old owner is released (it acknowledged the revocation, its lease
+  expired, or it is dead). One pure function, `keyspace.Reconcile`, computes
+  this from the published assignment, the balancer's target and per-task
+  facts, so it is unit-, property- and simulation-testable without a database;
+  the publish transaction raises the revoked tasks' fences under their row
+  locks. A leader that takes a LEASED job waits one lease before promoting or
+  dropping anything. Servers are not fail static (a task that cannot renew
+  stops serving); routers are. Design, rejected alternatives (Slicer's
+  three leases, per-range lease rows) and the safety argument:
+  [`leased-consistency.md`](leased-consistency.md). Side effects that must be
+  exclusive across a process pause need the fencing token the SDK exposes.
 - **Planned — server-ignorant mode.** Tasks never talk to Ranger; Ranger
   derives membership from Kubernetes and load from Prometheus, and only
   routers consume assignments.
@@ -214,7 +228,7 @@ heartbeat membership works on VMs, Nomad, or a laptop.
 
 ## Roadmap beyond v0.1
 
-1. Leased (strong) consistency with two-phase moves.
+1. ~~Leased (strong) consistency with two-phase moves.~~ Done in v0.2 (see Consistency).
 2. Asymmetric replication of hot ranges.
 3. Kubernetes membership source; operator + `RangerJob` CRD.
 4. Delta-encoded watch streams; hierarchical distributors for very large fan-out.

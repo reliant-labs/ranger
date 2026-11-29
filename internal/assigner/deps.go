@@ -14,6 +14,8 @@ import (
 // list, leadership leases, membership, load reports, the assignment history
 // and the job-event wake-ups.
 type Store interface {
+	Publisher
+
 	ListJobs(ctx context.Context) ([]store.Job, error)
 	LeaseCandidates(ctx context.Context, holder string) ([]string, error)
 	LatestGeneration(ctx context.Context, jobID string) (uint64, error)
@@ -21,10 +23,15 @@ type Store interface {
 	AcquireLease(ctx context.Context, jobID, holder string, ttl time.Duration) (store.Lease, bool, error)
 	ReleaseLease(ctx context.Context, lease store.Lease) (bool, error)
 	LatestAssignment(ctx context.Context, jobID string) (*sharedv1.Assignment, store.AssignmentMeta, error)
-	PublishAssignment(ctx context.Context, lease store.Lease, a *sharedv1.Assignment, historyLimit int) (store.AssignmentMeta, error)
-	PublishLeasedAssignment(ctx context.Context, lease store.Lease, a *sharedv1.Assignment, historyLimit int, f store.Fencing) (store.AssignmentMeta, error)
 	ListTasks(ctx context.Context, jobID string) ([]store.Task, error)
 	DeleteStaleTasks(ctx context.Context, jobID string, before time.Time) (int, error)
 	ListLoadReports(ctx context.Context, jobID string, within time.Duration) ([]store.LoadReport, error)
 	ListenJobEvents(ctx context.Context, fn func(jobID string, event store.JobEvent)) error
+}
+
+// Publisher writes a job's next generation under its leadership lease;
+// PublishLeasedAssignment also fences the job's task rows (LEASED jobs).
+type Publisher interface {
+	PublishAssignment(ctx context.Context, lease store.Lease, a *sharedv1.Assignment, historyLimit int) (store.AssignmentMeta, error)
+	PublishLeasedAssignment(ctx context.Context, lease store.Lease, a *sharedv1.Assignment, historyLimit int, f store.Fencing) (store.AssignmentMeta, error)
 }

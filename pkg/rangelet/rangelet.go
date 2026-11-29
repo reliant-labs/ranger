@@ -34,7 +34,11 @@
 //
 // A Rangelet fails static: if Ranger is unreachable it keeps answering
 // ownership queries from the last assignment received, indefinitely, and keeps
-// retrying in the background. It is safe for concurrent use.
+// retrying in the background. The exception is a job created with
+// CONSISTENCY_MODE_LEASED, where at most max_replicas tasks may serve a key at
+// any instant: there a task serves only while it holds a lease its heartbeats
+// renew, and stops serving when the lease runs out (see lease.go and
+// docs/design/leased-consistency.md). It is safe for concurrent use.
 package rangelet
 
 import (

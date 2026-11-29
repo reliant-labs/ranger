@@ -320,8 +320,8 @@ func TestResolveLeased(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !st.Leased || st.LeaseDuration != 10*time.Second || st.LeaseGap() != 10500*time.Millisecond {
-		t.Errorf("default lease = leased %v duration %v gap %v, want 10s (2/3 of the 15s ttl) + 500ms", st.Leased, st.LeaseDuration, st.LeaseGap())
+	if !st.Leased || st.LeaseDuration != 10*time.Second || st.LeaseGap != 10500*time.Millisecond {
+		t.Errorf("default lease = leased %v duration %v gap %v, want 10s (2/3 of the 15s ttl) + 500ms", st.Leased, st.LeaseDuration, st.LeaseGap)
 	}
 	// A short TTL scales the default lease and the heartbeat with it.
 	st, err = jobspec.Resolve(&jobsv1.JobSpec{Consistency: leased, TaskTtl: durationpb.New(3 * time.Second)}, &config.RangerConfig{HeartbeatInterval: durationpb.New(time.Second)})
@@ -329,7 +329,7 @@ func TestResolveLeased(t *testing.T) {
 		t.Errorf("3s ttl: %+v, %v", st, err)
 	}
 	ev, err := jobspec.Resolve(&jobsv1.JobSpec{}, config.DefaultsRangerConfig())
-	if err != nil || ev.Leased || ev.LeaseGap() != 0 {
+	if err != nil || ev.Leased || ev.LeaseGap != 0 {
 		t.Errorf("an eventual job has no lease: %+v, %v", ev, err)
 	}
 }

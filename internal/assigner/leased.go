@@ -58,12 +58,18 @@ func leaseRecords(tasks []store.Task) map[keyspace.TaskID]lease.Record {
 	return out
 }
 
+// membership is what a step read about a job's tasks.
+type membership struct {
+	// tasks are the raw rows; eligible and live are classified with the
+	// takeover grace; fp is the eligible fingerprint.
+	tasks, eligible, live []store.Task
+	fp                    string
+}
+
 // stepLeased is step for a LEASED job, from the point where membership has
-// been read. tasks are the raw rows; eligible and live are classified with
-// the takeover grace; fp is the eligible fingerprint.
-func (r *runner) stepLeased(ctx context.Context, log *slog.Logger, job store.Job, st jobspec.Settings, trig trigger,
-	tasks, eligible, live []store.Task, fp string,
-) error {
+// been read.
+func (r *runner) stepLeased(ctx context.Context, log *slog.Logger, job store.Job, st jobspec.Settings, trig trigger, m membership) error {
+	tasks, eligible, fp := m.tasks, m.eligible, m.fp
 	inFlight := keyspace.InFlight(r.prev)
 	quarantined, qLeft := r.quarantined(st)
 	if quarantined {
@@ -88,41 +94,8 @@ func (r *runner) stepLeased(ctx context.Context, log *slog.Logger, job store.Job
 		return nil
 	}
 
-	// The target. While a move is in flight only membership repairs run, so
-	// moves never pile up; load rebalancing resumes when it completes.
-	prevTarget := keyspace.Target(r.prev)
-	reason := reasonHandoff
-	target := prevTarget
-	if len(eligible) > 0 {
-		p := decide(prevTarget, eligible, trig)
-		if inFlight || trig == trigHandoff {
-			p = plan{reason: reasonMembership, membershipOnly: prevTarget != nil}
-		}
-		load, err := r.measure(ctx, job, st, live, p)
-		if err != nil {
-			metrics.RecordLoadSourceError(ctx, st.LoadSource)
-			if p.needLoad {
-				log.WarnContext(ctx, "assigner: load source failed; skipping rebalance", "load_source", st.LoadSource, "error", err)
-				return nil
-			}
-			load = nil
-		}
-		res, name, err := r.runBalancer(ctx, st, eligible, load, p, prevTarget)
-		if err != nil {
-			log.ErrorContext(ctx, "assigner: balancer failed; nothing published", "balancer", st.Balancer, "reason", p.reason, "error", err)
-			return nil
-		}
-		if res.Assignment != nil {
-			target = res.Assignment
-			if target.Stats.Balancer == "" {
-				target.Stats.Balancer = name
-			}
-			if res.Changed {
-				reason = p.reason
-			}
-		}
-	}
-	if target == nil {
+	target, reason, ok := r.leasedTarget(ctx, log, job, st, trig, m, inFlight)
+	if !ok || target == nil {
 		return nil
 	}
 	target = target.Clone()
@@ -133,7 +106,7 @@ func (r *runner) stepLeased(ctx context.Context, log *slog.Logger, job store.Job
 		Target:      target,
 		Generation:  r.nextGeneration(),
 		Records:     leaseRecords(tasks),
-		Gap:         st.LeaseGap(),
+		Gap:         st.LeaseGap,
 		Quarantined: quarantined,
 		Regressed:   r.regressed,
 	})
@@ -163,7 +136,7 @@ func (r *runner) stepLeased(ctx context.Context, log *slog.Logger, job store.Job
 		Revoke:       taskIDs(out.Fencing.Revoke),
 		DroppedDead:  taskIDs(out.Fencing.DroppedDead),
 		FenceAll:     out.Fencing.FenceAll,
-		Gap:          st.LeaseGap(),
+		Gap:          st.LeaseGap,
 	}
 	ok, err := r.publishLeased(ctx, next, st.HistoryLimit, reason, f)
 	if err != nil || !ok {
@@ -182,6 +155,49 @@ func (r *runner) stepLeased(ctx context.Context, log *slog.Logger, job store.Job
 	// membership-only meanwhile): balance again soon.
 	r.followUp = prev != nil && !out.InFlight && hasIdle(next, eligible)
 	return nil
+}
+
+// leasedTarget is the target a LEASED step reconciles towards: the balancer's
+// result over keyspace.Target(r.prev), or that view itself when no task is
+// eligible. While a move is in flight (or on a handoff trigger) only
+// membership repairs run, so moves never pile up; load rebalancing resumes
+// when it completes. reason is the publish reason the target implies
+// (reasonHandoff when the balancer changed nothing); ok is false when the
+// step must stop (the balancer or a needed load source failed).
+func (r *runner) leasedTarget(ctx context.Context, log *slog.Logger, job store.Job, st jobspec.Settings, trig trigger, m membership, inFlight bool) (*keyspace.Assignment, string, bool) {
+	prevTarget := keyspace.Target(r.prev)
+	if len(m.eligible) == 0 {
+		return prevTarget, reasonHandoff, true
+	}
+	p := decide(prevTarget, m.eligible, trig)
+	if inFlight || trig == trigHandoff {
+		p = plan{reason: reasonMembership, membershipOnly: prevTarget != nil}
+	}
+	load, err := r.measure(ctx, job, st, m.live, p)
+	if err != nil {
+		metrics.RecordLoadSourceError(ctx, st.LoadSource)
+		if p.needLoad {
+			log.WarnContext(ctx, "assigner: load source failed; skipping rebalance", "load_source", st.LoadSource, "error", err)
+			return nil, "", false
+		}
+		load = nil
+	}
+	res, name, err := r.runBalancer(ctx, st, m.eligible, load, p, prevTarget)
+	if err != nil {
+		log.ErrorContext(ctx, "assigner: balancer failed; nothing published", "balancer", st.Balancer, "reason", p.reason, "error", err)
+		return nil, "", false
+	}
+	if res.Assignment == nil {
+		return prevTarget, reasonHandoff, true
+	}
+	target, reason := res.Assignment, reasonHandoff
+	if target.Stats.Balancer == "" {
+		target.Stats.Balancer = name
+	}
+	if res.Changed {
+		reason = p.reason
+	}
+	return target, reason, true
 }
 
 // publishLeased is publish for a LEASED job: the same size budget and error

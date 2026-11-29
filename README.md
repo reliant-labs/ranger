@@ -140,7 +140,7 @@ protobuf payloads are unchanged.
   hot-range splits) and a `uniform` baseline; deterministic and unit-tested in a
   simulator (`pkg/balancer/sim`, `ranger sim`) that measures rounds to
   equilibrium for any load skew ([docs/simulation.md](docs/simulation.md))
-- Eventual consistency, as Slicer's production default
+- Eventual consistency, as Slicer's production default, or leased consistency (at most `max_replicas` owners per key, with two-phase moves) per job
 - Fail-static Router and Rangelet; heartbeat membership; graceful drain
 - Load reporting from servers (any unit you choose), per range
 - Replica lists per range on the wire (`min_replicas`/`max_replicas`)
@@ -150,7 +150,6 @@ protobuf payloads are unchanged.
 
 **Roadmap:**
 
-- Leased (strong) consistency: at-most-one owner, with two-phase moves
 - Asymmetric replication tuning: more replicas for hot ranges
 - Kubernetes membership source (evict a deleted pod at once) and an operator with a `RangerJob` CRD
 - Envoy integration: route-by-key filter fed by a router

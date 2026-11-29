@@ -397,9 +397,9 @@ key closes the gap. The SDK docs must say this plainly.
 ## Observability
 
 Metrics: `ranger_handoffs_in_flight` (gauge, per job),
-`ranger_handoff_duration_seconds` (histogram: from the generation that
+`ranger_handoff_duration` (histogram, seconds: from the generation that
 revoked to the one that promoted, labeled `released_by=ack|expiry|dead`),
-`ranger_lease_publish_stale_total` (publishes refused by the dead re-check),
+`ranger_lease_publish_stale` (counter: publishes refused by the dead re-check),
 and on the Rangelet `LeaseRenewalFailures()` and `LeaseExpiry()` (the SDK
 has no metrics dependency; applications export them).
 Generations published by reconcile carry reason `handoff`.

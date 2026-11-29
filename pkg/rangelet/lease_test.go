@@ -191,7 +191,6 @@ func TestLeasedWaitOwns(t *testing.T) {
 		}
 		done <- err
 	}()
-	time.Sleep(10 * time.Millisecond)
 	srv.Publish(leasedFor(3, sl.Incarnation(), keyspace.StateActive))
 	if err := <-done; err != nil {
 		t.Errorf("WaitOwns across the promotion: %v", err)

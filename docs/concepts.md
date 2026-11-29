@@ -49,6 +49,7 @@ config block are held to the same ceilings at startup.
 | ----------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
 | `rebalance_interval`                                                                | 1s to 24h                                                                                     | below 1s the leader would rebalance (and fan out a full assignment) almost continuously |
 | `task_ttl`                                                                          | above twice the server's heartbeat interval, at most 1h                                       | a dead task must lose its ranges within the hour                                        |
+| `lease_duration` (LEASED only)                                                      | at least twice the heartbeat interval, at most `task_ttl` − 500ms; fixed at creation          | every lease gets two renewals, and a task past its TTL has already lost its lease       |
 | `history_limit`                                                                     | at most 10,000                                                                                | history is kept in Postgres, one full assignment per generation                         |
 | `min_replicas`, `max_replicas`                                                      | at most 16                                                                                    | each replica multiplies the assignment's size and every task's work                     |
 | `balancer_params` ranges per task (`merge_`, `split_`, `bootstrap_ranges_per_task`) | at most 10,000; total ranges at most `max_total_ranges`                                       | bounds the balancer's memory and the assignment's size                                  |
@@ -313,21 +314,149 @@ halves keep the last assignment they received and keep answering from it
 **indefinitely**, however long Ranger is unreachable, while redialing in the
 background with jittered exponential backoff (500ms to 30s by default). There is
 no expiry in the default mode. A Router keeps routing; a Rangelet keeps
-answering `Owns`. A restarted application with Ranger still down starts with no
+answering `Owns` (in a [LEASED](#consistency-mode) job a Rangelet instead stops serving when its lease runs out; routers stay fail static). A restarted application with Ranger still down starts with no
 assignment (`Owns` is false, `Route` is not ok), so decide what your service
 does then. The kvcache example answers 421 for everything until the first
 assignment arrives.
 
 ## Consistency mode
 
-**v0.1 is eventually consistent**, as Slicer's production default. Assignments
-propagate asynchronously, so during a move the old and new owner may briefly
-_both_ believe they own a range, and a router may route to either. Ranger
-narrows the window and gives you tools (`Owns`, `Handle.Continuous`, the
-`OnChange` release callback), but cannot close it. Applications that need
-at-most-one ownership must tolerate or detect the overlap themselves.
+A job picks its mode with `JobSpec.consistency`, **at creation**: `UpdateJob`
+refuses to change it (FailedPrecondition), because converting a live job would
+need a step that fences every task at once.
 
-`CONSISTENCY_MODE_LEASED` is reserved on the wire and in `JobSpec`, but not
-implemented: a task would serve a range only while holding a lease for
-`(range, generation)`, with two-phase moves. See the roadmap in the
-[README](../README.md#features).
+**`CONSISTENCY_MODE_EVENTUAL` (the default) is Slicer's production default.**
+Assignments propagate asynchronously, so during a move the old and new owner
+may briefly _both_ believe they own a range, and a router may route to either.
+Ranger narrows the window and gives you tools (`Owns`, `Handle.Continuous`,
+the `OnChange` release callback), but cannot close it. In exchange a server
+never stops serving because the control plane is unreachable (see
+[fail static](#fail-static)). Choose it for caches and anything that tolerates
+or detects a short overlap.
+
+**`CONSISTENCY_MODE_LEASED` closes the window.** Its guarantee: **at most
+`max_replicas` tasks serve any key at any instant**, so with the default
+`max_replicas = 1` at most one. "Serves" means `Rangelet.Owns(key)` is true
+and `Handle.Continuous()` holds; an application that acts on a key only then
+gets exclusive ownership of it, with one caveat below (fencing tokens). Pick it
+when two owners would corrupt state: a single-writer log, a counter held in
+memory, a lock or leader per key. The full mechanism and safety argument are in
+[`design/leased-consistency.md`](design/leased-consistency.md).
+
+### How it works
+
+Three things combine. **Per-task leases** are granted by heartbeats: each
+`HeartbeatResponse` carries a `Lease{valid_for, min_generation, job_id}`, and
+the Rangelet may serve only while the lease is unexpired, only from an
+assignment of at least `min_generation`, and only for that job id. The task
+measures `valid_for` on its own monotonic clock from the moment it _sent_ the
+heartbeat (less 1% for clock-rate drift), so clock offsets between task and
+server do not matter and the task's lease always ends before the control
+plane's view of it does. **Replica states** say who may serve now. Every
+LEASED assignment carries `RangeTable.replica_states`, even when all replicas
+are active:
+
+| State      | Task serves?                                    | Router sends traffic?                                                                    |
+| ---------- | ----------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `ACTIVE`   | yes, under a covering lease                     | yes                                                                                      |
+| `PENDING`  | not yet; becomes `ACTIVE` in a later generation | only if the range has no `ACTIVE` replica (the task will own the key within one handoff) |
+| `REVOKING` | no                                              | never                                                                                    |
+
+**Two-phase moves** keep a range from ever having two owners. At generation
+_G_ the old owner becomes `REVOKING` and the new owner `PENDING`; at a later
+generation _G+k_ the old replica is dropped and the new one becomes `ACTIVE`,
+but only once the old owner is **released**: it acknowledged by installing an
+assignment at or past _G_ (a Rangelet heartbeats at once after its own
+replicas change, so this takes well under a second when the owner is healthy),
+or its lease ran out (`lease_duration + 500ms` after the last heartbeat that
+could still have covered the old assignment), or it is dead (silent for longer
+than that). A range that does not move never pauses, and a pure addition (a
+replica added within `max_replicas`, nothing leaving) is `ACTIVE` at once.
+While any replica is `PENDING` or `REVOKING`, load rebalancing waits;
+membership repairs (a dead owner's ranges) still run, so moves never pile up.
+
+### What it costs
+
+- **Servers are not fail static.** A task that cannot renew its lease (the
+  control plane is down, or the task is partitioned from it) stops serving when
+  the lease runs out: `Owns` turns false. This is the price of exclusivity, and
+  the same one Slicer pays. Routers stay fail static in both modes and keep
+  routing from the last assignment; the requests they send bounce or wait at
+  servers that no longer serve. Size `lease_duration` against the control-plane
+  outages you must ride out, and alert on `LeaseRenewalFailures()`
+  ([`sdk-go.md`](sdk-go.md#leased-jobs)).
+- **A moving range is unavailable for one handoff.** Sub-second (watch
+  propagation, one heartbeat round trip, one publish) when the old owner is
+  healthy; up to `lease_duration + 500ms` after its last heartbeat when it is
+  dead or unreachable. Failover of a dead owner therefore completes within that
+  bound, not within `task_ttl`: for a LEASED job a task counts as live only
+  while its last heartbeat is younger than `min(task_ttl, lease_duration +
+500ms)`.
+- **Quarantine.** A leader that has just taken a LEASED job (a new job, or a
+  failover) or detected a history regression publishes no promotion and no drop
+  for `(lease_duration + 500ms) × 1.01`. A new job's first assignment is
+  therefore all `PENDING` for about one lease before its replicas turn
+  `ACTIVE`, and a handoff in flight across a leader failover waits one extra
+  lease. Nothing in the database can reveal a job that was deleted and recreated
+  under the same name, or a database restored to a snapshot, so the new leader
+  waits out every grant that could exist.
+- **A restarted task is `PENDING`** (same `TaskID`, new incarnation) until its
+  predecessor's last heartbeat is older than `lease_duration + 500ms`, because
+  the dead process may still be serving on a partitioned node. `Deregister` of
+  a task whose predecessor may still hold a lease keeps the row (`DRAINING`)
+  until it expires.
+- **New SDK required.** The Rangelet always sends `lease_aware`; a LEASED job
+  refuses (FailedPrecondition) heartbeats without it, and v0.1 readers refuse
+  LEASED assignments (they carry `replica_states`), so a v0.1 SDK can neither
+  join nor read a LEASED job. EVENTUAL jobs are unchanged on the wire.
+
+### `lease_duration`
+
+`JobSpec.lease_duration` (field 14) is how long one heartbeat lets a task
+serve. It applies to LEASED jobs only (InvalidArgument on EVENTUAL). The
+default is two thirds of `task_ttl` (10s of the default 15s). A longer lease
+rides out longer control-plane blips but lengthens every unplanned failover; a
+shorter one fails over faster but gives a task fewer chances to renew before
+it stops serving. Validation, at `CreateJob`/`UpdateJob`:
+
+| Bound                                                | Why                                                                                             |
+| ---------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| at least twice the heartbeat interval tasks are told | every lease gets two renewals, so one lost heartbeat does not cost the lease                    |
+| at most `task_ttl` − 500ms                           | a task that missed its TTL has already lost its lease, so its ranges can be granted in one step |
+
+**It is fixed at creation.** `CreateJob` writes the resolved default into the
+stored spec, and an `UpdateJob` that would change the effective duration
+(directly, or by changing `task_ttl` while omitting it) is FailedPrecondition;
+omitting the field keeps the stored one. The server judges expiry by the stored
+duration, so shortening it would make grants already handed out outlive what
+the server assumes.
+
+### Fencing tokens and what the guarantee assumes
+
+A lease cannot stop a process that is paused (a long GC, a frozen VM) between
+checking `Continuous()` and acting: it wakes up after its lease ended and
+writes. For side effects that must be exclusive, pass `Handle.Token()`, the job
+id and the generation from which the task has held the range continuously, to
+storage that rejects a write carrying a lower token than it has seen for the
+key. Within one job a later holder always has a larger generation
+([`sdk-go.md`](sdk-go.md#fencing-tokens)).
+
+The guarantee assumes:
+
+- **The database never loses a committed write.** Do not restore a LEASED
+  job's database to an earlier point while its tasks run: stop the tasks, or
+  wait `lease_duration`, first. Ranger detects the common case (a task reports a
+  generation above the stored history; a publish finds the latest generation is
+  not the one it reconciled against) and quarantines for one lease, but cannot
+  detect a restore whose snapshot postdates the job's last publish.
+- **Clock rates, not offsets, are bounded.** Task and database clocks may differ
+  in rate by at most 1% over a lease, and the database clock does not jump.
+- **Credentials are trusted** as described in [SECURITY.md](../SECURITY.md#leased-consistency-trust-model).
+
+Three metrics show it working: `ranger_handoffs_in_flight` (gauge per job:
+replicas currently `PENDING` or `REVOKING`), `ranger_handoff_duration`
+(histogram, seconds from the generation that started a move to the one that
+completed it, labeled `released_by` = `ack`, `expiry` or `dead`; mostly `ack`
+when healthy) and `ranger_lease_publish_stale` (publishes refused because a
+task judged dead had heartbeated since; the leader recomputes at once). The
+generations a move publishes carry the reason `handoff`.

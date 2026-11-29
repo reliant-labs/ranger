@@ -83,17 +83,12 @@ type Settings struct {
 	Leased bool
 	// LeaseDuration is how long one heartbeat lets a task of a Leased job
 	// serve (0 for an EVENTUAL job): the spec's lease_duration, by default
-	// DefaultLeaseFraction of TaskTTL.
+	// DefaultLeaseNum/DefaultLeaseDen of TaskTTL.
 	LeaseDuration time.Duration
-}
-
-// LeaseGap is lease_duration + lease.Slack: how long after a task's last
-// heartbeat every grant it holds has certainly ended. 0 for an EVENTUAL job.
-func (s Settings) LeaseGap() time.Duration {
-	if !s.Leased {
-		return 0
-	}
-	return lease.Gap(s.LeaseDuration)
+	// LeaseGap is LeaseDuration + lease.Slack: how long after a task's last
+	// heartbeat every grant it holds has certainly ended. 0 for an EVENTUAL
+	// job.
+	LeaseGap time.Duration
 }
 
 // Resolve layers spec over the server defaults in cfg. It checks what can be
@@ -216,7 +211,7 @@ func (s *Settings) resolveLease(spec *jobsv1.JobSpec) []error {
 	if !set {
 		d = s.TaskTTL * DefaultLeaseNum / DefaultLeaseDen
 	}
-	s.LeaseDuration = d
+	s.LeaseDuration, s.LeaseGap = d, lease.Gap(d)
 	var errs []error
 	if d < 2*s.HeartbeatInterval {
 		errs = append(errs, fmt.Errorf("lease_duration %s must be at least twice the heartbeat interval tasks are told (%s), so every lease gets two renewals", d, s.HeartbeatInterval))

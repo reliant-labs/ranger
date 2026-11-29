@@ -97,7 +97,7 @@ func (s *Service) Heartbeat(
 		AppliedGeneration: req.GetAppliedGeneration(),
 		StartedAt:         startedAt,
 		StaleAfter:        settings.TaskTTL,
-		LeaseGap:          settings.LeaseGap(),
+		LeaseGap:          settings.LeaseGap,
 	}, req.GetLoad())
 	if err != nil {
 		return nil, svcerr.Wrap(err)

@@ -172,19 +172,26 @@ func (s *Service) UpdateJob(
 			return nil, err
 		}
 		if touchesSpec(req.GetUpdateMask().GetPaths()) {
-			st, err := s.validateSpec(req.Job.Spec)
-			if err != nil {
-				return nil, err
-			}
-			if req.Job.Spec == nil && st.Leased {
-				req.Job.Spec = &pb.JobSpec{}
-			}
-			if err := s.checkFixedFields(ctx, req.Job.Id, req.Job.Spec, st); err != nil {
+			if err := s.prepareSpecUpdate(ctx, req.Job); err != nil {
 				return nil, err
 			}
 		}
 	}
 	return crud.Update(s.crudUpdateJobOp())(ctx, req)
+}
+
+// prepareSpecUpdate validates the spec an update writes and refuses changes
+// to what is fixed at creation (checkFixedFields), filling a LEASED spec's
+// omitted lease_duration from the stored one.
+func (s *Service) prepareSpecUpdate(ctx context.Context, job *pb.Job) error {
+	st, err := s.validateSpec(job.Spec)
+	if err != nil {
+		return err
+	}
+	if job.Spec == nil && st.Leased {
+		job.Spec = &pb.JobSpec{}
+	}
+	return s.checkFixedFields(ctx, job.Id, job.Spec, st)
 }
 
 // DeleteJob delegates CRUD delete to pkg/crud.

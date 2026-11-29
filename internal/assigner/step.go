@@ -206,7 +206,7 @@ func (r *runner) step(ctx context.Context, trig trigger) error {
 	// nothing any more, so its ranges move then rather than at task_ttl.
 	liveFor := st.TaskTTL
 	if st.Leased {
-		liveFor = min(liveFor, st.LeaseGap())
+		liveFor = min(liveFor, st.LeaseGap)
 	}
 	eligible, live, nextExpiry := classify(r.withTakeoverGrace(tasks), liveFor)
 	r.nextExpiry = nextExpiry
@@ -214,7 +214,7 @@ func (r *runner) step(ctx context.Context, trig trigger) error {
 
 	fp := fingerprint(eligible)
 	if st.Leased {
-		return r.stepLeased(ctx, log, job, st, trig, tasks, eligible, live, fp)
+		return r.stepLeased(ctx, log, job, st, trig, membership{tasks: tasks, eligible: eligible, live: live, fp: fp})
 	}
 	if trig == trigHandoff {
 		return nil // only LEASED jobs have handoffs

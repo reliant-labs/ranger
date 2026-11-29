@@ -116,8 +116,8 @@ func TestLeasedHeartbeatFences(t *testing.T) {
 
 	// Replacement: fence to latest, predecessor snapshot set; an
 	// acknowledgement by the replacement is not a FenceReached crossing.
-	time.Sleep(10 * time.Millisecond)
 	in2 := leasedHB("t", "b")
+	in2.StartedAt = time.Now().Add(time.Second) // the newer process
 	in2.AppliedGeneration = 99
 	res, err = h.st.Heartbeat(h.ctx, job, in2, nil)
 	if err != nil || !res.IncarnationChanged || res.Task.LeaseFence != 5 || res.Task.PredecessorHeartbeatAge < 0 || res.FenceReached {

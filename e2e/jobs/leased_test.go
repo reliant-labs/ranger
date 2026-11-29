@@ -84,7 +84,8 @@ func (p *probes) start(task string) int {
 	id := p.nextID
 	p.nextID++
 	p.mu.Unlock()
-	cmd := exec.Command(p.bin)
+	// The process lives until the test or its cleanup kills it.
+	cmd := exec.CommandContext(context.Background(), p.bin)
 	cmd.Env = append(append(os.Environ(), p.env...), "TASK_ID="+task, "PROBE_KEYS="+strconv.Itoa(probeKeys)) //nolint:forbidigo // child-process env
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -284,7 +285,8 @@ func TestLeasedConsistency(t *testing.T) {
 
 	// 2. Stall an owner (SIGSTOP) past its lease: it must not serve when it
 	// resumes until it holds a new lease and assignment.
-	time.Sleep(gap) // let the restarted task settle in
+	// forge:lint-disable-next-line forge-test-fixed-sleep: let the restarted task's predecessor clear and the job settle before the next fault; nothing to wait on
+	time.Sleep(gap)
 	stalled := p.owner(1, 150*time.Millisecond, nil)
 	t.Logf("SIGSTOP probe %d (%s)", stalled, p.procs[stalled].task)
 	p.signal(stalled, syscall.SIGSTOP)
@@ -293,9 +295,11 @@ func TestLeasedConsistency(t *testing.T) {
 	if took > bound {
 		t.Errorf("recovery from a stalled owner took %v, want within %v", took, bound)
 	}
+	// forge:lint-disable-next-line forge-test-fixed-sleep: keep the owner stalled a while past the takeover, so it resumes holding a stale assignment
 	time.Sleep(500 * time.Millisecond)
 	p.signal(stalled, syscall.SIGCONT)
-	time.Sleep(2 * gap) // the resumed process rejoins; its spans are checked below
+	// forge:lint-disable-next-line forge-test-fixed-sleep: let the resumed process run (and report any span it wrongly holds) before the next fault
+	time.Sleep(2 * gap)
 
 	// 3. Rolling restart: SIGTERM (graceful close) and restart each task.
 	for _, task := range tasks {
@@ -306,6 +310,7 @@ func TestLeasedConsistency(t *testing.T) {
 		took = p.waitCovered("rolling restart of "+task, bound+5*time.Second, nil)
 		t.Logf("rolling restart of %s: every key served after %v", task, took)
 	}
+	// forge:lint-disable-next-line forge-test-fixed-sleep: collect the probes' last span reports (flushed every 20ms) before checking
 	time.Sleep(time.Second)
 	p.checkExclusive()
 }

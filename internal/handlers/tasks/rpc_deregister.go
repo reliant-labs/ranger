@@ -32,7 +32,7 @@ func (s *Service) Deregister(
 	if err != nil {
 		return nil, svcerr.Wrap(err)
 	}
-	removed, err := s.deps.Store.Deregister(ctx, job.ID, req.GetTaskId(), req.GetIncarnation(), settings.LeaseGap())
+	removed, err := s.deps.Store.Deregister(ctx, job.ID, req.GetTaskId(), req.GetIncarnation(), settings.LeaseGap)
 	if err != nil {
 		return nil, svcerr.Wrap(err)
 	}

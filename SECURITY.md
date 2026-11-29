@@ -105,6 +105,45 @@ automation that manage jobs.
   shows prefix, role, scope, expiry and last use (to within about a minute),
   never the secret. Set `--expires` on keys that do not need to live forever.
 
+### LEASED consistency trust model
+
+A job created with `CONSISTENCY_MODE_LEASED` promises that at most
+`max_replicas` tasks serve a key at any instant
+([design](docs/design/leased-consistency.md)). That promise holds only while
+these hold, and several are about who may call what:
+
+- **The database is the arbiter.** It must never lose a committed write.
+  Restoring a LEASED job's database to an earlier point while its tasks run can
+  void the guarantee (stored heartbeats then predate grants tasks still hold).
+  Ranger detects the common case and waits out one lease, but cannot detect a
+  restore whose snapshot postdates the job's last publish: stop the job's tasks,
+  or wait `lease_duration`, first. Anyone who can write the database can grant
+  ownership; protect it as you do the control plane.
+- **Clock rates are bounded, offsets are not trusted.** Leases are measured on
+  each task's monotonic clock and expiry on the database's clock; a task or
+  database whose clock rate is off by more than 1% over a lease (or whose
+  database clock jumps) breaks the argument. Task wall clocks are never used.
+- **An `admin` key is powerful.** It sees task incarnations and so can call
+  `Deregister` for a live task, which asserts "this task stopped serving" and
+  lets its ranges move at once while the task may still be serving. Treat an
+  admin key as you would the task's own credential, and keep admin keys out of
+  anything that runs next to tasks.
+- **A `dataplane` key can impersonate tasks of its job.** Beyond the existing
+  `Heartbeat` impersonation above, a holder can heartbeat as another task and so
+  obtain that task's leases, or deregister it, and thereby be granted ranges in
+  its place. Exclusivity is only as strong as the set of processes holding the
+  job's data-plane key; scope one key per job and treat every holder as trusted.
+- **Exclusive side effects need fencing tokens.** A lease bounds when a task
+  _believes_ it owns a key; it cannot stop a process paused (GC, VM freeze)
+  between checking `Handle.Continuous()` and writing from acting after its lease
+  ended. Pass `Handle.Token()` to the storage you write and have it reject lower
+  tokens ([sdk-go](docs/sdk-go.md#fencing-tokens)). Without it the guarantee is
+  about ownership as Ranger sees it, not about your external side effects.
+- **A LEASED job fails closed.** If the control plane is unreachable its
+  servers stop serving when their leases run out. That is availability traded
+  for safety; a denial of service against the control plane (or an admin key
+  that deletes the job) therefore also silences the job's servers.
+
 ## Scope
 
 This policy applies to the code in this repository. Issues in
