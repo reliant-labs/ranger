@@ -153,7 +153,16 @@ Write `gap = lease_duration + δ` (δ = 500ms). The fence is raised
    replacement also sets `predecessor_heartbeat_at` to it. The lapse rule is
    what makes a task that was dropped as dead unable to resume serving an
    assignment it still holds: that assignment is below the generation that
-   dropped it, which is at or below the new fence. (The v0.1 "back from past
+   dropped it, which is at or below the new fence. The lapse is judged at
+   the moment the heartbeat holds the row lock (`clock_timestamp()` in the
+   UPDATE), **not** at its transaction's start (`now()`): a publish that
+   started later but locked the row first may have judged the task dead at
+   its own start, and a "not lapsed" verdict taken at an earlier instant
+   would hand out a grant still covering the assignment the task was just
+   dropped from. In general, a claim that something has *expired* may be
+   evaluated at any earlier instant (it stays true), but a claim that it has
+   *not* expired, when safety depends on it, must be evaluated after the
+   lock that orders it against the claims of others. (The v0.1 "back from past
    its TTL" membership signal is kept as is; the lease rule uses `gap`,
    because the assigner may drop a dead task before its TTL.) An insert also
    takes a transaction-scoped advisory lock shared with the publish
@@ -457,3 +466,11 @@ implementing it; the sections above are corrected:
    first heartbeat; LEASED assignments now always carry `replica_states`.
 10. `lease_duration` was mutable; shortening it is unsafe. It is fixed at
     creation and materialized in the stored spec.
+11. Found by the deterministic simulation (seed 1191, all fault knobs
+    off): the heartbeat judged the lapse with `now()`, its transaction's
+    start, while a concurrent publish judged the same task dead with a later
+    `now()` and locked the row first; the heartbeat then kept the old fence
+    and its grant covered a generation that still listed the task `ACTIVE`
+    on a range another task had been promoted on. The lapse is now judged at
+    lock time; `TestLapseJudgedAtLockTime` (real Postgres) and the
+    simulation's `LapseAtTxStart` knob pin the regression.

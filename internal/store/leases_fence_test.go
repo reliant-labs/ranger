@@ -372,3 +372,56 @@ func TestLeasedDeregisterKeepsRowWithLivePredecessor(t *testing.T) {
 		}
 	}
 }
+
+// TestLapseJudgedAtLockTime is the race the safety simulation found (seed
+// 1191): a heartbeat whose transaction STARTS while the task is still inside
+// the lease gap, but that only gets the row lock after the gap has passed
+// (behind a publish that judged the task dead and dropped it), must count as
+// a lapse and raise the fence. Judged at the transaction's start it would
+// not, and the grant would cover the assignment the task was dropped from.
+func TestLapseJudgedAtLockTime(t *testing.T) {
+	h := newHarness(t)
+	job := h.seedJob(t, "", "kv", "")
+	lease := mustAcquire(t, h, job, "leader", time.Minute)
+	if _, err := h.st.PublishLeasedAssignment(h.ctx, lease, leasedAssignment(1, "t"), 10, store.Fencing{Gap: testGap}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.st.Heartbeat(h.ctx, job, leasedHB("t", "1"), nil); err != nil {
+		t.Fatal(err)
+	}
+	// 300ms short of the gap.
+	h.ageHeartbeat(t, job, "t", testGap-300*time.Millisecond)
+
+	// The "publish": hold the row lock, then (once the heartbeat's
+	// transaction has started and is waiting) let the gap pass, publish
+	// generation 2 and release the lock.
+	tx, err := h.db.BeginTx(h.ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(h.ctx, `SELECT 1 FROM tasks WHERE job_id = $1 AND task_id = 't' FOR UPDATE`, job); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan store.HeartbeatResult, 1)
+	go func() {
+		res, err := h.st.Heartbeat(h.ctx, job, leasedHB("t", "1"), nil)
+		if err != nil {
+			t.Error(err)
+		}
+		done <- res
+	}()
+	// forge:lint-disable-next-line forge-test-fixed-sleep: the point is that real time passes the gap while the heartbeat waits on the lock
+	time.Sleep(600 * time.Millisecond)
+	if _, err := tx.ExecContext(h.ctx, `INSERT INTO assignments (job_id, generation, payload, leader, epoch)
+		VALUES ($1, 2, ''::bytea, 'leader', $2)`, job, int64(lease.Epoch)); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	res := <-done
+	if res.Task.LeaseFence != 2 {
+		t.Fatalf("heartbeat that got the lock after the gap returned fence %d, want 2 (a lapse raises it to the latest generation)", res.Task.LeaseFence)
+	}
+}

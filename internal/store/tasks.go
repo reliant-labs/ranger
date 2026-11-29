@@ -63,8 +63,9 @@ const registrationLockSQL = `hashtextextended('ranger.tasks:' || $1, 0)`
 // raised to the job's latest generation, snapshotting fence_heartbeat_at to
 // the previous last_heartbeat_at, when the heartbeat inserts the row,
 // replaces its incarnation (also recording predecessor_heartbeat_at), or
-// arrives more than LeaseGap after the previous one (every grant lapsed); see
-// docs/design/leased-consistency.md, "Fences and release".
+// arrives more than LeaseGap after the previous one (every grant lapsed),
+// judged at the moment the row lock is held, not at the transaction's start;
+// see docs/design/leased-consistency.md, "Fences and release".
 //
 // The returned HeartbeatResult.Changed tells the assigner whether membership
 // changed in a way it must react to. An unknown job is ErrNotFound; malformed
@@ -164,20 +165,34 @@ func (s *service) Heartbeat(ctx context.Context, jobID string, in HeartbeatInput
 			res.Changed = res.IncarnationChanged || old.Address != in.Address || old.Zone != in.Zone ||
 				old.Capacity != in.Capacity || old.State != in.State
 			replaced := leased && res.IncarnationChanged
-			// HeartbeatAge was computed by the database under the row lock.
-			raise := replaced || (leased && old.HeartbeatAge > in.LeaseGap)
+			// The lapse ("every grant has ended, raise the fence") is judged
+			// in the UPDATE, at lock_time: clock_timestamp() taken once, while
+			// this transaction holds the row lock. NOT by old.HeartbeatAge,
+			// which is measured from now(), the transaction's START: a LEASED
+			// publish that started later but locked the row first may have
+			// judged the task dead (past the gap) at its own start and dropped
+			// it, and a "not lapsed" verdict from an earlier instant would then
+			// hand the task a grant still covering the assignment it was
+			// dropped from. Judged at lock time, the verdict is "lapsed"
+			// whenever such a publish committed first, so the fence rises to
+			// at least its generation. ("Expired" claims made at an earlier
+			// instant, like the publish's, stay true and need no such care.)
+			// Found by the deterministic safety simulation (internal/leasesim).
 			t, err := scanTask(s.deps.DB.QueryRow(ctx, `UPDATE tasks SET incarnation = $3, address = $4, capacity = $5, zone = $6,
 					labels = $7::jsonb, state = $8, applied_generation = $9,
 					registered_at = CASE WHEN incarnation = $3 THEN registered_at ELSE now() END,
 					started_at = CASE WHEN incarnation = $3 THEN COALESCE($10::timestamptz, started_at) ELSE $10::timestamptz END,
 					last_heartbeat_at = GREATEST(last_heartbeat_at, now()),
-					lease_fence = CASE WHEN $11 THEN GREATEST(lease_fence, `+latestGenerationSQL+`) ELSE lease_fence END,
-					fence_heartbeat_at = CASE WHEN $11 THEN last_heartbeat_at ELSE fence_heartbeat_at END,
-					predecessor_heartbeat_at = CASE WHEN $12 THEN last_heartbeat_at ELSE predecessor_heartbeat_at END
+					lease_fence = CASE WHEN $11 OR ($12 AND lock_time.at - last_heartbeat_at > make_interval(secs => $13))
+						THEN GREATEST(lease_fence, `+latestGenerationSQL+`) ELSE lease_fence END,
+					fence_heartbeat_at = CASE WHEN $11 OR ($12 AND lock_time.at - last_heartbeat_at > make_interval(secs => $13))
+						THEN last_heartbeat_at ELSE fence_heartbeat_at END,
+					predecessor_heartbeat_at = CASE WHEN $11 THEN last_heartbeat_at ELSE predecessor_heartbeat_at END
+				FROM (SELECT clock_timestamp() AS at) AS lock_time
 				WHERE job_id = $1 AND task_id = $2
 				RETURNING `+taskColumns,
 				jobID, in.TaskID, in.Incarnation, in.Address, in.Capacity, in.Zone, string(labelsJSON), string(in.State),
-				int64(in.AppliedGeneration), startedAt, raise, replaced))
+				int64(in.AppliedGeneration), startedAt, replaced, leased, in.LeaseGap.Seconds()))
 			if err != nil {
 				return err
 			}
