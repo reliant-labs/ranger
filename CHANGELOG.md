@@ -19,11 +19,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     the heartbeat interval, at most `task_ttl` − 500ms; LEASED only), fixed at
     creation along with `consistency`. `HeartbeatRequest.lease_aware` (12) and
     `HeartbeatResponse.lease` (5, `Lease{valid_for, min_generation, job_id}`).
-    LEASED assignments always carry `RangeTable.replica_states`. EVENTUAL is
-    unchanged on the wire.
+    LEASED assignments always carry `RangeTable.replica_states` and encode
+    active replicas as the new `REPLICA_STATE_LEASED_ACTIVE` (4). EVENTUAL is
+    unchanged on the wire except that assignments now carry incarnation
+    digests (below).
   - Control plane: `handoff` publish reason; leader quarantine of one lease
-    after taking a LEASED job; migration `20261130000000_ranger_leased_consistency`
-    adds `tasks.lease_fence`, `fence_heartbeat_at`, `predecessor_heartbeat_at`.
+    after taking a LEASED job, and until a deleted LEASED job of the same name
+    has lost its leases (`job_tombstones`); only in-flight ranges are pinned
+    during a handoff; crash-looping tasks are ineligible while flapping.
+    Migrations `20261130000000`–`20261130000003` add `tasks.lease_fence`,
+    `fence_heartbeat_at`, `predecessor_heartbeat_at`, `active_incarnation`,
+    the `job_tombstones` table and triggers (tombstones on LEASED job
+    deletion; a guard refusing non-lease-aware deletes of LEASED task rows).
+    Upgrade every control-plane replica before creating LEASED jobs.
   - Go SDK: `Rangelet.WaitOwns`/`WaitOwnsString`/`WaitOwnsKey`, `Handle.Token`,
     `LeaseExpiry`, `LeaseRenewalFailures`, `Leased`, `Owner.State`;
     `routing.Replica.State`; `rangertest.WithLeases`, `SetLeaseFence`,
@@ -42,6 +50,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `REPLICA_STATE_LEASED_ACTIVE`, which v0.1 readers refuse.
 - The Router routes to a range's `ACTIVE` replicas, or its `PENDING` ones when
   none is `ACTIVE`, and never to `REVOKING`, in LEASED jobs only.
+- Assignments carry `keyspace.IncarnationDigest` of each task's incarnation
+  instead of the incarnation, so no reader of an assignment can `Deregister` a
+  task. EVENTUAL jobs see every task's `Since` reset once on upgrade.
+- A `Watcher` never re-adopts a job id it has left, nor an older one.
+- Task garbage collection judges age by the database's clock, under the job
+  lease.
 
 ### Deprecated
 

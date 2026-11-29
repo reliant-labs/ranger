@@ -66,7 +66,9 @@ type ReconcileResult struct {
 //     the task is cleared; otherwise it is pending.
 //
 // Adjacent segments of one target range whose replica lists come out equal
-// are merged (Since is the latest of the parts, so it holds for every key).
+// are merged (Since is the latest of the parts, so it holds for every key;
+// a Handle taken on the older part then reports Continuous false — spurious,
+// never unsafe).
 // Next takes target's identity, task table and stats, plus prev's task
 // entries for tasks kept only as revoking. Neither input is modified.
 //

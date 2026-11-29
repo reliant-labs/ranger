@@ -334,6 +334,11 @@ them is yours.
 
 ### Continuity across lease lapses
 
+(One spurious `false` exists in both modes: when two adjacent ranges a task
+holds are merged, the merged range carries the later of their `Since`
+generations, so a handle taken on the older part reports non-continuous. It
+is never wrongly `true`.)
+
 `Handle.Continuous()` is additionally false if the lease **lapsed at any point
 since the handle was taken**, even if it was renewed and the range never left:
 the Rangelet counts lease epochs, and a handle remembers the one it was taken

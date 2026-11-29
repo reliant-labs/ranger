@@ -372,8 +372,12 @@ or its lease ran out (`lease_duration + 500ms` after the last heartbeat that
 could still have covered the old assignment), or it is dead (silent for longer
 than that). A range that does not move never pauses, and a pure addition (a
 replica added within `max_replicas`, nothing leaving) is `ACTIVE` at once.
-While any replica is `PENDING` or `REVOKING`, load rebalancing waits;
-membership repairs (a dead owner's ranges) still run, so moves never pile up.
+A range with a move in flight stays on its current owners until the move
+completes (as do the other ranges of a task that is still `REVOKING`
+somewhere), so moves never pile up on one range; the rest of the job keeps
+rebalancing, and membership repairs (a dead owner's ranges) always run. A task
+that restarts three times within five lease gaps is treated as flapping and
+gets no ranges until it has been stable for five gaps.
 
 ### What it costs
 
@@ -397,14 +401,21 @@ membership repairs (a dead owner's ranges) still run, so moves never pile up.
   for `(lease_duration + 500ms) × 1.01`. A new job's first assignment is
   therefore all `PENDING` for about one lease before its replicas turn
   `ACTIVE`, and a handoff in flight across a leader failover waits one extra
-  lease. Nothing in the database can reveal a job that was deleted and recreated
-  under the same name, or a database restored to a snapshot, so the new leader
-  waits out every grant that could exist.
+  lease. **A job recreated under the name of a deleted LEASED job** stays
+  quarantined until every lease of the deleted job has run out (a tombstone
+  the deletion leaves, valid for the *old* job's `lease_duration + 500ms`,
+  stretched by 1%), however short the new job's lease.
 - **A restarted task is `PENDING`** (same `TaskID`, new incarnation) until its
   predecessor's last heartbeat is older than `lease_duration + 500ms`, because
-  the dead process may still be serving on a partitioned node. `Deregister` of
+  the dead process may still be serving on a partitioned node. Only a
+  predecessor that was ever `ACTIVE` counts: a process that crashed before
+  being promoted served nothing and is not waited out. `Deregister` of
   a task whose predecessor may still hold a lease keeps the row (`DRAINING`)
   until it expires.
+- **Every control-plane replica must run v0.2 before you create a LEASED
+  job.** A v0.1 replica rejects the spec, so a LEASED job stalls whenever one
+  leads it (the database refuses its deletes of LEASED task rows, so it
+  cannot do worse).
 - **v0.2 SDKs required, for Routers and Rangelets.** The Rangelet always sends
   `lease_aware`; a LEASED job refuses (FailedPrecondition) heartbeats without
   it. LEASED assignments encode active replicas as
@@ -425,13 +436,17 @@ it stops serving. Validation, at `CreateJob`/`UpdateJob`:
 | ---------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
 | at least twice the heartbeat interval tasks are told | every lease gets two renewals, so one lost heartbeat does not cost the lease                    |
 | at most `task_ttl` − 500ms                           | a task that missed its TTL has already lost its lease, so its ranges can be granted in one step |
+| at least 1s                                          | heartbeats run every half lease at most                                                         |
 
-**It is fixed at creation.** `CreateJob` writes the resolved default into the
-stored spec, and an `UpdateJob` that would change the effective duration
-(directly, or by changing `task_ttl` while omitting it) is FailedPrecondition;
-omitting the field keeps the stored one. The server judges expiry by the stored
-duration, so shortening it would make grants already handed out outlive what
-the server assumes.
+**It is fixed at creation.** `CreateJob` writes the resolved `lease_duration`
+and `task_ttl` into the stored spec, and an `UpdateJob` that would change the
+effective duration is FailedPrecondition; omitting the field keeps the stored
+one. The server judges expiry by the stored duration, so shortening it would
+make grants already handed out outlive what the server assumes. `task_ttl` may
+still be changed within the bound above. Because both are stored, a later
+change of the server's defaults never invalidates a LEASED job: the "two
+renewals" check runs when a spec is written, and afterwards the heartbeat
+interval tasks are told is capped at half the lease instead.
 
 ### Fencing tokens and what the guarantee assumes
 
@@ -445,12 +460,17 @@ key. Within one job a later holder always has a larger generation
 
 The guarantee assumes:
 
-- **The database never loses a committed write.** Do not restore a LEASED
-  job's database to an earlier point while its tasks run: stop the tasks, or
-  wait `lease_duration`, first. Ranger detects the common case (a task reports a
-  generation above the stored history; a publish finds the latest generation is
-  not the one it reconciled against) and quarantines for one lease, but cannot
-  detect a restore whose snapshot postdates the job's last publish.
+- **The database never loses a committed write.** After restoring the
+  control-plane database to an earlier point, keep the control plane
+  unreachable to tasks for at least `lease_duration + 500ms` from when it last
+  served before the restore, or stop the LEASED jobs' tasks first. The
+  restored rows have forgotten fences raised after the snapshot, so otherwise a
+  task holding a generation inside the restored history can be granted a lease
+  on a range that another task still serves under its pre-restore lease, for
+  up to `lease_duration`. Ranger narrows the rest: a task reporting a
+  generation above the stored history gets no lease (and drops its own), and a
+  leader that sees the regression republishes every replica `PENDING` with
+  every fence raised and waits out a lease.
 - **Clock rates, not offsets, are bounded.** Task and database clocks may differ
   in rate by at most 1% over a lease, and the database clock does not jump.
 - **Credentials are trusted** as described in [SECURITY.md](../SECURITY.md#leased-consistency-trust-model).
