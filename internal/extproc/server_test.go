@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -482,11 +483,22 @@ func TestServerReportsLoad(t *testing.T) {
 	}
 }
 
-// slowCloseRouter takes a second to close, like a Router flushing its last
-// load report to a slow control plane.
-type slowCloseRouter struct{ stuckRouter }
+// barrierRouter's Close returns only once every Router of the server is
+// closing at the same time, so a server that closed them one by one would
+// never get past the first.
+type barrierRouter struct {
+	stuckRouter
+	started *atomic.Int32
+	all     chan struct{}
+	n       int32
+}
 
-func (slowCloseRouter) Close() { time.Sleep(time.Second) }
+func (b barrierRouter) Close() {
+	if b.started.Add(1) == b.n {
+		close(b.all)
+	}
+	<-b.all
+}
 
 func TestCloseIsConcurrent(t *testing.T) {
 	f, err := ParseFile([]byte(`
@@ -495,16 +507,19 @@ routes: [{name: r, job: a, key: [{header: x}]}]`))
 	if err != nil {
 		t.Fatal(err)
 	}
+	var started atomic.Int32
+	all := make(chan struct{})
 	srv, err := New(Options{Routes: f, Ranger: rangerclient.Config{Target: "http://127.0.0.1:1"}, Logger: slog.New(slog.DiscardHandler),
-		NewRouter: func(routing.Config) (Router, error) { return slowCloseRouter{}, nil }})
+		NewRouter: func(routing.Config) (Router, error) { return barrierRouter{started: &started, all: all, n: 4}, nil }})
 	if err != nil {
 		t.Fatal(err)
 	}
-	start := time.Now()
 	srv.Close()
 	srv.Close() // idempotent
-	if d := time.Since(start); d > 2500*time.Millisecond {
-		t.Fatalf("closing four routers that take 1s each took %v; they must close concurrently", d)
+	select {
+	case <-all:
+	default:
+		t.Fatalf("only %d of 4 routers were closing at once; Close must close them concurrently", started.Load())
 	}
 }
 
