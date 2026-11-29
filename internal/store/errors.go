@@ -37,6 +37,11 @@ var (
 	// published is not latest+1 (svcerr: Aborted).
 	ErrConflict error = &sentinel{"generation conflict", svcerr.ErrAborted}
 
+	// ErrStale means a LEASED publish was refused because a fact it relied
+	// on no longer holds: a task it dropped as dead has heartbeated since.
+	// The caller recomputes from fresh rows (svcerr: Aborted).
+	ErrStale error = &sentinel{"lease facts are stale", svcerr.ErrAborted}
+
 	// ErrInvalid means the input cannot be stored as given (svcerr:
 	// InvalidArgument).
 	ErrInvalid error = &sentinel{"invalid input", svcerr.ErrInvalidArgument}

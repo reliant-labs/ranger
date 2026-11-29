@@ -20,6 +20,7 @@ import (
 	"github.com/reliant-labs/ranger/internal/store"
 	"github.com/reliant-labs/ranger/pkg/balancer"
 	"github.com/reliant-labs/ranger/pkg/config"
+	"github.com/reliant-labs/ranger/pkg/lease"
 
 	// The built-in balancers, so every spec check (and every package that
 	// resolves specs: the jobs handler, the assigner) knows their names.
@@ -78,6 +79,21 @@ type Settings struct {
 	LoadSourceParams  loadsource.Params
 	// HistoryLimit is how many generations to keep.
 	HistoryLimit int
+	// Leased is true for a CONSISTENCY_MODE_LEASED job.
+	Leased bool
+	// LeaseDuration is how long one heartbeat lets a task of a Leased job
+	// serve (0 for an EVENTUAL job): the spec's lease_duration, by default
+	// DefaultLeaseFraction of TaskTTL.
+	LeaseDuration time.Duration
+}
+
+// LeaseGap is lease_duration + lease.Slack: how long after a task's last
+// heartbeat every grant it holds has certainly ended. 0 for an EVENTUAL job.
+func (s Settings) LeaseGap() time.Duration {
+	if !s.Leased {
+		return 0
+	}
+	return lease.Gap(s.LeaseDuration)
 }
 
 // Resolve layers spec over the server defaults in cfg. It checks what can be
@@ -160,8 +176,12 @@ func Resolve(spec *jobsv1.JobSpec, cfg *config.RangerConfig) (Settings, error) {
 	}
 	switch spec.GetConsistency() {
 	case sharedv1.ConsistencyMode_CONSISTENCY_MODE_UNSPECIFIED, sharedv1.ConsistencyMode_CONSISTENCY_MODE_EVENTUAL:
+		if spec.GetLeaseDuration() != nil {
+			errs = append(errs, errors.New("lease_duration applies only to consistency LEASED"))
+		}
 	case sharedv1.ConsistencyMode_CONSISTENCY_MODE_LEASED:
-		errs = append(errs, errors.New("consistency LEASED is not implemented yet"))
+		s.Leased = true
+		errs = append(errs, s.resolveLease(spec)...)
 	default:
 		errs = append(errs, fmt.Errorf("unknown consistency mode %d", spec.GetConsistency()))
 	}
@@ -175,6 +195,36 @@ func Resolve(spec *jobsv1.JobSpec, cfg *config.RangerConfig) (Settings, error) {
 		return Settings{}, invalid(err)
 	}
 	return s, nil
+}
+
+// DefaultLeaseNum / DefaultLeaseDen is the default lease_duration as a
+// fraction of task_ttl (2/3: 10s of the default 15s TTL).
+const (
+	DefaultLeaseNum = 2
+	DefaultLeaseDen = 3
+)
+
+// resolveLease sets s.LeaseDuration for a LEASED spec and checks it: at
+// least two heartbeat intervals (two renewals per lease) and at most
+// task_ttl - lease.Slack, so a task that missed its TTL has already lost its
+// lease. Call it after TaskTTL and HeartbeatInterval are resolved.
+func (s *Settings) resolveLease(spec *jobsv1.JobSpec) []error {
+	d, set, err := duration(spec.GetLeaseDuration(), "lease_duration")
+	if err != nil {
+		return []error{err}
+	}
+	if !set {
+		d = s.TaskTTL * DefaultLeaseNum / DefaultLeaseDen
+	}
+	s.LeaseDuration = d
+	var errs []error
+	if d < 2*s.HeartbeatInterval {
+		errs = append(errs, fmt.Errorf("lease_duration %s must be at least twice the heartbeat interval tasks are told (%s), so every lease gets two renewals", d, s.HeartbeatInterval))
+	}
+	if d+lease.Slack > s.TaskTTL {
+		errs = append(errs, fmt.Errorf("lease_duration %s must be at most task_ttl %s minus %s, so a task past its TTL has lost its lease", d, s.TaskTTL, lease.Slack))
+	}
+	return errs
 }
 
 // Validate is Resolve plus building the job's balancer and load source with

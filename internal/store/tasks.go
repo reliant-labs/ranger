@@ -17,7 +17,22 @@ import (
 )
 
 const taskColumns = `job_id, task_id, incarnation, address, capacity, zone, labels, state, applied_generation,
-	registered_at, started_at, last_heartbeat_at, EXTRACT(EPOCH FROM (now() - last_heartbeat_at))::float8`
+	registered_at, started_at, last_heartbeat_at, EXTRACT(EPOCH FROM (now() - last_heartbeat_at))::float8,
+	lease_fence, EXTRACT(EPOCH FROM (now() - fence_heartbeat_at))::float8,
+	EXTRACT(EPOCH FROM (now() - predecessor_heartbeat_at))::float8`
+
+// latestGenerationSQL is the job's latest published generation, as a scalar
+// subquery on $1. Statements that use it run after the task row (or the
+// job's registration lock) is held, so under READ COMMITTED they see every
+// publish that committed before the lock was granted.
+const latestGenerationSQL = `(SELECT COALESCE(max(generation), 0) FROM assignments WHERE job_id = $1)`
+
+// registrationLockSQL takes the job's transaction-scoped registration lock
+// on $1: shared by heartbeats that insert a task row, exclusive by a LEASED
+// publish that drops tasks as dead. A missing row has nothing to lock, so
+// without it a publish that saw a task's row gone (dead) could commit while
+// the task re-registers with a fence below the publish's generation.
+const registrationLockSQL = `hashtextextended('ranger.tasks:' || $1, 0)`
 
 // Heartbeat registers or refreshes a task of a job and, in the same
 // transaction, records its load report when load is non-nil.
@@ -42,6 +57,15 @@ const taskColumns = `job_id, task_id, incarnation, address, capacity, zone, labe
 // flip the row back and forth nor record load. When neither
 // side carries a StartedAt (two old SDKs) the newcomer wins, as before.
 //
+// last_heartbeat_at never moves backwards (GREATEST with now(), the
+// transaction's start), so it bounds every grant a heartbeat has returned.
+// For a LEASED job (HeartbeatInput.LeaseGap > 0) the row's lease fence is
+// raised to the job's latest generation, snapshotting fence_heartbeat_at to
+// the previous last_heartbeat_at, when the heartbeat inserts the row,
+// replaces its incarnation (also recording predecessor_heartbeat_at), or
+// arrives more than LeaseGap after the previous one (every grant lapsed); see
+// docs/design/leased-consistency.md, "Fences and release".
+//
 // The returned HeartbeatResult.Changed tells the assigner whether membership
 // changed in a way it must react to. An unknown job is ErrNotFound; malformed
 // input is ErrInvalid.
@@ -64,6 +88,9 @@ func (s *service) Heartbeat(ctx context.Context, jobID string, in HeartbeatInput
 	if in.AppliedGeneration > math.MaxInt64 {
 		return HeartbeatResult{}, invalidf("applied generation %d out of range", in.AppliedGeneration)
 	}
+	if in.LeaseGap < 0 {
+		return HeartbeatResult{}, invalidf("lease gap %v must not be negative", in.LeaseGap)
+	}
 	labels := in.Labels
 	if labels == nil {
 		labels = map[string]string{}
@@ -85,33 +112,48 @@ func (s *service) Heartbeat(ctx context.Context, jobID string, in HeartbeatInput
 	if !in.StartedAt.IsZero() {
 		startedAt = in.StartedAt
 	}
+	leased := in.LeaseGap > 0
 
 	var res HeartbeatResult
-	// READ COMMITTED: correctness comes from FOR UPDATE on the task row.
+	// READ COMMITTED: correctness comes from FOR UPDATE on the task row (and,
+	// for an insert, the job's registration lock); the statements that read
+	// the latest generation run after the lock is held.
 	err = s.deps.DB.RunTx(ctx, orm.ReadCommitted, func(ctx context.Context) error {
-		res = HeartbeatResult{}
-		old, err := scanTask(s.deps.DB.QueryRow(ctx, `SELECT `+taskColumns+`
-			FROM tasks WHERE job_id = $1 AND task_id = $2 FOR UPDATE`, jobID, in.TaskID))
-		exists := err == nil
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return err
-		}
+		// Two passes at most: an insert that loses a race with a concurrent
+		// insert of the same task finds the row on the second pass.
+		for attempt := 0; ; attempt++ {
+			res = HeartbeatResult{}
+			old, err := scanTask(s.deps.DB.QueryRow(ctx, `SELECT `+taskColumns+`
+				FROM tasks WHERE job_id = $1 AND task_id = $2 FOR UPDATE`, jobID, in.TaskID))
+			exists := err == nil
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
 
-		var row *sql.Row
-		if !exists {
-			row = s.deps.DB.QueryRow(ctx, `INSERT INTO tasks AS t (job_id, task_id, incarnation, address, capacity, zone,
-					labels, state, applied_generation, registered_at, started_at, last_heartbeat_at)
-				VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9, now(), $10::timestamptz, now())
-				ON CONFLICT (job_id, task_id) DO UPDATE SET incarnation = EXCLUDED.incarnation,
-					address = EXCLUDED.address, capacity = EXCLUDED.capacity, zone = EXCLUDED.zone,
-					labels = EXCLUDED.labels, state = EXCLUDED.state,
-					applied_generation = EXCLUDED.applied_generation,
-					registered_at = now(), started_at = EXCLUDED.started_at, last_heartbeat_at = now()
-				RETURNING `+taskColumns,
-				jobID, in.TaskID, in.Incarnation, in.Address, in.Capacity, in.Zone, string(labelsJSON), string(in.State),
-				int64(in.AppliedGeneration), startedAt)
-			res.Joined, res.Changed = true, true
-		} else {
+			if !exists {
+				if leased {
+					if _, err := s.deps.DB.Exec(ctx, `SELECT pg_advisory_xact_lock_shared(`+registrationLockSQL+`)`, jobID); err != nil {
+						return err
+					}
+				}
+				t, err := scanTask(s.deps.DB.QueryRow(ctx, `INSERT INTO tasks AS t (job_id, task_id, incarnation, address, capacity, zone,
+						labels, state, applied_generation, registered_at, started_at, last_heartbeat_at, lease_fence)
+					VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9, now(), $10::timestamptz, now(),
+						CASE WHEN $11 THEN `+latestGenerationSQL+` ELSE 0 END)
+					ON CONFLICT (job_id, task_id) DO NOTHING
+					RETURNING `+taskColumns,
+					jobID, in.TaskID, in.Incarnation, in.Address, in.Capacity, in.Zone, string(labelsJSON), string(in.State),
+					int64(in.AppliedGeneration), startedAt, leased))
+				if errors.Is(err, sql.ErrNoRows) && attempt == 0 {
+					continue // inserted concurrently: take the update path
+				}
+				if err != nil {
+					return err
+				}
+				res.Task, res.Joined, res.Changed = t, true, true
+				break
+			}
+
 			if old.Incarnation != in.Incarnation && !supersedes(in, old) {
 				res.Superseded, res.Task = true, old
 				res.PreviousHeartbeatAge = old.HeartbeatAge
@@ -121,18 +163,28 @@ func (s *service) Heartbeat(ctx context.Context, jobID string, in HeartbeatInput
 			res.IncarnationChanged = old.Incarnation != in.Incarnation
 			res.Changed = res.IncarnationChanged || old.Address != in.Address || old.Zone != in.Zone ||
 				old.Capacity != in.Capacity || old.State != in.State
-			row = s.deps.DB.QueryRow(ctx, `UPDATE tasks SET incarnation = $3, address = $4, capacity = $5, zone = $6,
+			replaced := leased && res.IncarnationChanged
+			// HeartbeatAge was computed by the database under the row lock.
+			raise := replaced || (leased && old.HeartbeatAge > in.LeaseGap)
+			t, err := scanTask(s.deps.DB.QueryRow(ctx, `UPDATE tasks SET incarnation = $3, address = $4, capacity = $5, zone = $6,
 					labels = $7::jsonb, state = $8, applied_generation = $9,
 					registered_at = CASE WHEN incarnation = $3 THEN registered_at ELSE now() END,
 					started_at = CASE WHEN incarnation = $3 THEN COALESCE($10::timestamptz, started_at) ELSE $10::timestamptz END,
-					last_heartbeat_at = now()
+					last_heartbeat_at = GREATEST(last_heartbeat_at, now()),
+					lease_fence = CASE WHEN $11 THEN GREATEST(lease_fence, `+latestGenerationSQL+`) ELSE lease_fence END,
+					fence_heartbeat_at = CASE WHEN $11 THEN last_heartbeat_at ELSE fence_heartbeat_at END,
+					predecessor_heartbeat_at = CASE WHEN $12 THEN last_heartbeat_at ELSE predecessor_heartbeat_at END
 				WHERE job_id = $1 AND task_id = $2
 				RETURNING `+taskColumns,
 				jobID, in.TaskID, in.Incarnation, in.Address, in.Capacity, in.Zone, string(labelsJSON), string(in.State),
-				int64(in.AppliedGeneration), startedAt)
-		}
-		if res.Task, err = scanTask(row); err != nil {
-			return err
+				int64(in.AppliedGeneration), startedAt, raise, replaced))
+			if err != nil {
+				return err
+			}
+			res.Task = t
+			res.FenceReached = leased && !res.IncarnationChanged && old.AppliedGeneration < old.LeaseFence &&
+				t.AppliedGeneration >= t.LeaseFence
+			break
 		}
 
 		if load != nil {
@@ -150,7 +202,7 @@ func (s *service) Heartbeat(ctx context.Context, jobID string, in HeartbeatInput
 				jobID, in.TaskID, ws, s.loadReportRetention().Seconds()); err != nil {
 				return err
 			}
-			_, err = s.deps.DB.Exec(ctx, `INSERT INTO task_load_reports (job_id, task_id, generation, window_start, window_end, payload, reported_at)
+			_, err := s.deps.DB.Exec(ctx, `INSERT INTO task_load_reports (job_id, task_id, generation, window_start, window_end, payload, reported_at)
 				VALUES ($1, $2, $3, COALESCE($4::timestamptz, now()), COALESCE($5::timestamptz, now()), $6, now())
 				ON CONFLICT (job_id, task_id, window_end) DO UPDATE SET generation = EXCLUDED.generation,
 					window_start = EXCLUDED.window_start, payload = EXCLUDED.payload, reported_at = now()`,
@@ -200,16 +252,36 @@ func (s *service) MaxAppliedGeneration(ctx context.Context, jobID string) (uint6
 }
 
 // Deregister removes a task (and its load report) when it still runs under
-// incarnation, reporting whether a row was removed. A task that has since
-// restarted under a newer incarnation is left alone, so a late deregister of
-// a dying process cannot evict its replacement.
-func (s *service) Deregister(ctx context.Context, jobID, taskID, incarnation string) (bool, error) {
-	res, err := s.deps.DB.Exec(ctx, `DELETE FROM tasks WHERE job_id = $1 AND task_id = $2 AND incarnation = $3`,
-		jobID, taskID, incarnation)
-	if err != nil {
-		return false, fmt.Errorf("store: deregister %s/%s: %w", jobID, taskID, err)
-	}
-	n, err := res.RowsAffected()
+// incarnation, reporting whether the row was removed or changed. A task that
+// has since restarted under a newer incarnation is left alone, so a late
+// deregister of a dying process cannot evict its replacement.
+//
+// For a LEASED job (leaseGap > 0, the job's lease_duration + lease.Slack) a
+// deleted row tells the assigner that no process under the task ID holds a
+// grant. The deregistering process vouches for itself (it drops its lease
+// first), but not for a predecessor it replaced less than leaseGap ago: such
+// a row is kept, marked DRAINING, and left to expire instead.
+func (s *service) Deregister(ctx context.Context, jobID, taskID, incarnation string, leaseGap time.Duration) (bool, error) {
+	var n int64
+	err := s.deps.DB.RunTx(ctx, orm.ReadCommitted, func(ctx context.Context) error {
+		// READ COMMITTED: each statement is one row's atomic write.
+		res, err := s.deps.DB.Exec(ctx, `DELETE FROM tasks WHERE job_id = $1 AND task_id = $2 AND incarnation = $3
+			AND ($4 <= 0 OR predecessor_heartbeat_at IS NULL OR predecessor_heartbeat_at < now() - make_interval(secs => $4))`,
+			jobID, taskID, incarnation, leaseGap.Seconds())
+		if err != nil {
+			return err
+		}
+		if n, err = res.RowsAffected(); err != nil || n > 0 || leaseGap <= 0 {
+			return err
+		}
+		res, err = s.deps.DB.Exec(ctx, `UPDATE tasks SET state = 'DRAINING'
+			WHERE job_id = $1 AND task_id = $2 AND incarnation = $3 AND state <> 'DRAINING'`, jobID, taskID, incarnation)
+		if err != nil {
+			return err
+		}
+		n, err = res.RowsAffected()
+		return err
+	})
 	if err != nil {
 		return false, fmt.Errorf("store: deregister %s/%s: %w", jobID, taskID, err)
 	}
@@ -296,17 +368,20 @@ func (s *service) ListLoadReports(ctx context.Context, jobID string, within time
 
 func scanTask(r rowScanner) (Task, error) {
 	var (
-		t       Task
-		labels  []byte
-		gen     int64
-		ageSec  float64
-		state   string
-		started sql.NullTime
+		t                 Task
+		labels            []byte
+		gen, fence        int64
+		ageSec            float64
+		fenceAge, predAge sql.NullFloat64
+		state             string
+		started           sql.NullTime
 	)
 	if err := r.Scan(&t.JobID, &t.TaskID, &t.Incarnation, &t.Address, &t.Capacity, &t.Zone, &labels, &state,
-		&gen, &t.RegisteredAt, &started, &t.LastHeartbeatAt, &ageSec); err != nil {
+		&gen, &t.RegisteredAt, &started, &t.LastHeartbeatAt, &ageSec, &fence, &fenceAge, &predAge); err != nil {
 		return Task{}, fmt.Errorf("store: read task: %w", err)
 	}
+	t.LeaseFence = uint64(fence)
+	t.FenceHeartbeatAge, t.PredecessorHeartbeatAge = nullableAge(fenceAge), nullableAge(predAge)
 	t.StartedAt = started.Time
 	t.State = TaskState(state)
 	t.AppliedGeneration = uint64(gen)
@@ -318,6 +393,17 @@ func scanTask(r rowScanner) (Task, error) {
 		}
 	}
 	return t, nil
+}
+
+// nullableAge converts a nullable age column: NULL is -1ns, and a present
+// age is clamped at 0. A timestamp written by a transaction that started
+// after the reading one is "just now", and must never read as negative,
+// which callers take for NULL (never raised: expired).
+func nullableAge(sec sql.NullFloat64) time.Duration {
+	if !sec.Valid {
+		return -1
+	}
+	return max(secondsToDuration(sec.Float64), 0)
 }
 
 // DefaultLoadReportRetention is how long load reports are kept when the

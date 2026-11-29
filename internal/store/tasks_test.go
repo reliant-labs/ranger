@@ -252,16 +252,16 @@ func TestDeregisterIncarnationGuard(t *testing.T) {
 	}
 
 	// The dying old process deregisters late: the replacement must survive.
-	if removed, err := h.st.Deregister(h.ctx, job, "pod-0", "old"); err != nil || removed {
+	if removed, err := h.st.Deregister(h.ctx, job, "pod-0", "old", 0); err != nil || removed {
 		t.Fatalf("stale deregister = %v, %v; want not removed", removed, err)
 	}
 	if tasks, _ := h.st.ListTasks(h.ctx, job); len(tasks) != 1 {
 		t.Fatalf("replacement was evicted: %v", tasks)
 	}
-	if removed, err := h.st.Deregister(h.ctx, job, "pod-0", "new"); err != nil || !removed {
+	if removed, err := h.st.Deregister(h.ctx, job, "pod-0", "new", 0); err != nil || !removed {
 		t.Fatalf("deregister = %v, %v; want removed", removed, err)
 	}
-	if removed, _ := h.st.Deregister(h.ctx, job, "pod-0", "new"); removed {
+	if removed, _ := h.st.Deregister(h.ctx, job, "pod-0", "new", 0); removed {
 		t.Error("second deregister reported removed")
 	}
 	if reports, _ := h.st.ListLoadReports(h.ctx, job, 0); len(reports) != 0 {

@@ -20,14 +20,18 @@ package jobs
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
+
+	"google.golang.org/protobuf/types/known/durationpb"
 
 	"github.com/reliant-labs/forge/pkg/crud"
 	"github.com/reliant-labs/forge/pkg/svcerr"
 
 	pb "github.com/reliant-labs/ranger/gen/services/jobs/v1"
+	sharedv1 "github.com/reliant-labs/ranger/gen/shared/v1"
 	"github.com/reliant-labs/ranger/internal/handlers/access"
 	"github.com/reliant-labs/ranger/internal/jobspec"
 	"github.com/reliant-labs/ranger/internal/loadsource"
@@ -36,14 +40,62 @@ import (
 )
 
 // validateSpec refuses a spec the assigner could not run, at write time.
-func (s *Service) validateSpec(spec *pb.JobSpec) error {
+func (s *Service) validateSpec(spec *pb.JobSpec) (jobspec.Settings, error) {
 	cfg := s.deps.Config.GetRanger()
-	_, err := jobspec.Validate(spec, cfg, loadsource.Env{
+	st, err := jobspec.Validate(spec, cfg, loadsource.Env{
 		PrometheusURL:          cfg.GetPrometheusUrl(),
 		PrometheusAllowedHosts: cfg.GetPrometheusAllowedHosts(),
 		MaxReportAge:           cfg.GetLoadReportMaxAge().AsDuration(),
 	})
-	return svcerr.Wrap(err)
+	return st, svcerr.Wrap(err)
+}
+
+// fixLease writes a LEASED spec's resolved lease_duration into it, so the
+// stored job keeps the lease length it was created with even if task_ttl or
+// the server's defaults change later: the control plane judges expiry by
+// the current value, and grants already handed out must not outlive it.
+func fixLease(spec *pb.JobSpec, st jobspec.Settings) {
+	if st.Leased && spec.GetLeaseDuration() == nil {
+		spec.LeaseDuration = durationpb.New(st.LeaseDuration)
+	}
+}
+
+// checkFixedFields refuses an update that changes what v0.2 fixes at
+// creation: the consistency mode and, for a LEASED job, the lease duration
+// (a spec that omits it keeps the stored one). next is the new spec, already
+// validated as st.
+func (s *Service) checkFixedFields(ctx context.Context, id string, next *pb.JobSpec, st jobspec.Settings) error {
+	// Read through the same CRUD path the update writes through.
+	got, err := crud.Get(s.crudGetJobOp())(ctx, &pb.GetJobRequest{Id: id})
+	if errors.Is(err, svcerr.ErrNotFound) {
+		return nil // the update itself reports the missing job
+	}
+	if err != nil {
+		return err
+	}
+	cur := got.GetJob().GetSpec()
+	old, err := jobspec.Resolve(cur, s.deps.Config.GetRanger())
+	if err != nil {
+		// The stored spec no longer resolves (server defaults moved): judge
+		// by what it says, not what it resolves to.
+		old = jobspec.Settings{Leased: cur.GetConsistency() == sharedv1.ConsistencyMode_CONSISTENCY_MODE_LEASED,
+			LeaseDuration: cur.GetLeaseDuration().AsDuration()}
+	}
+	if old.Leased != st.Leased {
+		return svcerr.Wrap(svcerr.FailedPrecondition("consistency is fixed when a job is created; create a new job to change it"))
+	}
+	if !st.Leased {
+		return nil
+	}
+	if next.GetLeaseDuration() == nil {
+		next.LeaseDuration = durationpb.New(old.LeaseDuration)
+		return nil
+	}
+	if st.LeaseDuration != old.LeaseDuration {
+		return svcerr.Wrap(svcerr.FailedPrecondition(fmt.Sprintf(
+			"lease_duration is fixed when a LEASED job is created (%s); shortening it would let leases already granted outlive what Ranger assumes", old.LeaseDuration)))
+	}
+	return nil
 }
 
 // touchesSpec reports whether an update mask writes the spec (an empty mask
@@ -77,8 +129,15 @@ func (s *Service) CreateJob(
 		return nil, err
 	}
 	req.Namespace = store.NormalizeNamespace(req.Namespace)
-	if err := s.validateSpec(req.Spec); err != nil {
+	st, err := s.validateSpec(req.Spec)
+	if err != nil {
 		return nil, err
+	}
+	if st.Leased {
+		if req.Spec == nil {
+			req.Spec = &pb.JobSpec{}
+		}
+		fixLease(req.Spec, st)
 	}
 	resp, err := crud.Create(s.crudCreateJobOp())(ctx, req)
 	metrics.RecordCreated(ctx, "Job", err)
@@ -113,7 +172,14 @@ func (s *Service) UpdateJob(
 			return nil, err
 		}
 		if touchesSpec(req.GetUpdateMask().GetPaths()) {
-			if err := s.validateSpec(req.Job.Spec); err != nil {
+			st, err := s.validateSpec(req.Job.Spec)
+			if err != nil {
+				return nil, err
+			}
+			if req.Job.Spec == nil && st.Leased {
+				req.Job.Spec = &pb.JobSpec{}
+			}
+			if err := s.checkFixedFields(ctx, req.Job.Id, req.Job.Spec, st); err != nil {
 				return nil, err
 			}
 		}

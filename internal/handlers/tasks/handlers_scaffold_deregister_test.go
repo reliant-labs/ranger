@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	connect "connectrpc.com/connect/v2"
 
@@ -37,7 +38,7 @@ func TestDeregister_Auth(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			st := jobStore()
-			st.DeregisterFunc = func(context.Context, string, string, string) (bool, error) { return false, nil }
+			st.DeregisterFunc = func(context.Context, string, string, string, time.Duration) (bool, error) { return false, nil }
 			_, err := newSvc(t, st).Deregister(tc.ctx(t), validDeregister())
 			assertCode(t, err, tc.want)
 			if tc.want != 0 && st.CallCount("Deregister") != 0 {
@@ -93,7 +94,7 @@ func TestDeregister_Notifies(t *testing.T) {
 			t.Parallel()
 			st := jobStore()
 			var gotJob, gotTask, gotInc string
-			st.DeregisterFunc = func(_ context.Context, job, task, inc string) (bool, error) {
+			st.DeregisterFunc = func(_ context.Context, job, task, inc string, _ time.Duration) (bool, error) {
 				gotJob, gotTask, gotInc = job, task, inc
 				return tc.removed, nil
 			}
@@ -118,7 +119,9 @@ func TestDeregister_Notifies(t *testing.T) {
 func TestDeregister_StoreFailure(t *testing.T) {
 	t.Parallel()
 	st := jobStore()
-	st.DeregisterFunc = func(context.Context, string, string, string) (bool, error) { return false, errors.New("boom") }
+	st.DeregisterFunc = func(context.Context, string, string, string, time.Duration) (bool, error) {
+		return false, errors.New("boom")
+	}
 	_, err := newSvc(t, st).Deregister(adminCtx(t), validDeregister())
 	assertCode(t, err, connect.CodeInternal)
 }

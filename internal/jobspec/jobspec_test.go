@@ -91,7 +91,10 @@ func TestValidateRejects(t *testing.T) {
 		{"negative interval", &jobsv1.JobSpec{RebalanceInterval: durationpb.New(-time.Second)}, "rebalance_interval"},
 		{"zero ttl", &jobsv1.JobSpec{TaskTtl: durationpb.New(0)}, "task_ttl"},
 		{"ttl too short for heartbeats", &jobsv1.JobSpec{TaskTtl: durationpb.New(8 * time.Second)}, "twice"},
-		{"leased", &jobsv1.JobSpec{Consistency: sharedv1.ConsistencyMode_CONSISTENCY_MODE_LEASED}, "not implemented yet"},
+		{"lease_duration on eventual", &jobsv1.JobSpec{LeaseDuration: durationpb.New(5 * time.Second)}, "applies only to consistency LEASED"},
+		{"lease past ttl", &jobsv1.JobSpec{Consistency: sharedv1.ConsistencyMode_CONSISTENCY_MODE_LEASED, LeaseDuration: durationpb.New(14600 * time.Millisecond)}, "at most task_ttl"},
+		{"lease under two heartbeats", &jobsv1.JobSpec{Consistency: sharedv1.ConsistencyMode_CONSISTENCY_MODE_LEASED, LeaseDuration: durationpb.New(9 * time.Second)}, "twice the heartbeat"},
+		{"negative lease", &jobsv1.JobSpec{Consistency: sharedv1.ConsistencyMode_CONSISTENCY_MODE_LEASED, LeaseDuration: durationpb.New(-time.Second)}, "lease_duration"},
 		{"membership source", &jobsv1.JobSpec{MembershipSource: "kubernetes"}, "membership_source"},
 		{"load source", &jobsv1.JobSpec{LoadSource: "carrier-pigeon"}, "unknown load source"},
 		{"load source param", &jobsv1.JobSpec{LoadSource: "none", LoadSourceParams: mustStruct(t, map[string]any{"x": 1.0})}, "unknown parameter"},
@@ -308,5 +311,25 @@ func TestCheckServerBounds(t *testing.T) {
 				t.Fatalf("CheckServer = %v, want ok=%v", err, tc.ok)
 			}
 		})
+	}
+}
+
+func TestResolveLeased(t *testing.T) {
+	leased := sharedv1.ConsistencyMode_CONSISTENCY_MODE_LEASED
+	st, err := jobspec.Resolve(&jobsv1.JobSpec{Consistency: leased}, config.DefaultsRangerConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !st.Leased || st.LeaseDuration != 10*time.Second || st.LeaseGap() != 10500*time.Millisecond {
+		t.Errorf("default lease = leased %v duration %v gap %v, want 10s (2/3 of the 15s ttl) + 500ms", st.Leased, st.LeaseDuration, st.LeaseGap())
+	}
+	// A short TTL scales the default lease and the heartbeat with it.
+	st, err = jobspec.Resolve(&jobsv1.JobSpec{Consistency: leased, TaskTtl: durationpb.New(3 * time.Second)}, &config.RangerConfig{HeartbeatInterval: durationpb.New(time.Second)})
+	if err != nil || st.LeaseDuration != 2*time.Second || st.HeartbeatInterval != time.Second {
+		t.Errorf("3s ttl: %+v, %v", st, err)
+	}
+	ev, err := jobspec.Resolve(&jobsv1.JobSpec{}, config.DefaultsRangerConfig())
+	if err != nil || ev.Leased || ev.LeaseGap() != 0 {
+		t.Errorf("an eventual job has no lease: %+v, %v", ev, err)
 	}
 }

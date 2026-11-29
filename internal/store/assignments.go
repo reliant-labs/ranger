@@ -151,6 +151,38 @@ func (s *service) ListGenerations(ctx context.Context, jobID string, limit int, 
 // The assignment is validated (keyspace.Validate) first: an invalid one is
 // ErrInvalid. a.JobId must be empty or lease.JobID; a is never modified.
 func (s *service) PublishAssignment(ctx context.Context, lease Lease, a *sharedv1.Assignment, historyLimit int) (AssignmentMeta, error) {
+	return s.publish(ctx, lease, a, historyLimit, nil)
+}
+
+// PublishLeasedAssignment is PublishAssignment for a LEASED job: in the same
+// transaction, after the lease check, it applies f to the job's task rows
+// (docs/design/leased-consistency.md, "Fences and release"):
+//
+//   - ErrConflict unless the latest stored generation is f.ExpectLatest
+//     (when set): the assignment was reconciled against that generation;
+//   - takes the job's registration lock exclusively and locks every task in
+//     f.DroppedDead, then ErrStale (nothing written) unless each is still
+//     gone or silent for more than f.Gap by the database's clock, so a task
+//     that came back after the assigner judged it dead keeps its replica;
+//   - raises the lease fence of every task in f.Revoke (or of every task,
+//     with f.FenceAll) to the new generation, snapshotting
+//     fence_heartbeat_at = last_heartbeat_at. The row locks serialize this
+//     with heartbeats: one that committed first is in the snapshot, one that
+//     commits after returns the new fence.
+//
+// The assignment must be Leased (carry replica states), else ErrInvalid.
+func (s *service) PublishLeasedAssignment(ctx context.Context, lease Lease, a *sharedv1.Assignment, historyLimit int, f Fencing) (AssignmentMeta, error) {
+	if len(a.GetRanges().GetReplicaStates()) == 0 {
+		return AssignmentMeta{}, invalidf("a leased assignment carries replica states")
+	}
+	if f.Gap <= 0 || f.ExpectLatest > math.MaxInt64 {
+		return AssignmentMeta{}, invalidf("leased publish needs a positive lease gap and a valid expected generation")
+	}
+	return s.publish(ctx, lease, a, historyLimit, &f)
+}
+
+// publish is PublishAssignment, plus the LEASED fencing when f is non-nil.
+func (s *service) publish(ctx context.Context, lease Lease, a *sharedv1.Assignment, historyLimit int, f *Fencing) (AssignmentMeta, error) {
 	if a == nil {
 		return AssignmentMeta{}, invalidf("assignment is nil")
 	}
@@ -206,6 +238,11 @@ func (s *service) PublishAssignment(ctx context.Context, lease Lease, a *sharedv
 		if a.GetGeneration() <= uint64(latest) {
 			return fmt.Errorf("%w: job %s publishing generation %d, latest is %d", ErrConflict, lease.JobID, a.GetGeneration(), latest)
 		}
+		if f != nil {
+			if err := s.fence(ctx, lease.JobID, int64(a.GetGeneration()), latest, *f); err != nil {
+				return err
+			}
+		}
 
 		row := s.deps.DB.QueryRow(ctx, `INSERT INTO assignments (job_id, generation, payload, imbalance, key_churn,
 				total_load, slice_count, task_count, balancer, reason, leader, epoch)
@@ -225,7 +262,7 @@ func (s *service) PublishAssignment(ctx context.Context, lease Lease, a *sharedv
 		return err
 	})
 	switch {
-	case errors.Is(err, ErrFenced), errors.Is(err, ErrConflict):
+	case errors.Is(err, ErrFenced), errors.Is(err, ErrConflict), errors.Is(err, ErrStale):
 		return AssignmentMeta{}, err
 	case pgCode(err) == pgUniqueViolation:
 		return AssignmentMeta{}, fmt.Errorf("%w: job %s generation %d already published", ErrConflict, lease.JobID, a.GetGeneration())
@@ -233,6 +270,43 @@ func (s *service) PublishAssignment(ctx context.Context, lease Lease, a *sharedv
 		return AssignmentMeta{}, fmt.Errorf("store: publish assignment %s: %w", lease.JobID, err)
 	}
 	return meta, nil
+}
+
+// fence applies a LEASED publish's Fencing inside its transaction; see
+// PublishLeasedAssignment. latest is the latest stored generation.
+func (s *service) fence(ctx context.Context, jobID string, gen, latest int64, f Fencing) error {
+	if f.ExpectLatest != 0 && uint64(latest) != f.ExpectLatest {
+		return fmt.Errorf("%w: job %s reconciled against generation %d, latest is %d", ErrConflict, jobID, f.ExpectLatest, latest)
+	}
+	gap := f.Gap.Seconds()
+	if len(f.DroppedDead) > 0 {
+		if _, err := s.deps.DB.Exec(ctx, `SELECT pg_advisory_xact_lock(`+registrationLockSQL+`)`, jobID); err != nil {
+			return err
+		}
+		// Lock every dropped row (the dead ones too: a heartbeat on one must
+		// wait for this commit and then see the new generation), and count
+		// those that are no longer dead.
+		var alive int
+		if err := s.deps.DB.QueryRow(ctx, `SELECT count(*) FILTER (WHERE last_heartbeat_at >= now() - make_interval(secs => $3))
+			FROM (SELECT last_heartbeat_at FROM tasks WHERE job_id = $1 AND task_id = ANY($2::text[])
+				ORDER BY task_id FOR UPDATE) locked`, jobID, f.DroppedDead, gap).Scan(&alive); err != nil {
+			return err
+		}
+		if alive > 0 {
+			return fmt.Errorf("%w: job %s: %d task(s) dropped as dead have heartbeated since", ErrStale, jobID, alive)
+		}
+	}
+	switch {
+	case f.FenceAll:
+		_, err := s.deps.DB.Exec(ctx, `UPDATE tasks SET lease_fence = GREATEST(lease_fence, $2),
+			fence_heartbeat_at = last_heartbeat_at WHERE job_id = $1`, jobID, gen)
+		return err
+	case len(f.Revoke) > 0:
+		_, err := s.deps.DB.Exec(ctx, `UPDATE tasks SET lease_fence = GREATEST(lease_fence, $2),
+			fence_heartbeat_at = last_heartbeat_at WHERE job_id = $1 AND task_id = ANY($3::text[])`, jobID, gen, f.Revoke)
+		return err
+	}
+	return nil
 }
 
 func scanAssignment(r rowScanner, what string) (*sharedv1.Assignment, AssignmentMeta, error) {

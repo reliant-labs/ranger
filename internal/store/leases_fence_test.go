@@ -1,0 +1,374 @@
+package store_test
+
+import (
+	"errors"
+	"fmt"
+	"sync"
+	"testing"
+	"time"
+
+	sharedv1 "github.com/reliant-labs/ranger/gen/shared/v1"
+	"github.com/reliant-labs/ranger/internal/store"
+)
+
+// Lease fence tests for LEASED jobs (docs/design/leased-consistency.md,
+// "Fences and release"), against real Postgres.
+
+const testGap = 10500 * time.Millisecond
+
+// leasedAssignment is assignment(gen, ids...) marked LEASED (explicit
+// replica states, all active).
+func leasedAssignment(gen uint64, ids ...string) *sharedv1.Assignment {
+	a := assignment(gen, ids...)
+	a.Ranges.ReplicaStates = make([]sharedv1.ReplicaState, len(a.Ranges.ReplicaTasks))
+	for i := range a.Ranges.ReplicaStates {
+		a.Ranges.ReplicaStates[i] = sharedv1.ReplicaState_REPLICA_STATE_ACTIVE
+	}
+	return a
+}
+
+func leasedHB(task, inc string) store.HeartbeatInput {
+	return store.HeartbeatInput{TaskID: task, Incarnation: inc, Address: "x:1", LeaseGap: testGap, StartedAt: time.Now()}
+}
+
+func (h *harness) task(t *testing.T, job, task string) store.Task {
+	t.Helper()
+	ts, err := h.st.ListTasks(h.ctx, job)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, x := range ts {
+		if x.TaskID == task {
+			return x
+		}
+	}
+	t.Fatalf("task %s not found", task)
+	return store.Task{}
+}
+
+// ageHeartbeat moves a task's last heartbeat d into the past.
+func (h *harness) ageHeartbeat(t *testing.T, job, task string, d time.Duration) {
+	t.Helper()
+	h.exec(t, `UPDATE tasks SET last_heartbeat_at = now() - make_interval(secs => $3) WHERE job_id = $1 AND task_id = $2`,
+		job, task, d.Seconds())
+}
+
+func TestLeasedHeartbeatFences(t *testing.T) {
+	h := newHarness(t)
+	job := h.seedJob(t, "", "kv", "")
+	lease := mustAcquire(t, h, job, "leader", time.Minute)
+	for g := uint64(1); g <= 3; g++ {
+		if _, err := h.st.PublishLeasedAssignment(h.ctx, lease, leasedAssignment(g, "other"), 10, store.Fencing{Gap: testGap}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Registration: the fence is the latest generation, no snapshot.
+	res, err := h.st.Heartbeat(h.ctx, job, leasedHB("t", "a"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Task.LeaseFence != 3 || res.Task.FenceHeartbeatAge >= 0 || res.Task.PredecessorHeartbeatAge >= 0 {
+		t.Fatalf("registered task = fence %d fenceAge %v predAge %v, want fence 3 and no snapshots", res.Task.LeaseFence, res.Task.FenceHeartbeatAge, res.Task.PredecessorHeartbeatAge)
+	}
+
+	// A refresh does not raise the fence even after a new generation.
+	if _, err := h.st.PublishLeasedAssignment(h.ctx, lease, leasedAssignment(4, "other"), 10, store.Fencing{Gap: testGap}); err != nil {
+		t.Fatal(err)
+	}
+	in := leasedHB("t", "a")
+	in.AppliedGeneration = 3
+	res, err = h.st.Heartbeat(h.ctx, job, in, nil)
+	if err != nil || res.Task.LeaseFence != 3 || !res.FenceReached {
+		t.Fatalf("refresh = fence %d reached %v, %v; want fence 3, reached (applied 3 >= fence 3)", res.Task.LeaseFence, res.FenceReached, err)
+	}
+	res, _ = h.st.Heartbeat(h.ctx, job, in, nil)
+	if res.FenceReached {
+		t.Error("reaching the fence is reported once, on the crossing")
+	}
+
+	// last_heartbeat_at never moves backwards.
+	h.exec(t, `UPDATE tasks SET last_heartbeat_at = now() + interval '1 hour' WHERE job_id = $1 AND task_id = 't'`, job)
+	future := h.task(t, job, "t").LastHeartbeatAt
+	res, _ = h.st.Heartbeat(h.ctx, job, in, nil)
+	if !res.Task.LastHeartbeatAt.Equal(future) {
+		t.Errorf("last_heartbeat_at moved from %v to %v; it must never move backwards", future, res.Task.LastHeartbeatAt)
+	}
+
+	// Lapse: a heartbeat more than the gap after the previous one raises the
+	// fence to the latest generation and snapshots the previous heartbeat.
+	h.ageHeartbeat(t, job, "t", testGap+2*time.Second)
+	res, err = h.st.Heartbeat(h.ctx, job, in, nil)
+	if err != nil || res.Task.LeaseFence != 4 {
+		t.Fatalf("after a lapse: fence %d, %v; want 4", res.Task.LeaseFence, err)
+	}
+	if age := res.Task.FenceHeartbeatAge; age < testGap || age > testGap+time.Minute {
+		t.Errorf("fence snapshot age %v, want the previous heartbeat's (~%v)", age, testGap+2*time.Second)
+	}
+	// Inside the gap there is no raise.
+	h.ageHeartbeat(t, job, "t", testGap-2*time.Second)
+	if _, err := h.st.PublishLeasedAssignment(h.ctx, lease, leasedAssignment(5, "other"), 10, store.Fencing{Gap: testGap}); err != nil {
+		t.Fatal(err)
+	}
+	if res, _ = h.st.Heartbeat(h.ctx, job, in, nil); res.Task.LeaseFence != 4 {
+		t.Errorf("a heartbeat within the gap must not raise the fence, got %d", res.Task.LeaseFence)
+	}
+
+	// Replacement: fence to latest, predecessor snapshot set; an
+	// acknowledgement by the replacement is not a FenceReached crossing.
+	time.Sleep(10 * time.Millisecond)
+	in2 := leasedHB("t", "b")
+	in2.AppliedGeneration = 99
+	res, err = h.st.Heartbeat(h.ctx, job, in2, nil)
+	if err != nil || !res.IncarnationChanged || res.Task.LeaseFence != 5 || res.Task.PredecessorHeartbeatAge < 0 || res.FenceReached {
+		t.Fatalf("replacement = %+v, %v; want fence 5 with a predecessor snapshot", res, err)
+	}
+
+	// EVENTUAL heartbeats never touch the fence.
+	ev := in2
+	ev.LeaseGap = 0
+	h.ageHeartbeat(t, job, "t", time.Hour)
+	if res, _ = h.st.Heartbeat(h.ctx, job, ev, nil); res.Task.LeaseFence != 5 {
+		t.Errorf("an eventual heartbeat changed the fence to %d", res.Task.LeaseFence)
+	}
+}
+
+func TestPublishLeasedFencing(t *testing.T) {
+	h := newHarness(t)
+	job := h.seedJob(t, "", "kv", "")
+	lease := mustAcquire(t, h, job, "leader", time.Minute)
+	for _, id := range []string{"a", "b", "c"} {
+		if _, err := h.st.Heartbeat(h.ctx, job, leasedHB(id, "1"), nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := h.st.PublishLeasedAssignment(h.ctx, lease, assignment(1, "a"), 10, store.Fencing{Gap: testGap}); !errors.Is(err, store.ErrInvalid) {
+		t.Errorf("an assignment without replica states is not leased: %v", err)
+	}
+	if _, err := h.st.PublishLeasedAssignment(h.ctx, lease, leasedAssignment(1, "a", "b", "c"), 10, store.Fencing{Gap: testGap}); err != nil {
+		t.Fatal(err)
+	}
+
+	// CAS on the generation the reconcile ran against.
+	if _, err := h.st.PublishLeasedAssignment(h.ctx, lease, leasedAssignment(2, "a"), 10, store.Fencing{Gap: testGap, ExpectLatest: 7}); !errors.Is(err, store.ErrConflict) {
+		t.Errorf("publish against a stale generation = %v, want ErrConflict", err)
+	}
+
+	// Revoke raises the fence and snapshots the last heartbeat.
+	before := h.task(t, job, "a")
+	if _, err := h.st.PublishLeasedAssignment(h.ctx, lease, leasedAssignment(2, "b", "c"), 10,
+		store.Fencing{Gap: testGap, ExpectLatest: 1, Revoke: []string{"a"}}); err != nil {
+		t.Fatal(err)
+	}
+	after := h.task(t, job, "a")
+	if after.LeaseFence != 2 || after.FenceHeartbeatAge < 0 || after.FenceHeartbeatAge < before.HeartbeatAge {
+		t.Errorf("revoked task = fence %d snapshot age %v, want fence 2 and a snapshot of its last heartbeat", after.LeaseFence, after.FenceHeartbeatAge)
+	}
+	if b := h.task(t, job, "b"); b.LeaseFence != 0 {
+		t.Errorf("a task not revoked kept its fence, got %d", b.LeaseFence)
+	}
+
+	// A dropped-dead task that is alive refuses the publish, writing nothing.
+	_, err := h.st.PublishLeasedAssignment(h.ctx, lease, leasedAssignment(3, "c"), 10,
+		store.Fencing{Gap: testGap, ExpectLatest: 2, DroppedDead: []string{"b"}, Revoke: []string{"c"}})
+	if !errors.Is(err, store.ErrStale) {
+		t.Fatalf("dropping a live task as dead = %v, want ErrStale", err)
+	}
+	if g, _ := h.st.LatestGeneration(h.ctx, job); g != 2 {
+		t.Errorf("a refused publish wrote generation %d", g)
+	}
+	if c := h.task(t, job, "c"); c.LeaseFence != 0 {
+		t.Errorf("a refused publish raised a fence to %d", c.LeaseFence)
+	}
+	// Silent past the gap, or gone: the drop stands.
+	h.ageHeartbeat(t, job, "b", testGap+time.Second)
+	if _, err := h.st.PublishLeasedAssignment(h.ctx, lease, leasedAssignment(3, "c"), 10,
+		store.Fencing{Gap: testGap, ExpectLatest: 2, DroppedDead: []string{"b", "gone"}}); err != nil {
+		t.Fatalf("dropping dead and missing tasks = %v", err)
+	}
+
+	// FenceAll raises everyone.
+	if _, err := h.st.PublishLeasedAssignment(h.ctx, lease, leasedAssignment(9, "c"), 10, store.Fencing{Gap: testGap, FenceAll: true}); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"a", "b", "c"} {
+		if f := h.task(t, job, id).LeaseFence; f != 9 {
+			t.Errorf("FenceAll: task %s fence %d, want 9", id, f)
+		}
+	}
+}
+
+// TestHeartbeatVersusRevokeRace runs real heartbeats against real fencing
+// publishes on one task row and checks the property the revocation relies
+// on: every heartbeat that returned a fence below the revoking generation
+// committed no later than the fence snapshot, so its grant is covered by
+// fence_heartbeat_at + gap; every later one returned the new fence.
+func TestHeartbeatVersusRevokeRace(t *testing.T) {
+	h := newHarness(t)
+	job := h.seedJob(t, "", "kv", "")
+	lease := mustAcquire(t, h, job, "leader", time.Minute)
+	if _, err := h.st.Heartbeat(h.ctx, job, leasedHB("t", "1"), nil); err != nil {
+		t.Fatal(err)
+	}
+	type grant struct {
+		fence uint64
+		at    time.Time
+	}
+	const rounds = 20
+	for gen := uint64(1); gen <= rounds; gen++ {
+		var (
+			mu     sync.Mutex
+			grants []grant
+			wg     sync.WaitGroup
+		)
+		for i := 0; i < 4; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for j := 0; j < 3; j++ {
+					res, err := h.st.Heartbeat(h.ctx, job, leasedHB("t", "1"), nil)
+					if err != nil {
+						t.Error(err)
+						return
+					}
+					mu.Lock()
+					grants = append(grants, grant{res.Task.LeaseFence, res.Task.LastHeartbeatAt})
+					mu.Unlock()
+				}
+			}()
+		}
+		if _, err := h.st.PublishLeasedAssignment(h.ctx, lease, leasedAssignment(gen, "x"), 10,
+			store.Fencing{Gap: testGap, Revoke: []string{"t"}}); err != nil {
+			t.Fatal(err)
+		}
+		wg.Wait()
+		var snapshot time.Time
+		if err := h.db.QueryRowContext(h.ctx, `SELECT fence_heartbeat_at FROM tasks WHERE job_id = $1 AND task_id = 't'`, job).Scan(&snapshot); err != nil {
+			t.Fatal(err)
+		}
+		// Snapshots taken in later rounds only move it later, so check the
+		// round's grants against this round's snapshot.
+		for _, g := range grants {
+			if g.fence < gen && g.at.After(snapshot) {
+				t.Fatalf("round %d: a grant with fence %d was recorded at %v, after the revocation's snapshot %v", gen, g.fence, g.at, snapshot)
+			}
+		}
+	}
+}
+
+// TestHeartbeatWaitsForRevokingPublish holds a publish's row lock open (as a
+// fencing publish in flight would) and checks that a heartbeat waits for it
+// and then returns the raised fence.
+func TestHeartbeatWaitsForRevokingPublish(t *testing.T) {
+	h := newHarness(t)
+	job := h.seedJob(t, "", "kv", "")
+	if _, err := h.st.Heartbeat(h.ctx, job, leasedHB("t", "1"), nil); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := h.db.BeginTx(h.ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(h.ctx, `UPDATE tasks SET lease_fence = 7, fence_heartbeat_at = last_heartbeat_at WHERE job_id = $1 AND task_id = 't'`, job); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan store.HeartbeatResult, 1)
+	go func() {
+		res, err := h.st.Heartbeat(h.ctx, job, leasedHB("t", "1"), nil)
+		if err != nil {
+			t.Error(err)
+		}
+		done <- res
+	}()
+	select {
+	case res := <-done:
+		t.Fatalf("heartbeat returned fence %d while the revoking transaction held the row", res.Task.LeaseFence)
+	case <-time.After(200 * time.Millisecond):
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if res := <-done; res.Task.LeaseFence != 7 {
+		t.Errorf("heartbeat after the revocation committed returned fence %d, want 7", res.Task.LeaseFence)
+	}
+}
+
+// TestDeadRecheckWaitsForRegistration holds a registration (an inserted row
+// under the job's shared registration lock) open and checks that a publish
+// dropping that task as dead waits for it and then refuses with ErrStale.
+func TestDeadRecheckWaitsForRegistration(t *testing.T) {
+	h := newHarness(t)
+	job := h.seedJob(t, "", "kv", "")
+	lease := mustAcquire(t, h, job, "leader", time.Minute)
+	if _, err := h.st.PublishLeasedAssignment(h.ctx, lease, leasedAssignment(1, "t"), 10, store.Fencing{Gap: testGap}); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := h.db.BeginTx(h.ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(h.ctx, `SELECT pg_advisory_xact_lock_shared(hashtextextended('ranger.tasks:' || $1, 0))`, job); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.ExecContext(h.ctx, `INSERT INTO tasks (job_id, task_id, incarnation, address, lease_fence) VALUES ($1, 't', 'i', 'x:1', 1)`, job); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := h.st.PublishLeasedAssignment(h.ctx, lease, leasedAssignment(2, "u"), 10,
+			store.Fencing{Gap: testGap, ExpectLatest: 1, DroppedDead: []string{"t"}})
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		t.Fatalf("publish finished (%v) while a registration of the dropped task was in flight", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; !errors.Is(err, store.ErrStale) {
+		t.Errorf("publish after the task re-registered = %v, want ErrStale", err)
+	}
+}
+
+func TestLeasedDeregisterKeepsRowWithLivePredecessor(t *testing.T) {
+	h := newHarness(t)
+	job := h.seedJob(t, "", "kv", "")
+	for i, tc := range []struct {
+		predecessor bool
+		age         time.Duration
+		wantDeleted bool
+	}{
+		{false, 0, true},
+		{true, time.Second, false},
+		{true, testGap + time.Second, true},
+	} {
+		id := fmt.Sprintf("t%d", i)
+		if _, err := h.st.Heartbeat(h.ctx, job, leasedHB(id, "1"), nil); err != nil {
+			t.Fatal(err)
+		}
+		if tc.predecessor {
+			h.exec(t, `UPDATE tasks SET predecessor_heartbeat_at = now() - make_interval(secs => $3) WHERE job_id = $1 AND task_id = $2`, job, id, tc.age.Seconds())
+		}
+		changed, err := h.st.Deregister(h.ctx, job, id, "1", testGap)
+		if err != nil || !changed {
+			t.Fatalf("case %d: Deregister = %v, %v", i, changed, err)
+		}
+		ts, _ := h.st.ListTasks(h.ctx, job)
+		var row *store.Task
+		for k := range ts {
+			if ts[k].TaskID == id {
+				row = &ts[k]
+			}
+		}
+		switch {
+		case tc.wantDeleted && row != nil:
+			t.Errorf("case %d: row kept, want deleted", i)
+		case !tc.wantDeleted && (row == nil || row.State != store.TaskStateDraining):
+			t.Errorf("case %d: row %+v, want kept and DRAINING", i, row)
+		}
+	}
+}

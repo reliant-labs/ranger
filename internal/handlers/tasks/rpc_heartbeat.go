@@ -50,6 +50,14 @@ const (
 // A heartbeat from an incarnation that a newer one has replaced is refused
 // with superseded=true and changes nothing: the caller is a zombie and must
 // stop serving.
+//
+// For a LEASED job the response carries the task's lease (valid for the
+// job's lease_duration from when the task sent the request, covering
+// generations at or above the row's lease fence), and a heartbeat that is
+// not lease_aware is refused with FailedPrecondition: an SDK that ignores
+// leases must never serve a LEASED job. A heartbeat whose applied generation
+// reaches the task's fence (an acknowledged revocation) wakes the leader to
+// complete the handoff.
 func (s *Service) Heartbeat(
 	ctx context.Context,
 	req *pb.HeartbeatRequest,
@@ -65,6 +73,10 @@ func (s *Service) Heartbeat(
 	settings, err := jobspec.Resolve(job.Spec, s.deps.Config.GetRanger())
 	if err != nil {
 		return nil, svcerr.Wrap(err)
+	}
+	if settings.Leased && !req.GetLeaseAware() {
+		return nil, svcerr.FailedPrecondition("job " + job.Namespace + "/" + job.Name +
+			" uses consistency LEASED; this task's SDK does not honor leases (upgrade it to a version that sends lease_aware)")
 	}
 	meta, err := s.deps.Store.LatestAssignmentMeta(ctx, job.ID)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
@@ -85,6 +97,7 @@ func (s *Service) Heartbeat(
 		AppliedGeneration: req.GetAppliedGeneration(),
 		StartedAt:         startedAt,
 		StaleAfter:        settings.TaskTTL,
+		LeaseGap:          settings.LeaseGap(),
 	}, req.GetLoad())
 	if err != nil {
 		return nil, svcerr.Wrap(err)
@@ -108,6 +121,15 @@ func (s *Service) Heartbeat(
 	regressed := req.GetAppliedGeneration() > meta.Generation
 	if res.Changed || regressed || (!res.Joined && res.PreviousHeartbeatAge >= settings.TaskTTL) {
 		s.notifyMembership(ctx, job.ID)
+	} else if res.FenceReached {
+		s.notifyJob(ctx, job.ID, store.JobEventHandoff)
+	}
+	if settings.Leased {
+		resp.Lease = &pb.Lease{
+			ValidFor:      durationpb.New(settings.LeaseDuration),
+			MinGeneration: res.Task.LeaseFence,
+			JobId:         job.ID,
+		}
 	}
 	return resp, nil
 }
@@ -116,8 +138,14 @@ func (s *Service) Heartbeat(
 // the heartbeat itself succeeded and the leader's membership poll is the
 // backstop.
 func (s *Service) notifyMembership(ctx context.Context, jobID string) {
-	if err := s.deps.Store.NotifyJob(ctx, jobID, store.JobEventMembership); err != nil {
-		s.deps.Logger.WarnContext(ctx, "notify job of membership change failed", "job_id", jobID, "error", err)
+	s.notifyJob(ctx, jobID, store.JobEventMembership)
+}
+
+// notifyJob sends ev to the job's leader, logging a failure: the leader's
+// poll and handoff timer are the backstop.
+func (s *Service) notifyJob(ctx context.Context, jobID string, ev store.JobEvent) {
+	if err := s.deps.Store.NotifyJob(ctx, jobID, ev); err != nil {
+		s.deps.Logger.WarnContext(ctx, "notify job leader failed", "job_id", jobID, "event", string(ev), "error", err)
 	}
 }
 
