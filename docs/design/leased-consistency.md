@@ -287,6 +287,11 @@ timer for the earliest moment a fact turns true by time: a revoking task's
 gap`, a leaving task's `last_heartbeat_at + gap`, and the end of quarantine,
 so a dead or stuck owner is released by expiry without any event.
 
+For a LEASED job the assigner treats a task as live (eligible for the
+target) only while its last heartbeat is younger than `min(task_ttl, gap)`:
+a task silent for longer serves nothing, so waiting out the rest of
+`task_ttl` would only prolong the outage.
+
 Expected unavailability of a moving range: watch propagation + one heartbeat
 round trip + one publish (sub-second) when the old owner is healthy;
 `lease_duration + δ` after its last heartbeat when it is not. Ranges that do

@@ -202,7 +202,13 @@ func (r *runner) step(ctx context.Context, trig trigger) error {
 		// restored database): trust no lease fact for one lease.
 		r.quarantineFrom = r.s.now()
 	}
-	eligible, live, nextExpiry := classify(r.withTakeoverGrace(tasks), st.TaskTTL)
+	// A LEASED task silent for longer than a lease (plus slack) serves
+	// nothing any more, so its ranges move then rather than at task_ttl.
+	liveFor := st.TaskTTL
+	if st.Leased {
+		liveFor = min(liveFor, st.LeaseGap())
+	}
+	eligible, live, nextExpiry := classify(r.withTakeoverGrace(tasks), liveFor)
 	r.nextExpiry = nextExpiry
 	metrics.RecordLiveTasks(ctx, r.label, len(eligible))
 
