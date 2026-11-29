@@ -13,6 +13,10 @@
 //   - when a backend's sidecar drains, its keys move to their new owners and
 //     stay there;
 //
+//   - under Zipf-skewed traffic, the router load source (load measured by
+//     ranger extproc alone) rebalances until the backends' request shares
+//     converge;
+//
 //   - with ext_proc gone, Envoy fails open: requests still succeed through
 //     the fallback policy.
 //
@@ -25,6 +29,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net/http"
 	"os"
 	"os/exec"
@@ -264,6 +269,18 @@ type backend struct {
 
 func (b backend) addr() string { return "127.0.0.1:" + strconv.Itoa(b.port) }
 
+// getCtx is get for a background load loop: errors are a status of 0.
+func getCtx(ctx context.Context, envoy, key string) (string, int) {
+	r, _ := http.NewRequestWithContext(ctx, http.MethodGet, envoy+"/kv/"+key, nil)
+	res, err := http.DefaultClient.Do(r)
+	if err != nil {
+		return "", 0
+	}
+	defer func() { _ = res.Body.Close() }()
+	_, _ = io.Copy(io.Discard, res.Body)
+	return res.Header.Get("X-Served-By"), res.StatusCode
+}
+
 // get sends GET /kv/<key> through Envoy and returns which backend served it.
 func get(t *testing.T, envoy, key string, hdr ...string) (string, int) {
 	t.Helper()
@@ -315,13 +332,17 @@ func TestEnvoyRoutesByKey(t *testing.T) {
 	admin := apiKey(t, ranger, dsn, "--name", "e2e-admin", "--role", "admin")
 	connectJSON(t, rangerURL, admin, "services.jobs.v1.JobsService/CreateJob", map[string]any{
 		"name": "kv",
-		// load_source none: ranges weigh their key-space width, so after the
-		// first rebalances spread the keys over the three tasks the
-		// assignment is at equilibrium and only membership moves keys.
-		"spec": map[string]any{"task_ttl": "4s", "rebalance_interval": "2s", "load_source": "none"},
+		// load_source router: the job balances on the load ranger extproc
+		// reports. Until requests flow there is none, and ranges weigh their
+		// key-space width.
+		"spec": map[string]any{
+			"task_ttl": "4s", "rebalance_interval": "2s",
+			"load_source": "router", "load_source_params": map[string]any{"window": "6s"},
+		},
 	}, nil)
 	dataplane := apiKey(t, ranger, dsn, "--name", "e2e-sidecars", "--role", "dataplane", "--job", "default/kv")
 	routingKey := apiKey(t, ranger, dsn, "--name", "e2e-routing", "--role", "routing", "--job", "default/kv")
+	proxyKey := apiKey(t, ranger, dsn, "--name", "e2e-extproc", "--role", "proxy", "--job", "default/kv")
 
 	// Three unmodified backends, each with a sidecar.
 	backends := make([]*backend, 3)
@@ -392,7 +413,7 @@ routes:
 	}
 	epPort, epAdmin := freePort(t), freePort(t)
 	startExtproc := func() *proc {
-		p := start(t, "extproc", []string{"RANGER_API_KEY=" + routingKey}, ranger, "extproc",
+		p := start(t, "extproc", []string{"RANGER_API_KEY=" + proxyKey}, ranger, "extproc",
 			"--ranger", rangerURL, "--routes", routes,
 			"--listen-addr", fmt.Sprintf("127.0.0.1:%d", epPort), "--admin-addr", fmt.Sprintf("127.0.0.1:%d", epAdmin))
 		waitHTTP(t, fmt.Sprintf("http://127.0.0.1:%d/readyz", epAdmin), 30*time.Second)
@@ -487,6 +508,86 @@ routes:
 			if got, code := get(t, envoy, k, "x-gateway-destination-endpoint", forged); code != 200 || got != want {
 				t.Fatalf("key %s with a forged destination %s served by %q (%d), want %q", k, forged, got, code, want)
 			}
+		}
+	})
+
+	t.Run("router load rebalances skewed traffic", func(t *testing.T) {
+		// Zipf-skewed traffic over the keys: the hottest key alone is ~16% of
+		// requests. Only ranger extproc sees it (the backends report
+		// nothing), so any convergence comes from the router load source.
+		startGen := view.Generation()
+		ctx, stop := context.WithCancel(context.Background())
+		defer stop()
+		type hit struct{ backend string }
+		hits := make(chan hit, 4096)
+		for w := range 8 {
+			go func() {
+				z := rand.NewZipf(rand.New(rand.NewPCG(uint64(w), 42)), 1.1, 1, uint64(len(keys)-1))
+				for ctx.Err() == nil {
+					got, code := getCtx(ctx, envoy, keys[z.Uint64()])
+					if code == 200 {
+						select {
+						case hits <- hit{got}:
+						case <-ctx.Done():
+						}
+					}
+					time.Sleep(10 * time.Millisecond)
+				}
+			}()
+		}
+		imbalance := func(window time.Duration) (float64, map[string]int) {
+			counts := map[string]int{}
+			deadline := time.After(window)
+			for {
+				select {
+				case h := <-hits:
+					counts[h.backend]++
+				case <-deadline:
+					total, top := 0, 0
+					for _, b := range backends {
+						total += counts[b.name]
+						top = max(top, counts[b.name])
+					}
+					if total == 0 {
+						return 0, counts
+					}
+					return float64(top) / (float64(total) / float64(len(backends))), counts
+				}
+			}
+		}
+		first, counts := imbalance(4 * time.Second)
+		t.Logf("before load-driven rebalancing: imbalance %.2f %v", first, counts)
+		var last float64
+		converged := false
+		for end := time.Now().Add(60 * time.Second); time.Now().Before(end); {
+			last, counts = imbalance(4 * time.Second)
+			t.Logf("generation %d: imbalance %.2f %v", view.Generation(), last, counts)
+			if view.Generation() > startGen && last < 1.3 {
+				converged = true
+				break
+			}
+		}
+		var gens struct {
+			Generations []struct {
+				Generation string `json:"generation"`
+				Stats      struct {
+					TotalLoad float64 `json:"totalLoad"`
+					Reason    string  `json:"reason"`
+				} `json:"stats"`
+			} `json:"generations"`
+		}
+		connectJSON(t, rangerURL, admin, "services.assignments.v1.AssignmentsService/ListGenerations",
+			map[string]any{"job": map[string]any{"name": "kv"}, "limit": 5}, &gens)
+		t.Logf("latest generations: %+v", gens.Generations)
+		loaded := false
+		for _, g := range gens.Generations {
+			loaded = loaded || (g.Stats.TotalLoad > 0 && g.Stats.Reason == "rebalance")
+		}
+		if !loaded {
+			t.Fatalf("no rebalance generation saw router-reported load: %+v", gens.Generations)
+		}
+		if !converged {
+			t.Fatalf("request shares never converged under router load: imbalance %.2f (started at %.2f)", last, first)
 		}
 	})
 

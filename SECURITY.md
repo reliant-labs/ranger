@@ -56,13 +56,23 @@ trust) and keep keys out of logs, images and version control.
 | `admin`     | everything: job CRUD (`CreateJob`, `UpdateJob`, `DeleteJob`, `GetJob`, `ListJobs`), `RequestRebalance`, and every call below, with task incarnations visible | every job                       |
 | `dataplane` | `Heartbeat` and `Deregister` (act as a task of the job), plus the read calls below                                                                           | one job (`--job`), or every job |
 | `routing`   | read-only: `GetAssignment`, `WatchAssignment`, `ListGenerations`, `GetJobStatus`                                                                             | one job (`--job`), or every job |
+| `proxy`     | the `routing` calls plus `ReportLoad` (the load a router sent, for jobs on the `router` load source); never `Heartbeat` or `Deregister`                     | one job (`--job`), or every job |
 
 Give each process the least role it needs: a client that only routes keys
-(a router) gets a `routing` key; a server process that joins a job gets a
+(a router) gets a `routing` key, or a `proxy` key when it also reports the load
+it routes (`ranger extproc`, `routing.Config.ReportLoad`); a server process that joins a job gets a
 `dataplane` key scoped to that job; `admin` keys belong to operators and
 automation that manage jobs.
 
 ### What a key cannot protect against
+
+- **A `proxy` key may skew the load of its jobs.** It reports per-range load
+  that the `router` load source sums into what the balancer sees, so a
+  compromised router can make ranges look hot or cold. Reports are bounded
+  (finite, non-negative loads, a capped number of ranges, at most
+  `ranger.max_load_reporters` reporter incarnations per job) and a `proxy`
+  key cannot change membership or touch other jobs; a router is in the data
+  path anyway, where it can misroute traffic directly.
 
 - **A `dataplane` key may register, impersonate or evict any task of the jobs
   it is scoped to.** `Heartbeat` and `Deregister` identify a task by

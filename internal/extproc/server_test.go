@@ -20,6 +20,7 @@ import (
 
 	"github.com/reliant-labs/ranger/pkg/keyspace"
 	"github.com/reliant-labs/ranger/pkg/rangerclient/rangertest"
+	"github.com/reliant-labs/ranger/pkg/routing"
 )
 
 const serverRoutes = `
@@ -51,7 +52,14 @@ func newHarness(t *testing.T) *harness {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv, err := New(Options{Routes: f, Ranger: fake.Config(), Logger: slog.New(slog.DiscardHandler), ResolveInterval: time.Hour})
+	srv, err := New(Options{
+		Routes: f, Ranger: fake.Config(), Logger: slog.New(slog.DiscardHandler), ResolveInterval: time.Hour,
+		NewRouter: func(cfg routing.Config) (Router, error) {
+			cfg.Picker = rendezvousPicker
+			cfg.ReportInterval = 50 * time.Millisecond // report load quickly
+			return routing.New(cfg)
+		},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -291,5 +299,38 @@ func TestAdminHandler(t *testing.T) {
 	}
 	if code, body := get("/metrics"); code != 200 || body != "metrics\n" {
 		t.Fatalf("/metrics = %d %q", code, body)
+	}
+}
+
+func TestServerReportsLoad(t *testing.T) {
+	h := newHarness(t)
+	ctx := testCtx(t)
+	h.fake.Publish(ipAssignment(1, "10.0.0.1:80", "10.0.0.2:80"))
+	h.waitReady(t)
+	for range 10 {
+		st, err := h.client.Process(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := st.Send(headersReq(":path", "/kv/hot")); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.Recv(); err != nil {
+			t.Fatal(err)
+		}
+		_ = st.CloseSend()
+	}
+	// The kv route records load (the default); the job's Router reports it.
+	err := h.fake.WaitFor(ctx, func() bool {
+		var total float64
+		for _, r := range h.fake.LoadReports() {
+			for _, rg := range r.Request.GetLoad().GetRanges() {
+				total += rg.GetLoad()
+			}
+		}
+		return total >= 10
+	})
+	if err != nil {
+		t.Fatalf("10 routed requests never showed up as reported load: %v (reports: %d)", err, len(h.fake.LoadReports()))
 	}
 }

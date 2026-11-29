@@ -28,6 +28,8 @@ import (
 
 	assignmentsv1 "github.com/reliant-labs/ranger/gen/services/assignments/v1"
 	"github.com/reliant-labs/ranger/gen/services/assignments/v1/assignmentsv1connect"
+	loadv1 "github.com/reliant-labs/ranger/gen/services/load/v1"
+	"github.com/reliant-labs/ranger/gen/services/load/v1/loadv1connect"
 	tasksv1 "github.com/reliant-labs/ranger/gen/services/tasks/v1"
 	"github.com/reliant-labs/ranger/gen/services/tasks/v1/tasksv1connect"
 	"github.com/reliant-labs/ranger/pkg/keyspace"
@@ -49,7 +51,7 @@ type Option func(*Server)
 func WithAPIKey(key string) Option { return func(s *Server) { s.apiKey = key } }
 
 // WithHeartbeatInterval sets the interval returned in every
-// HeartbeatResponse (default 50ms, so tests run fast).
+// HeartbeatResponse and ReportLoadResponse (default 50ms, so tests run fast).
 func WithHeartbeatInterval(d time.Duration) Option {
 	return func(s *Server) { s.hbInterval = d }
 }
@@ -83,22 +85,31 @@ type Server struct {
 	latest  *keyspace.Assignment
 	streams map[*stream]struct{}
 
-	hbErr      error
-	keepalives int
-	superseded bool
-	muted      bool
-	hangHB     bool
-	hangDereg  bool
-	released   chan struct{} // closed and replaced by ReleaseHangs
-	heartbeats []Heartbeat
-	deregs     []*tasksv1.DeregisterRequest
-	watches    []*assignmentsv1.WatchAssignmentRequest
-	notify     chan struct{} // closed and replaced on every recorded event
+	hbErr       error
+	keepalives  int
+	superseded  bool
+	muted       bool
+	hangHB      bool
+	hangDereg   bool
+	released    chan struct{} // closed and replaced by ReleaseHangs
+	heartbeats  []Heartbeat
+	loadReports []LoadReport
+	loadErr     error
+	hangLoad    bool
+	deregs      []*tasksv1.DeregisterRequest
+	watches     []*assignmentsv1.WatchAssignmentRequest
+	notify      chan struct{} // closed and replaced on every recorded event
 }
 
 // Heartbeat is one heartbeat the server received.
 type Heartbeat struct {
 	Request    *tasksv1.HeartbeatRequest
+	ReceivedAt time.Time
+}
+
+// LoadReport is one router load report the server received.
+type LoadReport struct {
+	Request    *loadv1.ReportLoadRequest
 	ReceivedAt time.Time
 }
 
@@ -143,6 +154,7 @@ func (s *Server) serve(l net.Listener) {
 	srv := connect.NewServer(s.authInterceptor)
 	assignmentsv1connect.RegisterAssignmentsServiceHandler(srv, assignmentsHandler{s})
 	tasksv1connect.RegisterTasksServiceHandler(srv, tasksHandler{s})
+	loadv1connect.RegisterLoadServiceHandler(srv, loadHandler{s})
 	mux := http.NewServeMux()
 	connecthttp.Mount(mux, srv)
 	hs := httptest.NewUnstartedServer(mux)
@@ -296,8 +308,8 @@ func (s *Server) HangDeregistrations(hang bool) {
 	s.mu.Unlock()
 }
 
-// ReleaseHangs unblocks every call currently held by HangHeartbeats or
-// HangDeregistrations.
+// ReleaseHangs unblocks every call currently held by HangHeartbeats,
+// HangDeregistrations or HangLoadReports.
 func (s *Server) ReleaseHangs() {
 	s.mu.Lock()
 	close(s.released)
@@ -335,6 +347,37 @@ func (s *Server) SetHeartbeatInterval(d time.Duration) {
 	s.mu.Lock()
 	s.hbInterval = d
 	s.mu.Unlock()
+}
+
+// FailLoadReports makes ReportLoad return err (nil restores normal service).
+// The reports are still recorded.
+func (s *Server) FailLoadReports(err error) {
+	s.mu.Lock()
+	s.loadErr = err
+	s.mu.Unlock()
+}
+
+// HangLoadReports makes ReportLoad block, after recording the request, until
+// the caller gives up or ReleaseHangs is called (false stops hanging new
+// calls).
+func (s *Server) HangLoadReports(hang bool) {
+	s.mu.Lock()
+	s.hangLoad = hang
+	s.mu.Unlock()
+}
+
+// LoadReports returns every router load report received so far, oldest first.
+func (s *Server) LoadReports() []LoadReport {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]LoadReport(nil), s.loadReports...)
+}
+
+// WaitLoadReports blocks until at least n router load reports have been
+// received.
+func (s *Server) WaitLoadReports(ctx context.Context, n int) ([]LoadReport, error) {
+	err := s.WaitFor(ctx, func() bool { return len(s.LoadReports()) >= n })
+	return s.LoadReports(), err
 }
 
 // Heartbeats returns every heartbeat received so far, oldest first.
@@ -611,6 +654,34 @@ func (h tasksHandler) Heartbeat(ctx context.Context, req *tasksv1.HeartbeatReque
 		TaskTtl:           durationpb.New(3 * s.hbInterval),
 		Superseded:        s.superseded,
 	}
+	if s.latest != nil {
+		resp.LatestGeneration = s.latest.Generation
+	}
+	return resp, nil
+}
+
+type loadHandler struct{ s *Server }
+
+func (h loadHandler) ReportLoad(ctx context.Context, req *loadv1.ReportLoadRequest) (*loadv1.ReportLoadResponse, error) {
+	s := h.s
+	s.mu.Lock()
+	s.loadReports = append(s.loadReports, LoadReport{Request: proto.Clone(req).(*loadv1.ReportLoadRequest), ReceivedAt: time.Now()})
+	s.signal()
+	hang, released := s.hangLoad, s.released
+	s.mu.Unlock()
+	if hang {
+		select {
+		case <-released:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.loadErr != nil {
+		return nil, s.loadErr
+	}
+	resp := &loadv1.ReportLoadResponse{ReportInterval: durationpb.New(s.hbInterval)}
 	if s.latest != nil {
 		resp.LatestGeneration = s.latest.Generation
 	}

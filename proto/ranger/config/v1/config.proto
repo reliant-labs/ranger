@@ -721,6 +721,13 @@ message RangerConfig {
     flag: "ranger-prometheus-allowed-hosts"
     description: "Comma-separated hosts (host or host:port) a job's prometheus load source may query besides the host of prometheus_url. A job's load_source_params url naming any other host is refused, so the control plane cannot be pointed at arbitrary internal addresses."
   }];
+
+  int32 max_load_reporters = 20 [(forge.v1.config) = {
+    env_var: "RANGER_MAX_LOAD_REPORTERS"
+    flag: "ranger-max-load-reporters"
+    default_value: "256"
+    description: "Most distinct router incarnations (reporter_id plus incarnation) that may have a load report inside load_report_max_age for one job; a new one past that is refused with ResourceExhausted, so a leaking proxy deployment cannot grow router_load_reports without bound. 0 means the default. Routers are told to report every heartbeat_interval."
+  }];
 }
 
 // ExtprocConfig is `ranger extproc`'s own surface: the Envoy ext_proc

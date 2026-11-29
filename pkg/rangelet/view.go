@@ -1,8 +1,7 @@
 package rangelet
 
 import (
-	"runtime"
-
+	"github.com/reliant-labs/ranger/pkg/internal/loadcount"
 	"github.com/reliant-labs/ranger/pkg/internal/rangerconn"
 	"github.com/reliant-labs/ranger/pkg/keyspace"
 )
@@ -29,13 +28,8 @@ type view struct {
 	// ownedRangeIndexes maps a slot to its range index.
 	ownedRangeIndexes []int32
 
-	shards int    // cells per slot; a power of two
-	cells  []cell // len(ownedRangeIndexes) * shards
+	counters *loadcount.Counters // one slot per owned range
 }
-
-// maxLoadCells bounds the cells a view allocates; past it the view stops
-// sharding its counters.
-const maxLoadCells = 1 << 16
 
 func newView(a *keyspace.Assignment, id keyspace.TaskID) *view {
 	v := &view{
@@ -56,14 +50,7 @@ func newView(a *keyspace.Assignment, id keyspace.TaskID) *view {
 			}
 		}
 	}
-	v.shards = 1
-	for v.shards < min(runtime.GOMAXPROCS(0), 8) {
-		v.shards <<= 1
-	}
-	if len(v.ownedRangeIndexes)*v.shards > maxLoadCells {
-		v.shards = 1
-	}
-	v.cells = make([]cell, len(v.ownedRangeIndexes)*v.shards)
+	v.counters = loadcount.NewCounters(len(v.ownedRangeIndexes))
 	return v
 }
 

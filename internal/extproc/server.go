@@ -60,6 +60,9 @@ type Options struct {
 	Ranger rangerclient.Config
 	// ResolveInterval is how often task host names are re-resolved.
 	ResolveInterval time.Duration
+	// ReporterID names this process among a job's load reporters; empty
+	// means the hostname (a pod's name).
+	ReporterID string
 	// Logger receives operational logs. Nil uses slog.Default().
 	Logger *slog.Logger
 
@@ -116,10 +119,18 @@ func New(opts Options) (*Server, error) {
 		notReady: map[string]bool{},
 		ready:    make(chan struct{}),
 	}
+	// A job reports load (the router load source) when any of its routes
+	// records load; that needs a proxy-role key.
+	recordsLoad := map[string]bool{}
+	for _, rc := range opts.Routes.Routes {
+		if rc.RecordLoad == nil || *rc.RecordLoad {
+			recordsLoad[rc.Job] = true
+		}
+	}
 	byName := map[string]*job{}
 	for _, jc := range opts.Routes.Jobs {
 		ns, name, _ := parseJobName(jc.Name) // validated
-		cfg := routing.Config{Config: opts.Ranger}
+		cfg := routing.Config{Config: opts.Ranger, ReportLoad: recordsLoad[jc.Name], ReporterID: opts.ReporterID}
 		cfg.Job = rangerclient.Job{Namespace: ns, Name: name}
 		cfg.Prehashed = jc.Prehashed
 		if cfg.Logger == nil {
@@ -131,7 +142,7 @@ func New(opts Options) (*Server, error) {
 			return nil, fmt.Errorf("extproc: job %s: %w", jc.Name, err)
 		}
 		j := &job{name: jc.Name, prehashed: jc.Prehashed, router: rt}
-		if lr, ok := rt.(loadRecorder); ok {
+		if lr, ok := rt.(loadRecorder); ok && cfg.ReportLoad {
 			j.load = lr
 		}
 		byName[jc.Name] = j

@@ -87,8 +87,8 @@ func newAPIKeyCmd(_ Deps) *cobra.Command {
 		},
 	}
 	create.Flags().StringVar(&name, "name", "", "label for the key (required)")
-	create.Flags().StringVar(&role, "role", "", "one of "+joinRoles()+" (required): admin manages everything; dataplane may also register and heartbeat tasks; routing is read-only (assignments and job status)")
-	create.Flags().StringVar(&job, "job", "", "scope a dataplane or routing key to one job, as name or namespace/name (default: every job)")
+	create.Flags().StringVar(&role, "role", "", "one of "+joinRoles()+" (required): admin manages everything; dataplane may also register and heartbeat tasks; routing is read-only (assignments and job status); proxy is routing plus reporting the load a router sent (ranger extproc, an SDK client)")
+	create.Flags().StringVar(&job, "job", "", "scope a dataplane, routing or proxy key to one job, as name or namespace/name (default: every job)")
 	create.Flags().StringVar(&expires, "expires", "", "lifetime, e.g. 720h or 30d (default: never expires)")
 	_ = create.MarkFlagRequired("name")
 	_ = create.MarkFlagRequired("role")

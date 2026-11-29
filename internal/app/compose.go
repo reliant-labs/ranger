@@ -29,6 +29,7 @@ import (
 	"github.com/reliant-labs/ranger/internal/distributor"
 	"github.com/reliant-labs/ranger/internal/handlers/assignments"
 	"github.com/reliant-labs/ranger/internal/handlers/jobs"
+	"github.com/reliant-labs/ranger/internal/handlers/load"
 	"github.com/reliant-labs/ranger/internal/handlers/tasks"
 	"github.com/reliant-labs/ranger/internal/store"
 	"github.com/reliant-labs/ranger/pkg/config"
@@ -178,6 +179,7 @@ func (g *Graph) newUserRoutes() (*UserRoutes, error) {
 		Options: MountOptions{
 			Assignments: AssignmentsMountOptions(g.Cfg.GetRanger()),
 		},
+		Load: g.Load(),
 	})
 }
 
@@ -219,4 +221,13 @@ func (g *Graph) newDistributor() (distributor.Service, error) {
 		return nil, err
 	}
 	return distributor.NewServiceWithForgeMiddleware(svc), nil
+}
+
+// newLoad constructs the load handler (internal/handlers/load).
+func (g *Graph) newLoad() (*load.Service, error) {
+	return load.New(load.Deps{
+		Logger: g.Log,
+		Config: g.Cfg,
+		Store:  g.Store(),
+	})
 }
