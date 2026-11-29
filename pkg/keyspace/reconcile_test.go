@@ -332,3 +332,29 @@ func wasActive(a *Assignment, k Key, id TaskID) bool {
 	r, ok := findReplica(a.Lookup(k), id)
 	return ok && r.State == StateActive
 }
+
+func TestPinInFlight(t *testing.T) {
+	q := Size / 4
+	cur := map[TaskID]Task{"a": {ID: "a", Incarnation: "i1"}, "b": {ID: "b", Incarnation: "i1"}, "c": {ID: "c", Incarnation: "i1"}}
+	// Range 0 is in flight (b pending, a revoking); range 1 is c's and
+	// settled; range 2 is a's (a revokes elsewhere, so it is pinned too).
+	prev := leased(5, []uint64{0, q, half}, [][]string{{"b:P", "a:R"}, {"c:A"}, {"a:A"}})
+	// The balancer wants everything on c.
+	target := asg(0, []uint64{0}, [][]TaskID{own("c")})
+	got := PinInFlight(prev, target, cur)
+	if s := show(got); s != "0x0:b/A | 0x2000000000000000:c/A | 0x4000000000000000:a/A" {
+		t.Errorf("pinned = %s", s)
+	}
+	if got.Leased || got.Validate() != nil {
+		t.Errorf("a pinned target is a valid non-leased target: %v", got.Validate())
+	}
+	// A pinned owner that is no longer eligible: membership repair wins.
+	delete(cur, "b")
+	if s := show(PinInFlight(prev, target, cur)); s != "0x0:c/A | 0x4000000000000000:a/A" {
+		t.Errorf("with b ineligible = %s", s)
+	}
+	// Nothing in flight: the target stands.
+	if got := PinInFlight(leased(5, []uint64{0}, [][]string{{"a:A"}}), target, cur); got != target {
+		t.Error("PinInFlight changed a target with nothing in flight")
+	}
+}

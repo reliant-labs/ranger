@@ -59,6 +59,7 @@ func newWorld() *world {
 		return w.latest.Generation, nil
 	}
 	w.m.ListLoadReportsFunc = func(context.Context, string, time.Duration) ([]store.LoadReport, error) { return nil, w.loadErr }
+	w.m.LeaseTombstoneFunc = func(context.Context, string, string) (time.Duration, error) { return 0, nil }
 	w.m.PublishAssignmentFunc = func(_ context.Context, _ store.Lease, a *sharedv1.Assignment, _ int) (store.AssignmentMeta, error) {
 		w.mu.Lock()
 		defer w.mu.Unlock()

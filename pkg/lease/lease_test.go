@@ -106,3 +106,46 @@ func TestFacts(t *testing.T) {
 		t.Errorf("nothing left to change for a dead task, got %v", got)
 	}
 }
+
+func TestFlaps(t *testing.T) {
+	var f Flaps
+	gap := time.Second
+	at := func(s float64) time.Duration { return time.Duration(s * float64(time.Second)) }
+	f.Observe(at(0), "a", "1", gap)
+	for i, inc := range []string{"2", "3"} {
+		f.Observe(at(float64(i+1)), "a", inc, gap)
+	}
+	if f.Flapping(at(2.5), "a", gap) {
+		t.Error("two restarts are not a flap")
+	}
+	f.Observe(at(3), "a", "4", gap)
+	if !f.Flapping(at(3.5), "a", gap) {
+		t.Error("three restarts within 5 gaps flap")
+	}
+	if !f.Flapping(at(7.9), "a", gap) || f.Flapping(at(8), "a", gap) {
+		t.Error("a flapping task is stable again one window after its last restart")
+	}
+	f.Observe(at(9), "a", "4", gap) // same incarnation: no change
+	if f.Flapping(at(9), "a", gap) {
+		t.Error("an unchanged incarnation is not a restart")
+	}
+	f.Forget(map[keyspace.TaskID]bool{})
+	if f.Flapping(at(3.5), "a", gap) {
+		t.Error("forgotten")
+	}
+}
+
+func TestPlanRegressedStartsOver(t *testing.T) {
+	prev := &keyspace.Assignment{JobID: "j", Generation: 10, Leased: true,
+		Tasks:  map[keyspace.TaskID]keyspace.Task{"x": {ID: "x", Incarnation: "i"}},
+		Ranges: []keyspace.RangeAssignment{{Start: 0, Replicas: []keyspace.Replica{{Task: "x", Since: 3}}}}}
+	target := keyspace.Target(prev)
+	recs := map[keyspace.TaskID]Record{"x": {Incarnation: "i", Applied: 10, Fence: 1, SinceHeartbeat: time.Second, SinceFence: -1, SincePredecessor: -1}}
+	out := Plan(PlanInput{Prev: prev, Target: target, Generation: 16, Records: recs, Gap: 10 * time.Second, Regressed: true})
+	if !out.Publish || !out.Fencing.FenceAll || out.Fencing.ExpectLatest != 0 {
+		t.Fatalf("regressed plan = publish %v fencing %+v; want a publish with FenceAll and no CAS", out.Publish, out.Fencing)
+	}
+	if st := out.Next.Ranges[0].Replicas[0].State; st != keyspace.StatePending {
+		t.Errorf("after a regression a restored-ACTIVE replica must start over PENDING, got %v", st)
+	}
+}

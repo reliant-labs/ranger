@@ -124,7 +124,12 @@ func (s *Service) Heartbeat(
 	} else if res.FenceReached {
 		s.notifyJob(ctx, job.ID, store.JobEventHandoff)
 	}
-	if settings.Leased {
+	// A task holding a generation above the stored history (a restored
+	// database) gets no lease, and the Rangelet drops the one it holds at a
+	// lease-less reply: restored rows have forgotten fences raised after the
+	// snapshot, so a grant now could cover a range another task was promoted
+	// on since (design fix 14).
+	if settings.Leased && !regressed {
 		resp.Lease = &pb.Lease{
 			ValidFor:      durationpb.New(settings.LeaseDuration),
 			MinGeneration: res.Task.LeaseFence,

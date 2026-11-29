@@ -81,3 +81,34 @@ func TestHeartbeatEventualHasNoLease(t *testing.T) {
 	}
 	var _ *pb.Lease = resp.GetLease()
 }
+
+// TestHeartbeatLeasedRegressedGetsNoLease (review fix 14): a task reporting
+// a generation above the stored history (a restored database) is refused a
+// lease, and the leader is woken.
+func TestHeartbeatLeasedRegressedGetsNoLease(t *testing.T) {
+	st := leasedJobStore()
+	st.LatestAssignmentMetaFunc = func(context.Context, string) (store.AssignmentMeta, error) {
+		return store.AssignmentMeta{Generation: 10}, nil
+	}
+	st.HeartbeatFunc = func(context.Context, string, store.HeartbeatInput, *sharedv1.LoadReport) (store.HeartbeatResult, error) {
+		return store.HeartbeatResult{Task: store.Task{LeaseFence: 3}}, nil
+	}
+	notified := 0
+	st.NotifyJobFunc = func(context.Context, string, store.JobEvent) error { notified++; return nil }
+	req := validHeartbeat()
+	req.LeaseAware, req.AppliedGeneration = true, 15
+	resp, err := newSvc(t, st).Heartbeat(adminCtx(t), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.GetLease() != nil {
+		t.Errorf("a task holding generation 15 over a stored history ending at 10 got a lease: %v", resp.GetLease())
+	}
+	if notified == 0 {
+		t.Error("the leader was not woken about the regression")
+	}
+	req.AppliedGeneration = 10
+	if resp, _ = newSvc(t, st).Heartbeat(adminCtx(t), req); resp.GetLease() == nil {
+		t.Error("a task within the stored history gets its lease")
+	}
+}

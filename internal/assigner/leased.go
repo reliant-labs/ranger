@@ -33,12 +33,64 @@ const reasonHandoff = "handoff"
 const staleRetry = 50 * time.Millisecond
 
 // quarantined reports whether this runner still trusts no lease fact: for
-// lease.Quarantine after it took the job, or after it detected a history
-// regression (see "Leader quarantine" in the design). left is how long until
-// that ends (0 when it has).
+// lease.Quarantine after it took the job, after it detected a history
+// regression or published the start-over that followed one, and until a
+// deleted LEASED job of the same name has lost every lease it granted (see
+// "Leader quarantine" and fix 13 in the design). left is how long until that
+// ends (0 when it has).
 func (r *runner) quarantined(st jobspec.Settings) (bool, time.Duration) {
-	left := lease.Quarantine(st.LeaseDuration) - r.s.now().Sub(r.quarantineFrom)
+	now := r.s.now()
+	left := max(lease.Quarantine(st.LeaseDuration)-now.Sub(r.quarantineFrom), r.tombstoneUntil.Sub(now))
 	return left > 0, max(left, 0)
+}
+
+// readTombstone loads the tombstone a deleted LEASED job with this job's name
+// left, once per (re)load. The remaining time is a database-clock
+// difference, stretched by lease.Drift for this runner's clock. On failure
+// the runner stays quarantined for the longest gap any job can have rather
+// than risk promoting under an old job's lease.
+func (r *runner) readTombstone(ctx context.Context, job store.Job, log *slog.Logger) {
+	if r.tombstoneRead {
+		return
+	}
+	left, err := r.s.deps.Store.LeaseTombstone(ctx, job.Namespace, job.Name)
+	if err != nil {
+		log.WarnContext(ctx, "assigner: reading the job's lease tombstone failed; staying quarantined", "error", err)
+		left = lease.Gap(jobspec.MaxTaskTTL)
+	} else {
+		r.tombstoneRead = true
+	}
+	if left > 0 {
+		left += time.Duration(float64(left)*lease.Drift) + 1
+		r.tombstoneUntil = latest(r.tombstoneUntil, r.s.now().Add(left))
+	}
+}
+
+func latest(a, b time.Time) time.Time {
+	if a.After(b) {
+		return a
+	}
+	return b
+}
+
+// notFlapping returns the eligible tasks that are not flapping (lease.Flaps),
+// after recording every row's incarnation.
+func (r *runner) notFlapping(tasks, eligible []store.Task, gap time.Duration) []store.Task {
+	now := r.s.now().Sub(r.flapBase)
+	present := make(map[keyspace.TaskID]bool, len(tasks))
+	for _, t := range tasks {
+		id := keyspace.TaskID(t.TaskID)
+		present[id] = true
+		r.flaps.Observe(now, id, t.Incarnation, gap)
+	}
+	r.flaps.Forget(present)
+	out := eligible[:0:0]
+	for _, t := range eligible {
+		if !r.flaps.Flapping(now, keyspace.TaskID(t.TaskID), gap) {
+			out = append(out, t)
+		}
+	}
+	return out
 }
 
 // leaseRecords converts task rows (ungraced: lease facts use the database's
@@ -69,8 +121,12 @@ type membership struct {
 // stepLeased is step for a LEASED job, from the point where membership has
 // been read.
 func (r *runner) stepLeased(ctx context.Context, log *slog.Logger, job store.Job, st jobspec.Settings, trig trigger, m membership) error {
+	// A task in a crash loop is kept out of the target (design fix 17c).
+	m.eligible = r.notFlapping(m.tasks, m.eligible, st.LeaseGap)
+	m.fp = fingerprint(m.eligible)
 	tasks, eligible, fp := m.tasks, m.eligible, m.fp
 	inFlight := keyspace.InFlight(r.prev)
+	r.readTombstone(ctx, job, log)
 	quarantined, qLeft := r.quarantined(st)
 	if quarantined {
 		r.handoffIn = qLeft + ttlGrace
@@ -130,17 +186,23 @@ func (r *runner) stepLeased(ctx context.Context, log *slog.Logger, job store.Job
 		log.ErrorContext(ctx, "assigner: reconcile produced an invalid assignment; nothing published", "error", err)
 		return nil
 	}
-	prev, prevInFlight := r.prev, keyspace.InFlight(r.prev)
+	prev, prevInFlight, startOver := r.prev, keyspace.InFlight(r.prev), r.regressed
 	f := store.Fencing{
 		ExpectLatest: out.Fencing.ExpectLatest,
 		Revoke:       taskIDs(out.Fencing.Revoke),
 		DroppedDead:  taskIDs(out.Fencing.DroppedDead),
 		FenceAll:     out.Fencing.FenceAll,
+		Active:       activeIncarnations(next),
 		Gap:          st.LeaseGap,
 	}
 	ok, err := r.publishLeased(ctx, next, st.HistoryLimit, reason, f)
 	if err != nil || !ok {
 		return err
+	}
+	if startOver {
+		// Grants issued before this commit can still cover generations of the
+		// lost history: trust no fact for one more lease from now (fix 14).
+		r.quarantineFrom = r.s.now()
 	}
 	r.lastFP = fp
 	metrics.RecordHandoffsInFlight(ctx, r.label, inFlightReplicas(next))
@@ -151,17 +213,19 @@ func (r *runner) stepLeased(ctx context.Context, log *slog.Logger, job store.Job
 		metrics.RecordHandoff(ctx, r.s.now().Sub(r.handoffStart).Seconds(), out.ReleasedBy)
 		r.handoffStart = time.Time{}
 	}
-	// A completed handoff may have left joiners idle (balancing was
-	// membership-only meanwhile): balance again soon.
+	// A completed handoff may have left joiners idle (its ranges were pinned
+	// meanwhile): balance again soon.
 	r.followUp = prev != nil && !out.InFlight && hasIdle(next, eligible)
 	return nil
 }
 
 // leasedTarget is the target a LEASED step reconciles towards: the balancer's
 // result over keyspace.Target(r.prev), or that view itself when no task is
-// eligible. While a move is in flight (or on a handoff trigger) only
-// membership repairs run, so moves never pile up; load rebalancing resumes
-// when it completes. reason is the publish reason the target implies
+// eligible. A handoff trigger runs membership repairs only; otherwise the
+// balancer runs as usual, and keyspace.PinInFlight keeps every range with a
+// move in flight (and every range of a task still revoking) on its current
+// owners, so moves never pile up on a range while the rest of the job keeps
+// rebalancing (design fix 17a). reason is the publish reason the target implies
 // (reasonHandoff when the balancer changed nothing); ok is false when the
 // step must stop (the balancer or a needed load source failed).
 func (r *runner) leasedTarget(ctx context.Context, log *slog.Logger, job store.Job, st jobspec.Settings, trig trigger, m membership, inFlight bool) (*keyspace.Assignment, string, bool) {
@@ -170,7 +234,7 @@ func (r *runner) leasedTarget(ctx context.Context, log *slog.Logger, job store.J
 		return prevTarget, reasonHandoff, true
 	}
 	p := decide(prevTarget, m.eligible, trig)
-	if inFlight || trig == trigHandoff {
+	if trig == trigHandoff {
 		p = plan{reason: reasonMembership, membershipOnly: prevTarget != nil}
 	}
 	load, err := r.measure(ctx, job, st, m.live, p)
@@ -197,7 +261,29 @@ func (r *runner) leasedTarget(ctx context.Context, log *slog.Logger, job store.J
 	if res.Changed {
 		reason = p.reason
 	}
+	if inFlight {
+		current := make(map[keyspace.TaskID]keyspace.Task, len(m.eligible))
+		for _, t := range keyspaceTasks(m.eligible) {
+			current[t.ID] = t
+		}
+		target = keyspace.PinInFlight(r.prev, target, current)
+	}
 	return target, reason, true
+}
+
+// activeIncarnations maps each task with an ACTIVE replica in a to the
+// incarnation a lists for it: the publish records it (and checks the task
+// has not restarted since), see store.Fencing.Active.
+func activeIncarnations(a *keyspace.Assignment) map[string]string {
+	out := map[string]string{}
+	for _, r := range a.Ranges {
+		for _, rep := range r.Replicas {
+			if rep.State == keyspace.StateActive {
+				out[string(rep.Task)] = a.Tasks[rep.Task].Incarnation
+			}
+		}
+	}
+	return out
 }
 
 // publishLeased is publish for a LEASED job: the same size budget and error

@@ -15,6 +15,7 @@ import (
 // and the job-event wake-ups.
 type Store interface {
 	Publisher
+	TaskKeeper
 
 	ListJobs(ctx context.Context) ([]store.Job, error)
 	LeaseCandidates(ctx context.Context, holder string) ([]string, error)
@@ -24,9 +25,16 @@ type Store interface {
 	ReleaseLease(ctx context.Context, lease store.Lease) (bool, error)
 	LatestAssignment(ctx context.Context, jobID string) (*sharedv1.Assignment, store.AssignmentMeta, error)
 	ListTasks(ctx context.Context, jobID string) ([]store.Task, error)
-	DeleteStaleTasks(ctx context.Context, jobID string, before time.Time) (int, error)
 	ListLoadReports(ctx context.Context, jobID string, within time.Duration) ([]store.LoadReport, error)
 	ListenJobEvents(ctx context.Context, fn func(jobID string, event store.JobEvent)) error
+}
+
+// TaskKeeper is the upkeep of a led job's task rows and its predecessors:
+// garbage collection under the job lease, and the tombstone a deleted LEASED
+// job of the same name left.
+type TaskKeeper interface {
+	DeleteStaleTasks(ctx context.Context, lease store.Lease, olderThan time.Duration) (int, error)
+	LeaseTombstone(ctx context.Context, namespace, name string) (time.Duration, error)
 }
 
 // Publisher writes a job's next generation under its leadership lease;

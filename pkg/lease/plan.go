@@ -25,8 +25,12 @@ type PlanInput struct {
 	// Quarantined: the leader trusts no fact yet (see Quarantine).
 	Quarantined bool
 	// Regressed: the store's history fell behind what the leader or its
-	// tasks hold (a database restore). The result is published even if it
-	// equals Prev, raising every task's fence, without a compare-and-set.
+	// tasks hold (a database restore). Restored rows have forgotten fences,
+	// so nothing in Prev can be trusted to stay ACTIVE: the result is
+	// reconciled against no previous assignment (every replica PENDING, as
+	// Quarantined facts promote nothing), published without a
+	// compare-and-set, and raises every task's fence. The leader must
+	// restart its quarantine when that publish commits.
 	Regressed bool
 }
 
@@ -64,14 +68,19 @@ type PlanOutput struct {
 // production makes.
 func Plan(in PlanInput) PlanOutput {
 	facts := Facts{Records: in.Records, Gap: in.Gap, Quarantined: in.Quarantined}
-	res := keyspace.Reconcile(in.Prev, in.Target, in.Generation, facts)
+	prev := in.Prev
+	if in.Regressed {
+		// Design fix 14: reconcile from scratch, trusting no fact.
+		prev, facts.Quarantined = nil, true
+	}
+	res := keyspace.Reconcile(prev, in.Target, in.Generation, facts)
 	out := PlanOutput{ReconcileResult: res}
 	out.Publish = in.Regressed || in.Prev == nil || !keyspace.Equivalent(in.Prev, res.Next)
 	out.Fencing = PlanFencing{Revoke: res.Revoked, DroppedDead: res.DroppedDead, FenceAll: in.Regressed}
 	if in.Prev != nil && !in.Regressed {
 		out.Fencing.ExpectLatest = in.Prev.Generation
 	}
-	if res.InFlight && !in.Quarantined {
+	if res.InFlight && !facts.Quarantined {
 		out.RecheckIn = facts.UntilChange(waitingOn(res.Next))
 	}
 	if !res.InFlight && keyspace.InFlight(in.Prev) {

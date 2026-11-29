@@ -258,3 +258,82 @@ func sortedIDs(m map[TaskID]bool) []TaskID {
 	slices.Sort(out)
 	return out
 }
+
+// PinInFlight post-processes a balancer's target for a LEASED job so that
+// moves never pile up on one range while the rest of the job keeps
+// rebalancing (design fix 17a). prev is the published assignment; target is
+// the balancer's proposal (every replica active); current maps each
+// eligible task to its current descriptor.
+//
+// A range of prev is pinned when it has a replica that is not active, or an
+// active replica of a task that has a revoking replica anywhere in prev (so
+// a slow-to-release task is not revoked again for load, which would push
+// its fence snapshot forward). Over a pinned range the result keeps prev's
+// non-revoking replicas — as long as every one of them is still eligible;
+// otherwise membership repair wins and the target's replicas are used.
+// Elsewhere the target stands. Adjacent segments of one target range with
+// equal replicas are merged. The result is a target (every replica active, not Leased) whose
+// task table is the target's plus current descriptors of pinned tasks. A nil
+// prev, or one with nothing in flight, returns target unchanged.
+func PinInFlight(prev, target *Assignment, current map[TaskID]Task) *Assignment {
+	if prev == nil || target == nil || !InFlight(prev) {
+		return target
+	}
+	revoking := map[TaskID]bool{}
+	for _, r := range prev.Ranges {
+		for _, rep := range r.Replicas {
+			if rep.State == StateRevoking {
+				revoking[rep.Task] = true
+			}
+		}
+	}
+	pinned := make([]bool, len(prev.Ranges))
+	for i, r := range prev.Ranges {
+		for _, rep := range r.Replicas {
+			if rep.State != StateActive || revoking[rep.Task] {
+				pinned[i] = true
+				break
+			}
+		}
+	}
+	out := &Assignment{JobID: target.JobID, Namespace: target.Namespace, JobName: target.JobName,
+		Generation: target.Generation, Stats: target.Stats, Tasks: make(map[TaskID]Task, len(target.Tasks))}
+	for id, t := range target.Tasks {
+		out.Tasks[id] = t
+	}
+	lastB := -1
+	Overlay(prev, target, func(seg Segment) {
+		reps := target.Ranges[seg.B].Replicas
+		if pinned[seg.A] {
+			keep := make([]Replica, 0, len(prev.Ranges[seg.A].Replicas))
+			ok := true
+			for _, rep := range prev.Ranges[seg.A].Replicas {
+				if rep.State == StateRevoking {
+					continue
+				}
+				t, eligible := current[rep.Task]
+				if !eligible {
+					ok = false
+					break
+				}
+				out.Tasks[rep.Task] = t
+				keep = append(keep, Replica{Task: rep.Task, Since: rep.Since})
+			}
+			if ok && len(keep) > 0 {
+				reps = keep
+			}
+		}
+		cp := make([]Replica, len(reps))
+		for i, r := range reps {
+			cp[i] = Replica{Task: r.Task, Since: r.Since}
+		}
+		// Merge within one target range only, keeping the balancer's own
+		// range boundaries elsewhere.
+		if n := len(out.Ranges); n > 0 && seg.B == lastB && sameReplicas(out.Ranges[n-1].Replicas, cp) {
+			return
+		}
+		out.Ranges = append(out.Ranges, RangeAssignment{Start: seg.Range.Start, Replicas: cp})
+		lastB = seg.B
+	})
+	return out
+}

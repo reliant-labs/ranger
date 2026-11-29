@@ -2,11 +2,13 @@ package assigner
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
 	jobsv1 "github.com/reliant-labs/ranger/gen/services/jobs/v1"
 	sharedv1 "github.com/reliant-labs/ranger/gen/shared/v1"
+	"github.com/reliant-labs/ranger/internal/jobspec"
 	"github.com/reliant-labs/ranger/internal/store"
 	"github.com/reliant-labs/ranger/pkg/keyspace"
 )
@@ -206,4 +208,150 @@ func showA(a *keyspace.Assignment) string {
 		}
 	}
 	return s
+}
+
+// TestLeasedTombstoneQuarantine (review fix 13): a job recreated under the
+// name of a deleted LEASED job stays quarantined while the old job's
+// tombstone is live, even when its own (shorter) quarantine has ended.
+func TestLeasedTombstoneQuarantine(t *testing.T) {
+	w, _ := leasedWorld()
+	w.tasks = []store.Task{leasedTask("a", 0, 0)}
+	w.m.LeaseTombstoneFunc = func(_ context.Context, ns, name string) (time.Duration, error) {
+		if ns != "default" || name != "kv" {
+			t.Errorf("tombstone looked up for %s/%s", ns, name)
+		}
+		return time.Hour, nil
+	}
+	r := newTestRunner(t, w, leasedSpec())
+	r.quarantineFrom = r.s.now().Add(-time.Hour) // its own quarantine is over
+	if err := r.step(t.Context(), trigMembership); err != nil {
+		t.Fatal(err)
+	}
+	for id, sts := range states(decodeLast(t, w)) {
+		if !allIn(sts, keyspace.StatePending) {
+			t.Errorf("under a live tombstone %s is %v, want PENDING", id, sts)
+		}
+	}
+	if r.handoffIn < time.Hour {
+		t.Errorf("handoff check armed in %v, want at the tombstone's end (> 1h with drift)", r.handoffIn)
+	}
+	if q, left := r.quarantined(mustSettings(t, r)); !q || left < time.Hour {
+		t.Errorf("quarantined = %v, %v", q, left)
+	}
+}
+
+func mustSettings(t *testing.T, r *runner) jobspec.Settings {
+	t.Helper()
+	st, err := jobspec.Resolve(r.currentJob().Spec, r.s.deps.Config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return st
+}
+
+// TestLeasedRegressionStartsOver (review fix 14): after a detected history
+// regression the leader republishes every replica PENDING with every fence
+// raised, and restarts its quarantine at that publish.
+func TestLeasedRegressionStartsOver(t *testing.T) {
+	w, fencings := leasedWorld()
+	w.tasks = []store.Task{leasedTask("a", 0, 0), leasedTask("b", 0, 0)}
+	r := newTestRunner(t, w, leasedSpec())
+	r.quarantineFrom = r.s.now().Add(-time.Hour)
+	if err := r.step(t.Context(), trigMembership); err != nil {
+		t.Fatal(err)
+	}
+	g1 := decodeLast(t, w)
+	// A task reports a generation far above the stored history.
+	w.tasks = []store.Task{leasedTask("a", g1.Generation+20, 0), leasedTask("b", g1.Generation, 0)}
+	before := r.s.now()
+	if err := r.step(t.Context(), trigPoll); err != nil {
+		t.Fatal(err)
+	}
+	g2 := decodeLast(t, w)
+	if g2.Generation <= g1.Generation+20 {
+		t.Errorf("republished at %d, want above the reported %d", g2.Generation, g1.Generation+20)
+	}
+	for id, sts := range states(g2) {
+		if !allIn(sts, keyspace.StatePending) {
+			t.Errorf("after a regression %s is %v, want PENDING (restored ACTIVE replicas are not trusted)", id, sts)
+		}
+	}
+	if f := (*fencings)[len(*fencings)-1]; !f.FenceAll || f.ExpectLatest != 0 {
+		t.Errorf("fencing = %+v, want FenceAll without a CAS", f)
+	}
+	if r.quarantineFrom.Before(before) {
+		t.Error("the quarantine must restart at the start-over publish")
+	}
+}
+
+// TestLeasedPinsOnlyInFlightRanges (review fix 17a): a load rebalance while
+// a move is in flight still runs; only the in-flight ranges are pinned.
+func TestLeasedPinsOnlyInFlightRanges(t *testing.T) {
+	w, _ := leasedWorld()
+	w.tasks = []store.Task{leasedTask("a", 0, 0), leasedTask("b", 0, 0)}
+	spec := leasedSpec()
+	spec.Balancer = "weighted-move" // gives joiners ranges (uniform only repairs)
+	r := newTestRunner(t, w, spec)
+	r.quarantineFrom = r.s.now().Add(-time.Hour)
+	if err := r.step(t.Context(), trigMembership); err != nil {
+		t.Fatal(err)
+	}
+	g1 := decodeLast(t, w)
+	// b drains: its ranges go REVOKING, a's PENDING. A joiner c arrives
+	// while that is in flight.
+	b := leasedTask("b", g1.Generation, 0)
+	b.State = store.TaskStateDraining
+	w.tasks = []store.Task{leasedTask("a", g1.Generation, 0), b}
+	if err := r.step(t.Context(), trigMembership); err != nil {
+		t.Fatal(err)
+	}
+	g2 := decodeLast(t, w)
+	b = leasedTask("b", g1.Generation, g2.Generation)
+	b.State, b.FenceHeartbeatAge = store.TaskStateDraining, time.Second
+	w.tasks = []store.Task{leasedTask("a", g2.Generation, 0), b, leasedTask("c", 0, 0)}
+	if err := r.step(t.Context(), trigMembership); err != nil {
+		t.Fatal(err)
+	}
+	g3 := decodeLast(t, w)
+	if g3.Generation == g2.Generation {
+		t.Fatal("a joiner during a handoff must still be balanced onto settled ranges")
+	}
+	keyspace.Overlay(g2, g3, func(seg keyspace.Segment) {
+		if keyspace.InFlight(&keyspace.Assignment{Leased: true, Ranges: []keyspace.RangeAssignment{g2.Ranges[seg.A]}}) {
+			if showA(&keyspace.Assignment{Ranges: []keyspace.RangeAssignment{g2.Ranges[seg.A]}}) !=
+				showA(&keyspace.Assignment{Ranges: []keyspace.RangeAssignment{g3.Ranges[seg.B]}}) {
+				t.Errorf("an in-flight range changed: %s -> %s", showA(&keyspace.Assignment{Ranges: []keyspace.RangeAssignment{g2.Ranges[seg.A]}}),
+					showA(&keyspace.Assignment{Ranges: []keyspace.RangeAssignment{g3.Ranges[seg.B]}}))
+			}
+		}
+	})
+	if _, ok := states(g3)["c"]; !ok {
+		t.Errorf("the joiner got nothing: %s", showA(g3))
+	}
+}
+
+// TestLeasedFlappingTaskIneligible (review fix 17c): a task that restarts
+// three times within five gaps is left out of the target.
+func TestLeasedFlappingTaskIneligible(t *testing.T) {
+	w, _ := leasedWorld()
+	w.tasks = []store.Task{leasedTask("a", 0, 0), leasedTask("b", 0, 0)}
+	r := newTestRunner(t, w, leasedSpec())
+	r.quarantineFrom = r.s.now().Add(-time.Hour)
+	if err := r.step(t.Context(), trigMembership); err != nil {
+		t.Fatal(err)
+	}
+	for i := 2; i <= 4; i++ {
+		b := leasedTask("b", 0, 0)
+		b.Incarnation = fmt.Sprintf("inc-b-%d", i)
+		w.tasks = []store.Task{leasedTask("a", 0, 0), b}
+		if err := r.step(t.Context(), trigMembership); err != nil {
+			t.Fatal(err)
+		}
+	}
+	last := decodeLast(t, w)
+	for _, sts := range states(last)["b"] {
+		if sts != keyspace.StateRevoking {
+			t.Fatalf("a flapping task keeps a replica in the target: %s", showA(last))
+		}
+	}
 }

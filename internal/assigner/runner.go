@@ -12,6 +12,7 @@ import (
 	"github.com/reliant-labs/ranger/internal/jobspec"
 	"github.com/reliant-labs/ranger/internal/store"
 	"github.com/reliant-labs/ranger/pkg/keyspace"
+	"github.com/reliant-labs/ranger/pkg/lease"
 )
 
 // stopReason is why a runner stopped leading its job.
@@ -104,6 +105,15 @@ type runner struct {
 	quarantineFrom time.Time
 	handoffIn      time.Duration
 	handoffStart   time.Time
+	// tombstoneUntil is when, on this runner's clock, every lease a deleted
+	// LEASED job of the same name granted has certainly ended (zero: no
+	// tombstone); tombstoneRead says it was read since the last reload.
+	tombstoneUntil time.Time
+	tombstoneRead  bool
+	// flaps tracks restarts of the job's tasks (flapping tasks are not
+	// eligible); flapBase anchors its clock.
+	flaps    lease.Flaps
+	flapBase time.Time
 }
 
 func newRunner(s *service, job store.Job, lease store.Lease, cancel context.CancelFunc) *runner {
@@ -122,6 +132,7 @@ func newRunner(s *service, job store.Job, lease store.Lease, cancel context.Canc
 		lastGC:    s.now(),
 
 		quarantineFrom: s.now(),
+		flapBase:       s.now(),
 	}
 }
 
@@ -432,7 +443,9 @@ func (r *runner) collectGarbage(ctx context.Context) {
 		return
 	}
 	age := max(r.s.knobs.taskGCAfter, taskGCMinTTLMultiplier*st.TaskTTL)
-	n, err := r.s.deps.Store.DeleteStaleTasks(ctx, r.jobID, now.Add(-age))
+	// The age is judged by the database's clock, under this runner's lease:
+	// a deleted row reads as dead to a LEASED job's reconcile.
+	n, err := r.s.deps.Store.DeleteStaleTasks(ctx, r.currentLease(), age)
 	switch {
 	case err != nil:
 		r.s.deps.Logger.WarnContext(ctx, "assigner: task garbage collection failed", "job_id", r.jobID, "error", err)

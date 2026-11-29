@@ -283,7 +283,10 @@ func TestDeleteStaleTasks(t *testing.T) {
 	}
 	h.exec(t, `UPDATE tasks SET last_heartbeat_at = now() - interval '2 hours' WHERE task_id = 'dead'`)
 
-	n, err := h.st.DeleteStaleTasks(h.ctx, job, time.Now().Add(-time.Hour))
+	lease := mustAcquire(t, h, job, "leader", time.Minute)
+	// A Go clock far in the future must not matter: the age is judged by the
+	// database's clock (review fix 15).
+	n, err := h.st.DeleteStaleTasks(h.ctx, lease, time.Hour)
 	if err != nil || n != 1 {
 		t.Fatalf("DeleteStaleTasks = %d, %v; want 1", n, err)
 	}

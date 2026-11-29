@@ -64,7 +64,7 @@ func (m *MockService) LedJobs() []string {
 var _ Service = (*MockService)(nil)
 
 // forge:section MockStore
-// forge:hash=455fdae4f921a50fa2d6b8f2a4f27596074d71a8cbb41d901767f13c95bbaabb
+// forge:hash=8186cdb38fd9edcda440ffd63a0ffc78554592bcf081291005ae32c85ac9a32d
 
 // MockStore is a test mock for the Store interface.
 //
@@ -82,11 +82,12 @@ type MockStore struct {
 	ReleaseLeaseFunc            func(context.Context, store.Lease) (bool, error)
 	LatestAssignmentFunc        func(context.Context, string) (*sharedv1.Assignment, store.AssignmentMeta, error)
 	ListTasksFunc               func(context.Context, string) ([]store.Task, error)
-	DeleteStaleTasksFunc        func(context.Context, string, time.Time) (int, error)
 	ListLoadReportsFunc         func(context.Context, string, time.Duration) ([]store.LoadReport, error)
 	ListenJobEventsFunc         func(context.Context, func(jobID string, event store.JobEvent)) error
 	PublishAssignmentFunc       func(context.Context, store.Lease, *sharedv1.Assignment, int) (store.AssignmentMeta, error)
 	PublishLeasedAssignmentFunc func(context.Context, store.Lease, *sharedv1.Assignment, int, store.Fencing) (store.AssignmentMeta, error)
+	DeleteStaleTasksFunc        func(context.Context, store.Lease, time.Duration) (int, error)
+	LeaseTombstoneFunc          func(context.Context, string, string) (time.Duration, error)
 }
 
 // ListJobs records the call and delegates to ListJobsFunc when set.
@@ -161,15 +162,6 @@ func (m *MockStore) ListTasks(ctx context.Context, jobID string) ([]store.Task, 
 	return nil, contractkit.MockNotSet("MockStore", "ListTasks")
 }
 
-// DeleteStaleTasks records the call and delegates to DeleteStaleTasksFunc when set.
-func (m *MockStore) DeleteStaleTasks(ctx context.Context, jobID string, before time.Time) (int, error) {
-	m.Recorder.Record("DeleteStaleTasks", ctx, jobID, before)
-	if m.DeleteStaleTasksFunc != nil {
-		return m.DeleteStaleTasksFunc(ctx, jobID, before)
-	}
-	return 0, contractkit.MockNotSet("MockStore", "DeleteStaleTasks")
-}
-
 // ListLoadReports records the call and delegates to ListLoadReportsFunc when set.
 func (m *MockStore) ListLoadReports(ctx context.Context, jobID string, within time.Duration) ([]store.LoadReport, error) {
 	m.Recorder.Record("ListLoadReports", ctx, jobID, within)
@@ -206,8 +198,62 @@ func (m *MockStore) PublishLeasedAssignment(ctx context.Context, lease store.Lea
 	return *new(store.AssignmentMeta), contractkit.MockNotSet("MockStore", "PublishLeasedAssignment")
 }
 
+// DeleteStaleTasks records the call and delegates to DeleteStaleTasksFunc when set.
+func (m *MockStore) DeleteStaleTasks(ctx context.Context, lease store.Lease, olderThan time.Duration) (int, error) {
+	m.Recorder.Record("DeleteStaleTasks", ctx, lease, olderThan)
+	if m.DeleteStaleTasksFunc != nil {
+		return m.DeleteStaleTasksFunc(ctx, lease, olderThan)
+	}
+	return 0, contractkit.MockNotSet("MockStore", "DeleteStaleTasks")
+}
+
+// LeaseTombstone records the call and delegates to LeaseTombstoneFunc when set.
+func (m *MockStore) LeaseTombstone(ctx context.Context, namespace string, name string) (time.Duration, error) {
+	m.Recorder.Record("LeaseTombstone", ctx, namespace, name)
+	if m.LeaseTombstoneFunc != nil {
+		return m.LeaseTombstoneFunc(ctx, namespace, name)
+	}
+	return *new(time.Duration), contractkit.MockNotSet("MockStore", "LeaseTombstone")
+}
+
 // Compile-time check.
 var _ Store = (*MockStore)(nil)
+
+// forge:section MockTaskKeeper
+// forge:hash=79eab6be51db060a14e9d2463b018044079d43836c55709a9e97a20ba90a6764
+
+// MockTaskKeeper is a test mock for the TaskKeeper interface.
+//
+// The embedded contractkit.Recorder records every call so tests can
+// assert call counts and captured arguments. Set XxxFunc fields to
+// override per-method behaviour; unset methods return the canonical
+// "MockTaskKeeper.<Method>Func not set" error.
+type MockTaskKeeper struct {
+	contractkit.Recorder
+	DeleteStaleTasksFunc func(context.Context, store.Lease, time.Duration) (int, error)
+	LeaseTombstoneFunc   func(context.Context, string, string) (time.Duration, error)
+}
+
+// DeleteStaleTasks records the call and delegates to DeleteStaleTasksFunc when set.
+func (m *MockTaskKeeper) DeleteStaleTasks(ctx context.Context, lease store.Lease, olderThan time.Duration) (int, error) {
+	m.Recorder.Record("DeleteStaleTasks", ctx, lease, olderThan)
+	if m.DeleteStaleTasksFunc != nil {
+		return m.DeleteStaleTasksFunc(ctx, lease, olderThan)
+	}
+	return 0, contractkit.MockNotSet("MockTaskKeeper", "DeleteStaleTasks")
+}
+
+// LeaseTombstone records the call and delegates to LeaseTombstoneFunc when set.
+func (m *MockTaskKeeper) LeaseTombstone(ctx context.Context, namespace string, name string) (time.Duration, error) {
+	m.Recorder.Record("LeaseTombstone", ctx, namespace, name)
+	if m.LeaseTombstoneFunc != nil {
+		return m.LeaseTombstoneFunc(ctx, namespace, name)
+	}
+	return *new(time.Duration), contractkit.MockNotSet("MockTaskKeeper", "LeaseTombstone")
+}
+
+// Compile-time check.
+var _ TaskKeeper = (*MockTaskKeeper)(nil)
 
 // forge:section MockPublisher
 // forge:hash=e53988ec72dbf834c50653f496699f05dff1a0c8fe6badae4bafe063111a649b

@@ -19,7 +19,7 @@ import (
 const taskColumns = `job_id, task_id, incarnation, address, capacity, zone, labels, state, applied_generation,
 	registered_at, started_at, last_heartbeat_at, EXTRACT(EPOCH FROM (now() - last_heartbeat_at))::float8,
 	lease_fence, EXTRACT(EPOCH FROM (now() - fence_heartbeat_at))::float8,
-	EXTRACT(EPOCH FROM (now() - predecessor_heartbeat_at))::float8`
+	EXTRACT(EPOCH FROM (now() - predecessor_heartbeat_at))::float8, COALESCE(active_incarnation, '')`
 
 // latestGenerationSQL is the job's latest published generation, as a scalar
 // subquery on $1. Statements that use it run after the task row (or the
@@ -178,6 +178,15 @@ func (s *service) Heartbeat(ctx context.Context, jobID string, in HeartbeatInput
 			// at least its generation. ("Expired" claims made at an earlier
 			// instant, like the publish's, stay true and need no such care.)
 			// Found by the deterministic safety simulation (internal/leasesim).
+			//
+			// A replacement snapshots the replaced incarnation (as the
+			// predecessor, and as the fence snapshot) only if it was the
+			// task's active_incarnation, the last one a published assignment
+			// listed ACTIVE (design fix 17b). In the SET expressions
+			// incarnation is the OLD value. An incarnation never ACTIVE in any
+			// published assignment can serve nothing, so its leases need not
+			// be waited out — which is what keeps a crash loop of
+			// never-promoted processes from blocking its ranges forever.
 			t, err := scanTask(s.deps.DB.QueryRow(ctx, `UPDATE tasks SET incarnation = $3, address = $4, capacity = $5, zone = $6,
 					labels = $7::jsonb, state = $8, applied_generation = $9,
 					registered_at = CASE WHEN incarnation = $3 THEN registered_at ELSE now() END,
@@ -185,9 +194,12 @@ func (s *service) Heartbeat(ctx context.Context, jobID string, in HeartbeatInput
 					last_heartbeat_at = GREATEST(last_heartbeat_at, now()),
 					lease_fence = CASE WHEN $11 OR ($12 AND lock_time.at - last_heartbeat_at > make_interval(secs => $13))
 						THEN GREATEST(lease_fence, `+latestGenerationSQL+`) ELSE lease_fence END,
-					fence_heartbeat_at = CASE WHEN $11 OR ($12 AND lock_time.at - last_heartbeat_at > make_interval(secs => $13))
-						THEN last_heartbeat_at ELSE fence_heartbeat_at END,
-					predecessor_heartbeat_at = CASE WHEN $11 THEN last_heartbeat_at ELSE predecessor_heartbeat_at END
+					fence_heartbeat_at = CASE
+						WHEN $11 AND incarnation IS NOT DISTINCT FROM active_incarnation THEN last_heartbeat_at
+						WHEN NOT $11 AND $12 AND lock_time.at - last_heartbeat_at > make_interval(secs => $13) THEN last_heartbeat_at
+						ELSE fence_heartbeat_at END,
+					predecessor_heartbeat_at = CASE WHEN $11 AND incarnation IS NOT DISTINCT FROM active_incarnation
+						THEN last_heartbeat_at ELSE predecessor_heartbeat_at END
 				FROM (SELECT clock_timestamp() AS at) AS lock_time
 				WHERE job_id = $1 AND task_id = $2
 				RETURNING `+taskColumns,
@@ -280,6 +292,9 @@ func (s *service) Deregister(ctx context.Context, jobID, taskID, incarnation str
 	var n int64
 	err := s.deps.DB.RunTx(ctx, orm.ReadCommitted, func(ctx context.Context) error {
 		// READ COMMITTED: each statement is one row's atomic write.
+		if err := s.declareLeaseAware(ctx); err != nil {
+			return err
+		}
 		res, err := s.deps.DB.Exec(ctx, `DELETE FROM tasks WHERE job_id = $1 AND task_id = $2 AND incarnation = $3
 			AND ($4 <= 0 OR predecessor_heartbeat_at IS NULL OR predecessor_heartbeat_at < now() - make_interval(secs => $4))`,
 			jobID, taskID, incarnation, leaseGap.Seconds())
@@ -325,20 +340,99 @@ func (s *service) ListTasks(ctx context.Context, jobID string) ([]Task, error) {
 	return out, nil
 }
 
-// DeleteStaleTasks deletes tasks of the job whose last heartbeat is before
-// the given time (their load reports go with them), returning how many. It is
-// the garbage collector for long-dead tasks; derive before from the job's
-// task_ttl with a generous multiple, not from the liveness threshold.
-func (s *service) DeleteStaleTasks(ctx context.Context, jobID string, before time.Time) (int, error) {
-	res, err := s.deps.DB.Exec(ctx, `DELETE FROM tasks WHERE job_id = $1 AND last_heartbeat_at < $2`, jobID, before)
-	if err != nil {
-		return 0, fmt.Errorf("store: delete stale tasks %s: %w", jobID, err)
+// DeleteStaleTasks deletes tasks of the leased job whose last heartbeat is
+// more than olderThan ago by the DATABASE's clock (their load reports go with
+// them), returning how many. It is the garbage collector for long-dead tasks;
+// derive olderThan from the job's task_ttl with a generous multiple, not from
+// the liveness threshold. A deleted row reads as "dead" to a LEASED job's
+// assigner, so the age is never judged by a Go clock, and the delete runs
+// only while lease (the caller's job leadership) still holds at its epoch
+// (else ErrFenced, nothing deleted). Rows are locked in task_id order, the
+// order every multi-row writer uses.
+func (s *service) DeleteStaleTasks(ctx context.Context, lease Lease, olderThan time.Duration) (int, error) {
+	if lease.JobID == "" || lease.Holder == "" || lease.Epoch > math.MaxInt64 || olderThan <= 0 {
+		return 0, invalidf("delete stale tasks needs a held lease and a positive age")
 	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return 0, fmt.Errorf("store: delete stale tasks %s: %w", jobID, err)
+	var n int
+	// READ COMMITTED: the lease row and the task rows are locked.
+	err := s.deps.DB.RunTx(ctx, orm.ReadCommitted, func(ctx context.Context) error {
+		if err := s.lockLease(ctx, lease); err != nil {
+			return err
+		}
+		if err := s.declareLeaseAware(ctx); err != nil {
+			return err
+		}
+		var ids []string
+		rows, err := s.deps.DB.Query(ctx, `SELECT task_id FROM tasks WHERE job_id = $1
+			AND last_heartbeat_at < now() - make_interval(secs => $2) ORDER BY task_id FOR UPDATE`, lease.JobID, olderThan.Seconds())
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				_ = rows.Close()
+				return err
+			}
+			ids = append(ids, id)
+		}
+		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+			return err
+		}
+		if len(ids) == 0 {
+			return nil
+		}
+		res, err := s.deps.DB.Exec(ctx, `DELETE FROM tasks WHERE job_id = $1 AND task_id = ANY($2::text[])`, lease.JobID, ids)
+		if err != nil {
+			return err
+		}
+		affected, err := res.RowsAffected()
+		n = int(affected)
+		return err
+	})
+	switch {
+	case errors.Is(err, ErrFenced):
+		return 0, err
+	case err != nil:
+		return 0, fmt.Errorf("store: delete stale tasks %s: %w", lease.JobID, err)
 	}
-	return int(n), nil
+	return n, nil
+}
+
+// declareLeaseAware marks the transaction as v0.2's store, which the
+// tasks delete guard (migration 20261130000003) requires before a LEASED
+// job's task row may be deleted.
+func (s *service) declareLeaseAware(ctx context.Context) error {
+	_, err := s.deps.DB.Exec(ctx, `SELECT set_config('ranger.lease_aware', 'on', true)`)
+	return err
+}
+
+// lockLease locks the job's lease row and requires it to be held by lease
+// at its epoch and unexpired by the database clock, else ErrFenced.
+func (s *service) lockLease(ctx context.Context, lease Lease) error {
+	var one int
+	err := s.deps.DB.QueryRow(ctx, `SELECT 1 FROM job_leases
+		WHERE job_id = $1 AND holder = $2 AND epoch = $3 AND expires_at > now() FOR UPDATE`,
+		lease.JobID, lease.Holder, int64(lease.Epoch)).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrFenced
+	}
+	return err
+}
+
+// LeaseTombstone returns how long, by the database clock, until a deleted
+// LEASED job with this namespace and name has certainly lost every lease it
+// granted (0 when there is no live tombstone): a job recreated under the
+// name must not promote anything before then (design fix 13).
+func (s *service) LeaseTombstone(ctx context.Context, namespace, name string) (time.Duration, error) {
+	var sec float64
+	err := s.deps.DB.QueryRow(ctx, `SELECT COALESCE(max(EXTRACT(EPOCH FROM (expires_at - now()))), 0)::float8
+		FROM job_tombstones WHERE namespace = $1 AND name = $2 AND expires_at > now()`,
+		NormalizeNamespace(namespace), name).Scan(&sec)
+	if err != nil {
+		return 0, fmt.Errorf("store: lease tombstone %s/%s: %w", namespace, name, err)
+	}
+	return max(secondsToDuration(sec), 0), nil
 }
 
 // ListLoadReports returns the load reports of the job's tasks received within
@@ -392,7 +486,7 @@ func scanTask(r rowScanner) (Task, error) {
 		started           sql.NullTime
 	)
 	if err := r.Scan(&t.JobID, &t.TaskID, &t.Incarnation, &t.Address, &t.Capacity, &t.Zone, &labels, &state,
-		&gen, &t.RegisteredAt, &started, &t.LastHeartbeatAt, &ageSec, &fence, &fenceAge, &predAge); err != nil {
+		&gen, &t.RegisteredAt, &started, &t.LastHeartbeatAt, &ageSec, &fence, &fenceAge, &predAge, &t.ActiveIncarnation); err != nil {
 		return Task{}, fmt.Errorf("store: read task: %w", err)
 	}
 	t.LeaseFence = uint64(fence)

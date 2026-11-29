@@ -20,7 +20,7 @@ import (
 )
 
 // forge:section MockService
-// forge:hash=1f3c3dc230c0633ade47af6b9a83fdf0d9795f7a02acc6d9e979d628101a597e
+// forge:hash=6a41cf0b0d2c8d0901ca6ce39bec591ea440231ad979f12b9b39e4b99efc8dc9
 
 // MockService is a test mock for the Service interface.
 //
@@ -57,7 +57,8 @@ type MockService struct {
 	MaxAppliedGenerationFunc    func(context.Context, string) (uint64, error)
 	DeregisterFunc              func(context.Context, string, string, string, time.Duration) (bool, error)
 	ListTasksFunc               func(context.Context, string) ([]Task, error)
-	DeleteStaleTasksFunc        func(context.Context, string, time.Time) (int, error)
+	DeleteStaleTasksFunc        func(context.Context, Lease, time.Duration) (int, error)
+	LeaseTombstoneFunc          func(context.Context, string, string) (time.Duration, error)
 	ListLoadReportsFunc         func(context.Context, string, time.Duration) ([]LoadReport, error)
 }
 
@@ -305,12 +306,21 @@ func (m *MockService) ListTasks(ctx context.Context, jobID string) ([]Task, erro
 }
 
 // DeleteStaleTasks records the call and delegates to DeleteStaleTasksFunc when set.
-func (m *MockService) DeleteStaleTasks(ctx context.Context, jobID string, before time.Time) (int, error) {
-	m.Recorder.Record("DeleteStaleTasks", ctx, jobID, before)
+func (m *MockService) DeleteStaleTasks(ctx context.Context, lease Lease, olderThan time.Duration) (int, error) {
+	m.Recorder.Record("DeleteStaleTasks", ctx, lease, olderThan)
 	if m.DeleteStaleTasksFunc != nil {
-		return m.DeleteStaleTasksFunc(ctx, jobID, before)
+		return m.DeleteStaleTasksFunc(ctx, lease, olderThan)
 	}
 	return 0, contractkit.MockNotSet("MockService", "DeleteStaleTasks")
+}
+
+// LeaseTombstone records the call and delegates to LeaseTombstoneFunc when set.
+func (m *MockService) LeaseTombstone(ctx context.Context, namespace string, name string) (time.Duration, error) {
+	m.Recorder.Record("LeaseTombstone", ctx, namespace, name)
+	if m.LeaseTombstoneFunc != nil {
+		return m.LeaseTombstoneFunc(ctx, namespace, name)
+	}
+	return *new(time.Duration), contractkit.MockNotSet("MockService", "LeaseTombstone")
 }
 
 // ListLoadReports records the call and delegates to ListLoadReportsFunc when set.

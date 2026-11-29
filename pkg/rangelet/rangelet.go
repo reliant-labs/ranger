@@ -693,7 +693,10 @@ func (s *Rangelet) heartbeat(ctx context.Context) (*tasksv1.HeartbeatResponse, e
 		g := lease.NewGrant(sentAt, l.GetValidFor().AsDuration(), l.GetMinGeneration(), l.GetJobId())
 		s.setGrant(&g)
 	case s.grant.Load() != nil:
-		s.setGrant(nil) // the job is not LEASED (any more)
+		// No lease: the job is not LEASED, or the control plane refuses this
+		// task one (it reported a generation above the stored history after
+		// a database restore). Either way stop serving under the old one.
+		s.setGrant(nil)
 	}
 	s.regOnce.Do(func() { close(s.registered) })
 	return resp, nil

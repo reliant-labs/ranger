@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"time"
 
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -160,10 +161,13 @@ func (s *service) PublishAssignment(ctx context.Context, lease Lease, a *sharedv
 //
 //   - ErrConflict unless the latest stored generation is f.ExpectLatest
 //     (when set): the assignment was reconciled against that generation;
-//   - takes the job's registration lock exclusively and locks every task in
-//     f.DroppedDead, then ErrStale (nothing written) unless each is still
+//   - takes the job's registration lock exclusively when f.DroppedDead is
+//     set, and locks every task row it touches in task_id order;
+//   - ErrStale (nothing written) unless each task in f.DroppedDead is still
 //     gone or silent for more than f.Gap by the database's clock, so a task
 //     that came back after the assigner judged it dead keeps its replica;
+//   - ErrStale unless every task in f.Active still runs the incarnation the
+//     assignment lists ACTIVE, which it then records as active_incarnation;
 //   - raises the lease fence of every task in f.Revoke (or of every task,
 //     with f.FenceAll) to the new generation, snapshotting
 //     fence_heartbeat_at = last_heartbeat_at. The row locks serialize this
@@ -274,27 +278,65 @@ func (s *service) publish(ctx context.Context, lease Lease, a *sharedv1.Assignme
 }
 
 // fence applies a LEASED publish's Fencing inside its transaction; see
-// PublishLeasedAssignment. latest is the latest stored generation.
+// PublishLeasedAssignment. latest is the latest stored generation. Every
+// task row it touches is locked first, in task_id order (the order every
+// multi-row writer uses), after the job's registration lock when a task is
+// dropped as dead.
 func (s *service) fence(ctx context.Context, jobID string, gen, latest int64, f Fencing) error {
 	if f.ExpectLatest != 0 && uint64(latest) != f.ExpectLatest {
 		return fmt.Errorf("%w: job %s reconciled against generation %d, latest is %d", ErrConflict, jobID, f.ExpectLatest, latest)
 	}
-	gap := f.Gap.Seconds()
 	if len(f.DroppedDead) > 0 {
 		if _, err := s.deps.DB.Exec(ctx, `SELECT pg_advisory_xact_lock(`+registrationLockSQL+`)`, jobID); err != nil {
 			return err
 		}
-		// Lock every dropped row (the dead ones too: a heartbeat on one must
-		// wait for this commit and then see the new generation), and count
-		// those that are no longer dead.
-		var alive int
-		if err := s.deps.DB.QueryRow(ctx, `SELECT count(*) FILTER (WHERE last_heartbeat_at >= now() - make_interval(secs => $3))
-			FROM (SELECT last_heartbeat_at FROM tasks WHERE job_id = $1 AND task_id = ANY($2::text[])
-				ORDER BY task_id FOR UPDATE) locked`, jobID, f.DroppedDead, gap).Scan(&alive); err != nil {
-			return err
+	}
+	touched := map[string]bool{}
+	for _, ids := range [][]string{f.DroppedDead, f.Revoke} {
+		for _, id := range ids {
+			touched[id] = true
 		}
-		if alive > 0 {
-			return fmt.Errorf("%w: job %s: %d task(s) dropped as dead have heartbeated since", ErrStale, jobID, alive)
+	}
+	for id := range f.Active {
+		touched[id] = true
+	}
+	ids := make([]string, 0, len(touched))
+	for id := range touched {
+		ids = append(ids, id)
+	}
+	rows, err := s.lockTasks(ctx, jobID, ids, f.FenceAll, f.Gap)
+	if err != nil {
+		return err
+	}
+	// Re-check death: a task that came back since the rows were read keeps
+	// its replica (the dead ones are locked too, so a heartbeat on one waits
+	// for this commit and then sees the new generation).
+	alive := 0
+	for _, id := range f.DroppedDead {
+		if r, ok := rows[id]; ok && r.fresh {
+			alive++
+		}
+	}
+	if alive > 0 {
+		return fmt.Errorf("%w: job %s: %d task(s) dropped as dead have heartbeated since", ErrStale, jobID, alive)
+	}
+	// An ACTIVE replica names the incarnation the leader read; if the task
+	// restarted since, the replacement may not have snapshotted it (it was
+	// not active then), so the publish must not make it active now.
+	activeIDs, activeIncs := make([]string, 0, len(f.Active)), make([]string, 0, len(f.Active))
+	for id, inc := range f.Active {
+		if r, ok := rows[id]; !ok || r.incarnation != inc {
+			return fmt.Errorf("%w: job %s: task %s restarted since its row was read", ErrStale, jobID, id)
+		}
+		if rows[id].active != inc {
+			activeIDs, activeIncs = append(activeIDs, id), append(activeIncs, inc)
+		}
+	}
+	if len(activeIDs) > 0 {
+		if _, err := s.deps.DB.Exec(ctx, `UPDATE tasks t SET active_incarnation = v.inc
+			FROM unnest($2::text[], $3::text[]) AS v(id, inc) WHERE t.job_id = $1 AND t.task_id = v.id`,
+			jobID, activeIDs, activeIncs); err != nil {
+			return err
 		}
 	}
 	switch {
@@ -308,6 +350,41 @@ func (s *service) fence(ctx context.Context, jobID string, gen, latest int64, f 
 		return err
 	}
 	return nil
+}
+
+// lockedTask is what fence needs of a locked task row.
+type lockedTask struct {
+	incarnation, active string
+	// fresh: heartbeated within the gap (by the database clock).
+	fresh bool
+}
+
+// lockTasks locks the job's task rows named by ids (every row with all) in
+// task_id order and returns them by id.
+func (s *service) lockTasks(ctx context.Context, jobID string, ids []string, all bool, gap time.Duration) (map[string]lockedTask, error) {
+	out := map[string]lockedTask{}
+	if len(ids) == 0 && !all {
+		return out, nil
+	}
+	rows, err := s.deps.DB.Query(ctx, `SELECT task_id, incarnation, COALESCE(active_incarnation, ''),
+			last_heartbeat_at >= now() - make_interval(secs => $4)
+		FROM tasks WHERE job_id = $1 AND ($3 OR task_id = ANY($2::text[])) ORDER BY task_id FOR UPDATE`,
+		jobID, ids, all, gap.Seconds())
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var (
+			id string
+			t  lockedTask
+		)
+		if err := rows.Scan(&id, &t.incarnation, &t.active, &t.fresh); err != nil {
+			return nil, err
+		}
+		out[id] = t
+	}
+	return out, rows.Err()
 }
 
 func scanAssignment(r rowScanner, what string) (*sharedv1.Assignment, AssignmentMeta, error) {

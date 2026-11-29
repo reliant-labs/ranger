@@ -152,6 +152,9 @@ type Task struct {
 	LeaseFence              uint64
 	FenceHeartbeatAge       time.Duration
 	PredecessorHeartbeatAge time.Duration
+	// ActiveIncarnation is the latest incarnation a published LEASED
+	// assignment listed with an ACTIVE replica ("" when none).
+	ActiveIncarnation string
 }
 
 // Fencing is what a LEASED publish does to the job's task rows in the same
@@ -172,6 +175,11 @@ type Fencing struct {
 	DroppedDead []string
 	// FenceAll raises every task's fence (a history regression).
 	FenceAll bool
+	// Active maps every task with an ACTIVE replica in the assignment to the
+	// incarnation the assignment lists for it. Each row must still have
+	// that incarnation (else ErrStale: the task restarted since the rows
+	// were read) and records it as its active_incarnation.
+	Active map[string]string
 	// Gap is the job's lease_duration plus lease.Slack.
 	Gap time.Duration
 }

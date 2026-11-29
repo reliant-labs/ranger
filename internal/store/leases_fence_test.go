@@ -114,21 +114,26 @@ func TestLeasedHeartbeatFences(t *testing.T) {
 		t.Errorf("a heartbeat within the gap must not raise the fence, got %d", res.Task.LeaseFence)
 	}
 
-	// Replacement: fence to latest, predecessor snapshot set; an
+	// Replacement of an incarnation that was ACTIVE in a published
+	// assignment: fence to latest, predecessor snapshot set; an
 	// acknowledgement by the replacement is not a FenceReached crossing.
+	if _, err := h.st.PublishLeasedAssignment(h.ctx, lease, leasedAssignment(6, "other"), 10,
+		store.Fencing{Gap: testGap, ExpectLatest: 5, Active: map[string]string{"t": "a"}}); err != nil {
+		t.Fatal(err)
+	}
 	in2 := leasedHB("t", "b")
 	in2.StartedAt = time.Now().Add(time.Second) // the newer process
 	in2.AppliedGeneration = 99
 	res, err = h.st.Heartbeat(h.ctx, job, in2, nil)
-	if err != nil || !res.IncarnationChanged || res.Task.LeaseFence != 5 || res.Task.PredecessorHeartbeatAge < 0 || res.FenceReached {
-		t.Fatalf("replacement = %+v, %v; want fence 5 with a predecessor snapshot", res, err)
+	if err != nil || !res.IncarnationChanged || res.Task.LeaseFence != 6 || res.Task.PredecessorHeartbeatAge < 0 || res.FenceReached {
+		t.Fatalf("replacement = %+v, %v; want fence 6 with a predecessor snapshot", res, err)
 	}
 
 	// EVENTUAL heartbeats never touch the fence.
 	ev := in2
 	ev.LeaseGap = 0
 	h.ageHeartbeat(t, job, "t", time.Hour)
-	if res, _ = h.st.Heartbeat(h.ctx, job, ev, nil); res.Task.LeaseFence != 5 {
+	if res, _ = h.st.Heartbeat(h.ctx, job, ev, nil); res.Task.LeaseFence != 6 {
 		t.Errorf("an eventual heartbeat changed the fence to %d", res.Task.LeaseFence)
 	}
 }
@@ -423,5 +428,152 @@ func TestLapseJudgedAtLockTime(t *testing.T) {
 	res := <-done
 	if res.Task.LeaseFence != 2 {
 		t.Fatalf("heartbeat that got the lock after the gap returned fence %d, want 2 (a lapse raises it to the latest generation)", res.Task.LeaseFence)
+	}
+}
+
+// TestNeverActiveReplacementKeepsSnapshots (review fix 17b): replacing an
+// incarnation no published assignment ever listed ACTIVE raises the fence
+// but keeps both snapshots, so a crash loop of never-promoted processes
+// cannot keep a task uncleared, or its revocations unreleased, forever.
+func TestNeverActiveReplacementKeepsSnapshots(t *testing.T) {
+	h := newHarness(t)
+	job := h.seedJob(t, "", "kv", "")
+	lease := mustAcquire(t, h, job, "leader", time.Minute)
+	if _, err := h.st.PublishLeasedAssignment(h.ctx, lease, leasedAssignment(1, "other"), 10, store.Fencing{Gap: testGap}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.st.Heartbeat(h.ctx, job, leasedHB("t", "a"), nil); err != nil {
+		t.Fatal(err)
+	}
+	// a was ACTIVE once; b replaces it: b's predecessor is a.
+	if _, err := h.st.PublishLeasedAssignment(h.ctx, lease, leasedAssignment(2, "other"), 10,
+		store.Fencing{Gap: testGap, ExpectLatest: 1, Active: map[string]string{"t": "a"}}); err != nil {
+		t.Fatal(err)
+	}
+	b := leasedHB("t", "b")
+	b.StartedAt = time.Now().Add(time.Second)
+	res, err := h.st.Heartbeat(h.ctx, job, b, nil)
+	if err != nil || res.Task.PredecessorHeartbeatAge < 0 {
+		t.Fatalf("replacing an active incarnation must snapshot it: %+v, %v", res.Task, err)
+	}
+	// Let a's snapshot age past the gap, then crash-loop: c and d replace
+	// b and c, which were never ACTIVE. The snapshots must stay a's (old).
+	h.exec(t, `UPDATE tasks SET predecessor_heartbeat_at = now() - interval '1 hour',
+		fence_heartbeat_at = now() - interval '1 hour' WHERE job_id = $1`, job)
+	for i, inc := range []string{"c", "d"} {
+		in := leasedHB("t", inc)
+		in.StartedAt = time.Now().Add(time.Duration(2+i) * time.Second)
+		res, err = h.st.Heartbeat(h.ctx, job, in, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Task.PredecessorHeartbeatAge < time.Hour-time.Minute || res.Task.FenceHeartbeatAge < time.Hour-time.Minute {
+			t.Fatalf("replacing never-active %s moved the snapshots: predecessor age %v, fence snapshot age %v",
+				inc, res.Task.PredecessorHeartbeatAge, res.Task.FenceHeartbeatAge)
+		}
+		if res.Task.LeaseFence != 2 {
+			t.Errorf("a replacement still raises the fence to the latest generation, got %d", res.Task.LeaseFence)
+		}
+	}
+}
+
+// TestPublishRefusesActiveOfRestartedTask (fix 17b): a publish listing an
+// incarnation ACTIVE that the task no longer runs is ErrStale.
+func TestPublishRefusesActiveOfRestartedTask(t *testing.T) {
+	h := newHarness(t)
+	job := h.seedJob(t, "", "kv", "")
+	lease := mustAcquire(t, h, job, "leader", time.Minute)
+	if _, err := h.st.Heartbeat(h.ctx, job, leasedHB("t", "a"), nil); err != nil {
+		t.Fatal(err)
+	}
+	b := leasedHB("t", "b")
+	b.StartedAt = time.Now().Add(time.Second)
+	if _, err := h.st.Heartbeat(h.ctx, job, b, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, active := range []map[string]string{{"t": "a"}, {"gone": "x"}} {
+		if _, err := h.st.PublishLeasedAssignment(h.ctx, lease, leasedAssignment(1, "t"), 10,
+			store.Fencing{Gap: testGap, Active: active}); !errors.Is(err, store.ErrStale) {
+			t.Errorf("publish with active %v = %v, want ErrStale", active, err)
+		}
+	}
+	if _, err := h.st.PublishLeasedAssignment(h.ctx, lease, leasedAssignment(1, "t"), 10,
+		store.Fencing{Gap: testGap, Active: map[string]string{"t": "b"}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.task(t, job, "t").ActiveIncarnation; got != "b" {
+		t.Errorf("active_incarnation = %q, want b", got)
+	}
+}
+
+// TestJobTombstone (review fix 13): deleting a LEASED job leaves a
+// tombstone covering its lease (by the database clock); an EVENTUAL job
+// leaves none; expired ones are pruned.
+func TestJobTombstone(t *testing.T) {
+	h := newHarness(t)
+	leased := h.seedJob(t, "ns", "kv", `{"consistency":"CONSISTENCY_MODE_LEASED","lease_duration":"10.500s","task_ttl":"15s"}`)
+	h.seedJob(t, "", "ev", `{}`)
+	if _, err := h.st.Heartbeat(h.ctx, leased, leasedHB("t", "a"), nil); err != nil {
+		t.Fatal(err)
+	}
+	h.exec(t, `DELETE FROM jobs WHERE name IN ('kv', 'ev')`)
+	left, err := h.st.LeaseTombstone(h.ctx, "ns", "kv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// (10.5s + 0.5s) x 1.01 = 11.11s.
+	if left < 11*time.Second || left > 11200*time.Millisecond {
+		t.Errorf("tombstone remaining = %v, want about 11.11s", left)
+	}
+	if left, _ := h.st.LeaseTombstone(h.ctx, "", "ev"); left != 0 {
+		t.Errorf("an eventual job left a tombstone (%v)", left)
+	}
+	// A spec without a parseable lease_duration gets the largest gap.
+	h.seedJob(t, "", "odd", `{"consistency":"CONSISTENCY_MODE_LEASED"}`)
+	h.exec(t, `DELETE FROM jobs WHERE name = 'odd'`)
+	if left, _ := h.st.LeaseTombstone(h.ctx, "default", "odd"); left < time.Hour {
+		t.Errorf("unparseable lease: tombstone %v, want at least an hour", left)
+	}
+	// Expired tombstones are pruned at the next deletion an hour later.
+	h.exec(t, `UPDATE job_tombstones SET expires_at = now() - interval '2 hours'`)
+	h.seedJob(t, "", "later", `{}`)
+	h.exec(t, `DELETE FROM jobs WHERE name = 'later'`)
+	var n int
+	if err := h.db.QueryRowContext(h.ctx, `SELECT count(*) FROM job_tombstones`).Scan(&n); err != nil || n != 0 {
+		t.Errorf("tombstones left after pruning = %d, %v", n, err)
+	}
+}
+
+// TestLeasedTaskDeleteGuard (review fix 18): a control plane that does not
+// declare itself lease-aware (a v0.1 replica) cannot delete a LEASED job's
+// task rows; v0.2's store and the job's own deletion (cascade) can.
+func TestLeasedTaskDeleteGuard(t *testing.T) {
+	h := newHarness(t)
+	job := h.seedJob(t, "", "kv", `{"consistency":"CONSISTENCY_MODE_LEASED","lease_duration":"2s"}`)
+	for _, id := range []string{"a", "b"} {
+		if _, err := h.st.Heartbeat(h.ctx, job, leasedHB(id, "1"), nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// v0.1's Deregister statement, verbatim.
+	if _, err := h.db.ExecContext(h.ctx, `DELETE FROM tasks WHERE job_id = $1 AND task_id = $2 AND incarnation = $3`, job, "a", "1"); err == nil {
+		t.Fatal("a v0.1-style delete of a LEASED task row succeeded")
+	}
+	if removed, err := h.st.Deregister(h.ctx, job, "a", "1", testGap); err != nil || !removed {
+		t.Fatalf("v0.2 Deregister = %v, %v", removed, err)
+	}
+	h.exec(t, `DELETE FROM jobs WHERE id = $1`, job) // cascades to b
+}
+
+// TestDeleteStaleTasksFenced (review fix 15): garbage collection runs only
+// under the current lease epoch.
+func TestDeleteStaleTasksFenced(t *testing.T) {
+	h := newHarness(t)
+	job := h.seedJob(t, "", "kv", "")
+	lease := mustAcquire(t, h, job, "leader", time.Minute)
+	stale := lease
+	stale.Epoch++
+	if _, err := h.st.DeleteStaleTasks(h.ctx, stale, time.Hour); !errors.Is(err, store.ErrFenced) {
+		t.Errorf("GC under another epoch = %v, want ErrFenced", err)
 	}
 }
