@@ -42,6 +42,12 @@ type Replica struct {
 	// Since is the generation from which the task has continuously held the
 	// range.
 	Since uint64
+	// State is always keyspace.StateActive outside LEASED jobs. In a LEASED
+	// job a route lists the range's ACTIVE replicas or, when it has none
+	// (a handoff in progress), its PENDING ones: the incoming owner, which
+	// can wait out the handoff (rangelet.WaitOwns). REVOKING replicas are
+	// never routed to.
+	State keyspace.ReplicaState
 }
 
 // Route is where a key should be sent.
@@ -52,8 +58,10 @@ type Route struct {
 	TaskID  keyspace.TaskID
 	Address string
 	// Replicas lists every replica serving the key's range, in assignment
-	// order, including the chosen one, so callers can fail over. The range is
-	// shared and must not be modified.
+	// order, including the chosen one, so callers can fail over. In a
+	// LEASED job that is the range's ACTIVE replicas, or its PENDING ones
+	// when none is ACTIVE; never a REVOKING one. The slice is shared and
+	// must not be modified.
 	Replicas []Replica
 	// Generation is the assignment generation the route was computed from.
 	Generation uint64
@@ -106,14 +114,35 @@ func buildTable(a *keyspace.Assignment) *table {
 	}
 	for i, s := range a.Ranges {
 		t.starts[i] = s.Start
-		reps := make([]Replica, len(s.Replicas))
-		for j, r := range s.Replicas {
-			task := a.Tasks[r.Task]
-			reps[j] = Replica{TaskID: r.Task, Address: task.Address, Zone: task.Zone, Since: r.Since}
-		}
-		t.replicas[i] = reps
+		t.replicas[i] = routable(a, s.Replicas)
 	}
 	return t
+}
+
+// routable is the replicas a route offers for one range: every replica
+// outside LEASED; in a LEASED assignment the ACTIVE ones, or the PENDING
+// ones when none is ACTIVE. Validate guarantees a range has a replica that is
+// not REVOKING, so the result is never empty.
+func routable(a *keyspace.Assignment, reps []keyspace.Replica) []Replica {
+	want := keyspace.StateActive
+	if a.Leased {
+		want = keyspace.StatePending
+		for _, r := range reps {
+			if r.State == keyspace.StateActive {
+				want = keyspace.StateActive
+				break
+			}
+		}
+	}
+	out := make([]Replica, 0, len(reps))
+	for _, r := range reps {
+		if r.State != want {
+			continue
+		}
+		task := a.Tasks[r.Task]
+		out = append(out, Replica{TaskID: r.Task, Address: task.Address, Zone: task.Zone, Since: r.Since, State: r.State})
+	}
+	return out
 }
 
 // find returns the index of the range containing k.

@@ -56,6 +56,7 @@ import (
 	sharedv1 "github.com/reliant-labs/ranger/gen/shared/v1"
 	"github.com/reliant-labs/ranger/pkg/internal/rangerconn"
 	"github.com/reliant-labs/ranger/pkg/keyspace"
+	"github.com/reliant-labs/ranger/pkg/lease"
 	"github.com/reliant-labs/ranger/pkg/rangerclient"
 )
 
@@ -111,9 +112,26 @@ type Rangelet struct {
 	stopped    atomic.Bool  // set by Close; no heartbeat may be sent after it
 	superseded atomic.Bool  // a newer incarnation took over; serve nothing
 	hbTimeout  atomic.Int64 // per-call heartbeat deadline, nanoseconds
-	done       chan struct{}
-	doneOnce   sync.Once
-	subsDone   chan struct{} // closes the OnChange callbacks
+
+	// LEASED jobs (lease.go). monoBase anchors mono(); grant is the held
+	// lease (nil: none); leaseEpoch counts lease gaps (a Handle is
+	// continuous only within one); grantMu serializes setGrant with Close
+	// and guards expiry, the timer that announces an unrenewed lease
+	// running out. ownMu serializes ownership pushes and guards ownChanged,
+	// closed at each one (WaitOwns). kick asks for an immediate heartbeat.
+	monoBase      time.Time
+	grant         atomic.Pointer[lease.Grant]
+	leaseEpoch    atomic.Uint64
+	leaseFailures atomic.Uint64
+	grantMu       sync.Mutex
+	expiry        *time.Timer
+	ownMu         sync.Mutex
+	ownChanged    chan struct{}
+	kick          chan struct{}
+
+	done     chan struct{}
+	doneOnce sync.Once
+	subsDone chan struct{} // closes the OnChange callbacks
 
 	loadMu      sync.Mutex // guards windowStart, pending, grace, carry
 	windowStart time.Time
@@ -183,6 +201,9 @@ func New(cfg Config) (*Rangelet, error) {
 		hbSem:       make(chan struct{}, 1),
 		done:        make(chan struct{}),
 		subsDone:    make(chan struct{}),
+		monoBase:    now,
+		ownChanged:  make(chan struct{}),
+		kick:        make(chan struct{}, 1),
 	}
 	s.pushSub, s.subscribe = rangerconn.NewSubscribers(conn.Logger, s.subsDone)
 	s.hbTimeout.Store(int64(DefaultHeartbeatInterval))
@@ -227,6 +248,7 @@ func (s *Rangelet) supersede() {
 	// Stop following the assignment (waits out an install in flight), then
 	// replace the view with one that owns nothing and tell subscribers.
 	s.watcher.Close()
+	s.setGrant(nil)
 	s.dropOwnership()
 	s.doneOnce.Do(func() { close(s.done) })
 }
@@ -340,16 +362,22 @@ func (s *Rangelet) Assignment() *keyspace.Assignment {
 
 // OwnedRanges returns the key ranges this task serves in the newest
 // assignment, in order, with adjacent ranges merged.
+//
+// In a LEASED job only the ranges it serves now count (ACTIVE replicas of its
+// own incarnation, under a covering lease), so it is empty while the lease
+// is not held.
 func (s *Rangelet) OwnedRanges() []keyspace.Range {
 	if v := s.view.Load(); v != nil {
-		return v.ownedRanges()
+		return v.ownedRanges(s.serving)
 	}
 	return nil
 }
 
 // OnChange calls fn whenever the set of keys this task serves changes (the
 // paper's onChangedSlices): the ranges it gained and the ranges it lost, each
-// sorted and non-overlapping. The first call reports everything the task
+// sorted and non-overlapping. In a LEASED job a range is acquired only when
+// it becomes ACTIVE under a covering lease, and released when it stops being
+// ACTIVE or the lease runs out unrenewed (and acquired again on renewal). The first call reports everything the task
 // serves in the first assignment as acquired, and happens even if that is
 // nothing; later calls are made only when something changed. A range that was
 // lost and regained between two generations is reported as released and
@@ -435,7 +463,10 @@ func (s *Rangelet) Drain(ctx context.Context) error {
 
 // Close stops the background loops, deregisters this incarnation from the job
 // so its ranges are reassigned without waiting for the task TTL, and releases
-// resources. Ownership queries keep answering from the last assignment.
+// resources. Ownership queries keep answering from the last assignment,
+// except in a LEASED job: there the lease is dropped first (Owns turns
+// false) and only then is the task deregistered, since deregistering tells
+// Ranger this process serves nothing.
 // Deregistration failure is returned, but the Rangelet is closed regardless;
 // Ranger will drop the task when its heartbeats stop. Deregistration is
 // bounded (5s) when ctx has no deadline, and skipped for a superseded
@@ -452,6 +483,7 @@ func (s *Rangelet) Close(ctx context.Context) error {
 
 	var err error
 	s.stopped.Store(true)
+	s.setGrant(nil)
 	if started {
 		cancel()
 		<-done
@@ -522,6 +554,9 @@ func (s *Rangelet) heartbeatLoop(ctx context.Context) {
 		case errors.Is(err, ErrSuperseded):
 			return
 		case err != nil:
+			if s.grant.Load() != nil {
+				s.leaseFailures.Add(1)
+			}
 			// Fail static: keep serving the last assignment, retry soon, and
 			// never retry slower than the normal cadence.
 			wait = min(s.conn.Backoff(failures), jitter(interval))
@@ -552,6 +587,10 @@ func (s *Rangelet) heartbeatLoop(ctx context.Context) {
 			t.Stop()
 			return
 		case <-t.C:
+		case <-s.kick:
+			// A LEASED assignment changed this task's replicas:
+			// acknowledge it now (see kickHeartbeat).
+			t.Stop()
 		}
 	}
 }
@@ -615,6 +654,9 @@ func (s *Rangelet) heartbeat(ctx context.Context) (*tasksv1.HeartbeatResponse, e
 	}
 	callCtx, cancel := context.WithTimeout(ctx, time.Duration(s.hbTimeout.Load()))
 	defer cancel()
+	// A lease runs from when the request was SENT (read just before it), so
+	// it ends before the control plane's record of it in real time.
+	sentAt := s.mono()
 	resp, err := s.conn.Tasks.Heartbeat(callCtx, &tasksv1.HeartbeatRequest{
 		Job:               s.conn.Ref,
 		TaskId:            s.cfg.TaskID,
@@ -627,6 +669,7 @@ func (s *Rangelet) heartbeat(ctx context.Context) (*tasksv1.HeartbeatResponse, e
 		AppliedGeneration: s.Generation(),
 		Load:              report,
 		StartedAt:         timestamppb.New(s.startedAt),
+		LeaseAware:        true,
 	})
 	if err != nil {
 		if haveLoad {
@@ -641,6 +684,13 @@ func (s *Rangelet) heartbeat(ctx context.Context) (*tasksv1.HeartbeatResponse, e
 		return nil, ErrSuperseded
 	}
 	s.hbTimeout.Store(int64(heartbeatTimeout(resp.GetHeartbeatInterval().AsDuration(), resp.GetTaskTtl().AsDuration())))
+	switch l := resp.GetLease(); {
+	case l != nil:
+		g := lease.NewGrant(sentAt, l.GetValidFor().AsDuration(), l.GetMinGeneration(), l.GetJobId())
+		s.setGrant(&g)
+	case s.grant.Load() != nil:
+		s.setGrant(nil) // the job is not LEASED (any more)
+	}
 	s.regOnce.Do(func() { close(s.registered) })
 	return resp, nil
 }

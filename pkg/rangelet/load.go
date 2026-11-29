@@ -120,10 +120,14 @@ type graceView struct {
 // against the replaced view is folded into the pending report by range, so
 // range boundary changes lose nothing.
 func (s *Rangelet) install(_, a *keyspace.Assignment) {
-	nv := newView(a, s.id)
+	nv := newView(a, s.id, s.incarnation)
 	s.loadMu.Lock()
 	defer s.loadMu.Unlock()
-	if prev := s.view.Load(); prev != nil {
+	prevView := s.view.Load()
+	if nv.leased && ownStateChanged(prevView, nv) {
+		defer s.kickHeartbeat()
+	}
+	if prev := prevView; prev != nil {
 		if es := prev.take(); len(es) > 0 {
 			s.pending = disjoint(append(s.pending, es...))
 		}
@@ -138,7 +142,7 @@ func (s *Rangelet) install(_, a *keyspace.Assignment) {
 		s.grace = append(s.grace, graceView{v: prev})
 	}
 	s.view.Store(nv)
-	s.pushSub(a)
+	s.publishOwnership()
 }
 
 // emptyView is the view of a superseded task: it owns nothing.
@@ -157,7 +161,7 @@ func (s *Rangelet) emptyView() (*view, *keyspace.Assignment) {
 		}
 		a.Ranges[i].Replicas = reps
 	}
-	return newView(a, s.id), a
+	return newView(a, s.id, s.incarnation), a
 }
 
 // dropOwnership replaces the view with one that owns nothing, folding the
@@ -165,7 +169,7 @@ func (s *Rangelet) emptyView() (*view, *keyspace.Assignment) {
 // subscribers everything was released. It is a no-op before the first
 // assignment.
 func (s *Rangelet) dropOwnership() {
-	nv, a := s.emptyView()
+	nv, _ := s.emptyView()
 	if nv == nil {
 		return
 	}
@@ -177,7 +181,7 @@ func (s *Rangelet) dropOwnership() {
 		}
 	}
 	s.view.Store(nv)
-	s.pushSub(a)
+	s.publishOwnership()
 }
 
 // take drains every counter of v, returning the nonzero per-range loads.

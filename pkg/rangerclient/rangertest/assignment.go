@@ -49,3 +49,24 @@ func Even(gen, since uint64, tasks ...string) *keyspace.Assignment {
 	}
 	return Assignment(gen, ranges...)
 }
+
+// Leased returns a copy of a marked as an assignment of a LEASED job, with
+// the replica of task id on every range it holds set to state.
+func Leased(a *keyspace.Assignment, states map[string]keyspace.ReplicaState) *keyspace.Assignment {
+	c := a.Clone()
+	c.Leased = true
+	for i := range c.Ranges {
+		for j, r := range c.Ranges[i].Replicas {
+			if st, ok := states[string(r.Task)]; ok {
+				c.Ranges[i].Replicas[j].State = st
+			}
+		}
+	}
+	return c
+}
+
+// RepState returns a replica of task id in the given state, held since
+// generation since (for LEASED assignments).
+func RepState(id string, since uint64, state keyspace.ReplicaState) keyspace.Replica {
+	return keyspace.Replica{Task: keyspace.TaskID(id), Since: since, State: state}
+}

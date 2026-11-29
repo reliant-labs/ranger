@@ -70,12 +70,25 @@ func WithManualKeepalives(d time.Duration) Option {
 	return func(s *Server) { s.kaInterval, s.kaManual = d, true }
 }
 
+// WithLeases makes the server behave as a job with CONSISTENCY_MODE_LEASED:
+// every heartbeat response carries a lease valid for d (from the task's
+// send), with min_generation and job id from SetLeaseFence (0 and the latest
+// assignment's job id by default), and a heartbeat that is not lease_aware is
+// refused with FailedPrecondition. Publish Leased assignments (set
+// keyspace.Assignment.Leased, or use Leased) to exercise the SDK's LEASED
+// rules.
+func WithLeases(d time.Duration) Option { return func(s *Server) { s.leaseFor = d } }
+
 // Server is a fake Ranger server. All methods are safe for concurrent use.
 type Server struct {
 	apiKey     string
 	hbInterval time.Duration
 	kaInterval time.Duration
 	kaManual   bool
+	leaseFor   time.Duration
+	leaseFence uint64
+	leaseJob   string
+	leaseHold  bool
 
 	mu      sync.Mutex
 	srv     *httptest.Server
@@ -319,6 +332,23 @@ func (s *Server) KillStreams() {
 	for st := range s.streams {
 		st.end()
 	}
+	s.mu.Unlock()
+}
+
+// SetLeaseFence sets the min_generation (and, when jobID is not empty, the
+// job id) of the leases heartbeats grant from now on (WithLeases).
+func (s *Server) SetLeaseFence(minGeneration uint64, jobID string) {
+	s.mu.Lock()
+	s.leaseFence, s.leaseJob = minGeneration, jobID
+	s.mu.Unlock()
+}
+
+// WithholdLeases makes heartbeats succeed without granting a lease (true),
+// so a task's held lease runs out on schedule: the way to force a lapse
+// while everything else keeps working. false grants leases again.
+func (s *Server) WithholdLeases(hold bool) {
+	s.mu.Lock()
+	s.leaseHold = hold
 	s.mu.Unlock()
 }
 
@@ -606,6 +636,9 @@ func (h tasksHandler) Heartbeat(ctx context.Context, req *tasksv1.HeartbeatReque
 	if s.hbErr != nil {
 		return nil, s.hbErr
 	}
+	if s.leaseFor > 0 && !req.GetLeaseAware() {
+		return nil, connect.NewError(connect.CodeFailedPrecondition, "job uses consistency LEASED; the task does not honor leases")
+	}
 	resp := &tasksv1.HeartbeatResponse{
 		HeartbeatInterval: durationpb.New(s.hbInterval),
 		TaskTtl:           durationpb.New(3 * s.hbInterval),
@@ -613,6 +646,13 @@ func (h tasksHandler) Heartbeat(ctx context.Context, req *tasksv1.HeartbeatReque
 	}
 	if s.latest != nil {
 		resp.LatestGeneration = s.latest.Generation
+	}
+	if s.leaseFor > 0 && !s.superseded && !s.leaseHold {
+		job := s.leaseJob
+		if job == "" && s.latest != nil {
+			job = s.latest.JobID
+		}
+		resp.Lease = &tasksv1.Lease{ValidFor: durationpb.New(s.leaseFor), MinGeneration: s.leaseFence, JobId: job}
 	}
 	return resp, nil
 }
