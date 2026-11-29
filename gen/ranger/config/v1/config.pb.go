@@ -952,6 +952,7 @@ type SidecarConfig struct {
 	Linger           *durationpb.Duration   `protobuf:"bytes,15,opt,name=linger,proto3" json:"linger,omitempty"`
 	HealthAddr       string                 `protobuf:"bytes,16,opt,name=health_addr,json=healthAddr,proto3" json:"health_addr,omitempty"`
 	LogLevel         string                 `protobuf:"bytes,17,opt,name=log_level,json=logLevel,proto3" json:"log_level,omitempty"`
+	DrainAllowRemote bool                   `protobuf:"varint,18,opt,name=drain_allow_remote,json=drainAllowRemote,proto3" json:"drain_allow_remote,omitempty"`
 	unknownFields    protoimpl.UnknownFields
 	sizeCache        protoimpl.SizeCache
 }
@@ -1103,6 +1104,13 @@ func (x *SidecarConfig) GetLogLevel() string {
 		return x.LogLevel
 	}
 	return ""
+}
+
+func (x *SidecarConfig) GetDrainAllowRemote() bool {
+	if x != nil {
+		return x.DrainAllowRemote
+	}
+	return false
 }
 
 var File_ranger_config_v1_config_proto protoreflect.FileDescriptor
@@ -1301,7 +1309,7 @@ const file_ranger_config_v1_config_proto_rawDesc = "" +
 	"\rotlp_endpoint\x18\n" +
 	" \x01(\tB\x9d\x01\x82\xce\x18\x98\x01\n" +
 	"\x1cRANGER_EXTPROC_OTLP_ENDPOINT\x12\rotlp-endpoint*iOTLP endpoint for traces and metrics; empty exports nothing (the admin listener's /metrics still serves).R\fotlpEndpoint:\x15\xca\xc1\x18\x11\n" +
-	"\x06ranger\x12\aextproc\"\x8e\x14\n" +
+	"\x06ranger\x12\aextproc\"\xf9\x16\n" +
 	"\rSidecarConfig\x12`\n" +
 	"\n" +
 	"ranger_url\x18\x01 \x01(\tBA\x82\xce\x18=\n" +
@@ -1343,7 +1351,9 @@ const file_ranger_config_v1_config_proto_rawDesc = "" +
 	"\x1aRANGER_SIDECAR_HEALTH_ADDR\x12\vhealth-addr\x1a\x05:9004*:Listen address of /healthz and /readyz. Empty disables it.R\n" +
 	"healthAddr\x12s\n" +
 	"\tlog_level\x18\x11 \x01(\tBV\x82\xce\x18R\n" +
-	"\x18RANGER_SIDECAR_LOG_LEVEL\x12\tlog-level\x1a\x04info*%Log level (debug, info, warn, error).R\blogLevel:\x15\xca\xc1\x18\x11\n" +
+	"\x18RANGER_SIDECAR_LOG_LEVEL\x12\tlog-level\x1a\x04info*%Log level (debug, info, warn, error).R\blogLevel\x12\xe8\x02\n" +
+	"\x12drain_allow_remote\x18\x12 \x01(\bB\xb9\x02\x82\xce\x18\xb4\x02\n" +
+	"\x19RANGER_DRAIN_ALLOW_REMOTE\x12\x12drain-allow-remote\x1a\x05false*\xfb\x01Let /drain on the health listener be called from outside the pod. Off by default: only loopback (and the pod's own IP) may drain. Needed for a kubelet httpGet preStop hook, which calls from the node; then restrict the health port with a NetworkPolicy.R\x10drainAllowRemote:\x15\xca\xc1\x18\x11\n" +
 	"\x06ranger\x12\asidecarB>Z<github.com/reliant-labs/ranger/gen/ranger/config/v1;configv1b\x06proto3"
 
 var (

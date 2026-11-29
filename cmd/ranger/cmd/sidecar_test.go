@@ -48,7 +48,7 @@ func TestSidecarConfigDefaultsFromEnv(t *testing.T) {
 		t.Fatalf("unexpected config: %+v", got)
 	}
 	if got.DrainTimeout != 30*time.Second || got.Linger != 2*time.Second || got.HealthAddr != ":9004" ||
-		got.AppReadyInterval != time.Second || got.AppUnreadyDrain != 0 {
+		got.AppReadyInterval != time.Second || got.AppUnreadyDrain != 0 || got.DrainAllowRemote {
 		t.Fatalf("unexpected defaults: %+v", got)
 	}
 }
@@ -138,5 +138,21 @@ func TestSidecarCommandRegisteredWithDocumentedDefaults(t *testing.T) {
 	}
 	if !found {
 		t.Error("sidecar is not registered in userCommands")
+	}
+}
+
+func TestSidecarDrainAllowRemoteFlagAndEnv(t *testing.T) {
+	base := map[string]string{"RANGER_URL": "http://r", "RANGER_JOB": "j", "POD_NAME": "p", "ADVERTISE_ADDR": "a:1"}
+	for name, tc := range map[string]struct {
+		env  map[string]string
+		args []string
+	}{
+		"flag": {base, []string{"--drain-allow-remote"}},
+		"env":  {map[string]string{"RANGER_URL": "http://r", "RANGER_JOB": "j", "POD_NAME": "p", "ADVERTISE_ADDR": "a:1", "RANGER_DRAIN_ALLOW_REMOTE": "true"}, nil},
+	} {
+		got, err := resolveSidecar(loadSidecar(t, tc.env, tc.args...), nil, host("h", nil))
+		if err != nil || !got.DrainAllowRemote {
+			t.Errorf("%s: DrainAllowRemote = %v (err %v), want true", name, got.DrainAllowRemote, err)
+		}
 	}
 }

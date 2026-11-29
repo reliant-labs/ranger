@@ -8,6 +8,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -32,6 +34,25 @@ type harness struct {
 	cancel context.CancelFunc
 	result chan error
 	health string
+	logs   *logBuf
+}
+
+// logBuf is a goroutine-safe log sink the tests can search.
+type logBuf struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (l *logBuf) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *logBuf) count(sub string) int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return strings.Count(l.b.String(), sub)
 }
 
 // run starts sidecar.Run in the background against srv with a health
@@ -60,8 +81,8 @@ func run(t *testing.T, srv *rangertest.Server, mod func(*sidecar.Config)) *harne
 		mod(&cfg)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	h := &harness{srv: srv, cancel: cancel, result: make(chan error, 1), health: "http://" + l.Addr().String()}
-	go func() { h.result <- sidecar.Run(ctx, cfg, slog.New(slog.NewTextHandler(io.Discard, nil))) }()
+	h := &harness{srv: srv, cancel: cancel, result: make(chan error, 1), health: "http://" + l.Addr().String(), logs: &logBuf{}}
+	go func() { h.result <- sidecar.Run(ctx, cfg, slog.New(slog.NewTextHandler(h.logs, nil))) }()
 	t.Cleanup(func() {
 		cancel()
 		select {
@@ -370,5 +391,192 @@ func TestRunValidatesConfig(t *testing.T) {
 				t.Fatal("Run accepted an invalid config")
 			}
 		})
+	}
+}
+
+// drainResult is one /drain call's outcome.
+type drainResult struct {
+	code int
+	body string
+	err  error
+}
+
+func (h *harness) drain(t *testing.T, method string) <-chan drainResult {
+	t.Helper()
+	out := make(chan drainResult, 1)
+	go func() {
+		req, _ := http.NewRequestWithContext(testCtx(t), method, h.health+"/drain", nil)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			out <- drainResult{err: err}
+			return
+		}
+		defer func() { _ = resp.Body.Close() }()
+		b, _ := io.ReadAll(resp.Body)
+		out <- drainResult{code: resp.StatusCode, body: string(b)}
+	}()
+	return out
+}
+
+func drainingHeartbeats(srv *rangertest.Server) int {
+	n := 0
+	for _, hb := range srv.Heartbeats() {
+		if hb.Request.GetState() == tasksv1.TaskState_TASK_STATE_DRAINING {
+			n++
+		}
+	}
+	return n
+}
+
+func TestDrainEndpointBlocksUntilReleasedThenSigtermOnlyDeregisters(t *testing.T) {
+	srv := rangertest.New(t)
+	srv.Publish(rangertest.Even(1, 1, "t1"))
+	const linger = 150 * time.Millisecond
+	h := run(t, srv, func(c *sidecar.Config) {
+		c.DrainTimeout = 5 * time.Second
+		c.Linger = linger
+	})
+	wait(t, "/readyz 200", func() bool { return h.readyz(t) == http.StatusOK })
+
+	// Concurrent calls, one of each method, share a single drain.
+	calls := []<-chan drainResult{h.drain(t, http.MethodPost), h.drain(t, http.MethodGet), h.drain(t, http.MethodPost)}
+	wait(t, "a DRAINING heartbeat", func() bool { return drainingHeartbeats(srv) > 0 })
+	wait(t, "/readyz 503 while draining", func() bool { return h.readyz(t) == http.StatusServiceUnavailable })
+	for _, c := range calls {
+		select {
+		case r := <-c:
+			t.Fatalf("/drain returned (%+v) while the task still owned its ranges", r)
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+	if n := len(srv.Deregistrations()); n != 0 {
+		t.Fatalf("deregistered (%d) by /drain", n)
+	}
+
+	released := time.Now()
+	srv.Publish(rangertest.Even(2, 2, "other"))
+	for i, c := range calls {
+		select {
+		case r := <-c:
+			if r.err != nil || r.code != http.StatusOK || !strings.Contains(r.body, "drained") {
+				t.Fatalf("call %d = %+v, want 200 drained", i, r)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("call %d never returned", i)
+		}
+	}
+	if since := time.Since(released); since < linger {
+		t.Fatalf("/drain returned %v after the release, want at least the %v linger", since, linger)
+	}
+	if n := len(srv.Deregistrations()); n != 0 {
+		t.Fatalf("deregistered (%d) before SIGTERM", n)
+	}
+
+	// A repeat after the drain is answered from the finished drain.
+	if r := <-h.drain(t, http.MethodPost); r.code != http.StatusOK {
+		t.Fatalf("repeat /drain = %+v, want 200", r)
+	}
+
+	// SIGTERM now only deregisters: the drain and linger are not run again.
+	if err := h.stop(t); err != nil {
+		t.Fatalf("Run = %v, want nil", err)
+	}
+	if n := h.logs.count("phase: drain"); n != 1 {
+		t.Fatalf("drain ran %d times, want exactly 1", n)
+	}
+	if n := h.logs.count("all ranges moved away"); n != 1 {
+		t.Fatalf("linger ran %d times, want exactly 1", n)
+	}
+	if n := h.logs.count("phase: deregister"); n != 1 {
+		t.Fatalf("deregister ran %d times, want exactly 1", n)
+	}
+	if regs := srv.Deregistrations(); len(regs) != 1 || regs[0].GetTaskId() != "t1" {
+		t.Fatalf("deregistrations = %v, want exactly t1", regs)
+	}
+}
+
+func TestDrainEndpointReports504WhenRangesAreNotReleased(t *testing.T) {
+	srv := rangertest.New(t)
+	srv.Publish(rangertest.Even(1, 1, "t1")) // never moves
+	h := run(t, srv, func(c *sidecar.Config) {
+		c.DrainTimeout = 100 * time.Millisecond
+		c.Linger = time.Hour
+	})
+	wait(t, "/readyz 200", func() bool { return h.readyz(t) == http.StatusOK })
+	r := <-h.drain(t, http.MethodPost)
+	if r.err != nil || r.code != http.StatusGatewayTimeout {
+		t.Fatalf("/drain = %+v, want 504", r)
+	}
+	if drainingHeartbeats(srv) == 0 {
+		t.Fatal("the task was never reported DRAINING")
+	}
+	if err := h.stop(t); err != nil {
+		t.Fatalf("Run = %v, want nil", err)
+	}
+	if n := len(srv.Deregistrations()); n != 1 {
+		t.Fatalf("deregistrations = %d, want 1", n)
+	}
+}
+
+func TestDrainEndpointBeforeRegistrationReturnsAtOnce(t *testing.T) {
+	srv := rangertest.New(t)
+	app := newApp(t, false)
+	h := run(t, srv, func(c *sidecar.Config) {
+		c.AppReadyURL = app.URL
+		c.AppReadyInterval = 5 * time.Millisecond
+		c.DrainTimeout = 5 * time.Second
+		c.Linger = 10 * time.Millisecond
+	})
+	wait(t, "/healthz 200", func() bool { return h.healthz(t) == http.StatusOK })
+	r := <-h.drain(t, http.MethodPost)
+	if r.err != nil || r.code != http.StatusOK || !strings.Contains(r.body, "not registered") {
+		t.Fatalf("/drain = %+v, want 200 not registered", r)
+	}
+	if len(srv.Heartbeats()) != 0 || len(srv.Deregistrations()) != 0 {
+		t.Fatal("/drain before registration touched ranger")
+	}
+	// The app then comes up: the sidecar registers as if nothing happened.
+	app.ready.Store(true)
+	wait(t, "/readyz 200", func() bool { return h.readyz(t) == http.StatusOK })
+	if drainingHeartbeats(srv) != 0 {
+		t.Fatal("a /drain before registration drained the task once it registered")
+	}
+}
+
+func TestDrainEndpointRejectsOtherMethods(t *testing.T) {
+	srv := rangertest.New(t)
+	h := run(t, srv, nil)
+	wait(t, "/readyz 200", func() bool { return h.readyz(t) == http.StatusOK })
+	req, _ := http.NewRequestWithContext(testCtx(t), http.MethodDelete, h.health+"/drain", nil)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusMethodNotAllowed {
+		t.Fatalf("DELETE /drain = %d, want 405", resp.StatusCode)
+	}
+	if h.readyz(t) != http.StatusOK {
+		t.Fatal("a rejected /drain still drained the task")
+	}
+}
+
+func TestDrainCallerAllowed(t *testing.T) {
+	pod := &net.TCPAddr{IP: net.ParseIP("10.1.2.3"), Port: 9004}
+	for _, tc := range []struct {
+		remote string
+		local  net.Addr
+		want   bool
+	}{
+		{"127.0.0.1:5000", pod, true},
+		{"[::1]:5000", pod, true},
+		{"10.1.2.3:5000", pod, true},   // same netns via the pod IP
+		{"10.9.9.9:5000", pod, false},  // another pod, or the node (kubelet httpGet)
+		{"10.9.9.9:5000", nil, false},  // unknown local address
+		{"not-an-address", pod, false}, // unparsable
+	} {
+		if got := sidecar.DrainCallerAllowed(tc.remote, tc.local); got != tc.want {
+			t.Errorf("DrainCallerAllowed(%q, %v) = %v, want %v", tc.remote, tc.local, got, tc.want)
+		}
 	}
 }
