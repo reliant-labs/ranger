@@ -56,7 +56,7 @@ trust) and keep keys out of logs, images and version control.
 | `admin`     | everything: job CRUD (`CreateJob`, `UpdateJob`, `DeleteJob`, `GetJob`, `ListJobs`), `RequestRebalance`, and every call below, with task incarnations visible | every job                       |
 | `dataplane` | `Heartbeat` and `Deregister` (act as a task of the job), plus the read calls below                                                                           | one job (`--job`), or every job |
 | `routing`   | read-only: `GetAssignment`, `WatchAssignment`, `ListGenerations`, `GetJobStatus`                                                                             | one job (`--job`), or every job |
-| `proxy`     | the `routing` calls plus `ReportLoad` (the load a router sent, for jobs on the `router` load source); never `Heartbeat` or `Deregister`                     | one job (`--job`), or every job |
+| `proxy`     | the `routing` calls plus `ReportLoad` (the load a router sent, for jobs on the `router` load source); never `Heartbeat` or `Deregister`                      | one job (`--job`), or every job |
 
 Give each process the least role it needs: a client that only routes keys
 (a router) gets a `routing` key, or a `proxy` key when it also reports the load
@@ -114,6 +114,29 @@ automation that manage jobs.
 - **Keys are looked up by prefix and compared by hash**; `apikey list`
   shows prefix, role, scope, expiry and last use (to within about a minute),
   never the secret. Set `--expires` on keys that do not need to live forever.
+
+### Envoy integration (`ranger extproc`, `ranger sidecar`)
+
+- **The ext_proc listener authenticates nobody by default.** Anyone who can
+  reach port 9002 can open ext_proc streams (and learn which endpoint owns a
+  key). Restrict it: the Helm chart's `extproc.networkPolicy` admits only the
+  Envoy pods you list, and `--tls-cert`/`--tls-key`/`--tls-client-ca` (Helm
+  `extproc.tls`) make it mutual TLS, so only Envoys holding a client
+  certificate from your CA can connect. Each connection may hold at most
+  `--max-concurrent-streams` (default 1024) streams.
+- **The admin port serves probes and metrics; pprof is off** unless
+  `--admin-pprof` is set, because profiles reveal memory contents and the
+  admin port is reachable on the pod IP. Keep it inside the pod network.
+- **A client cannot choose its backend.** `ranger extproc` overwrites or
+  removes any client-sent `x-gateway-destination-endpoint`, and the
+  documented Envoy configuration makes OverrideHost read only the `envoy.lb`
+  dynamic metadata, which clients cannot set, and strips the header in the
+  route configuration. A client therefore cannot pin a backend even when
+  ext_proc is disabled on a route, down or timed out (`failure_mode_allow:
+true`). Do not add the header as an OverrideHost source.
+- **`ranger sidecar`'s `/drain` only answers loopback callers** by default
+  (`--drain-allow-remote` opens it), since anyone who can call it can drain
+  the task.
 
 ## Scope
 

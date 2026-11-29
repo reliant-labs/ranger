@@ -109,7 +109,7 @@ The route table says which jobs to follow and, per route, where the key is:
 jobs: # every job is followed from startup (at most max_jobs, default 64)
   - name: default/kvcache
   # - name: default/sessions
-  #   prehashed: true      # the job's hash is PREHASHED: keys are 63-bit integers
+  #   prehashed: true      # PREHASHED job: keys are 63-bit integers, decimal or 0x-hex
 routes:
   - name: kv # Envoy selects a route by name (below)
     job: default/kvcache
@@ -136,21 +136,33 @@ Path and query keys are percent-decoded, so `/kv/user%3A42` is the key
 RANGER_API_KEY=<proxy key> ranger extproc --ranger https://ranger:8080 --routes routes.yaml
 ```
 
-| Flag                      | Environment                       | Default                                                              |
-| ------------------------- | --------------------------------- | -------------------------------------------------------------------- |
-| `--ranger`                | `RANGER_URL`                      | `http://localhost:8080`                                              |
-| `--routes`                | `RANGER_EXTPROC_ROUTES`           | required                                                             |
-| `--listen-addr`           | `RANGER_EXTPROC_LISTEN_ADDR`      | `:9002` (gRPC: ext_proc + health)                                    |
-| `--admin-addr`            | `RANGER_EXTPROC_ADMIN_ADDR`       | `:9003` (`/healthz`, `/readyz`, `/metrics`, pprof — keep it private) |
-| `--tls-cert`, `--tls-key` | `RANGER_EXTPROC_TLS_CERT`, `_KEY` | plaintext HTTP/2 (h2c)                                               |
-| `--resolve-interval`      | `RANGER_EXTPROC_RESOLVE_INTERVAL` | 30s                                                                  |
-| `--log-level`             | `RANGER_EXTPROC_LOG_LEVEL`        | info                                                                 |
-| `--otlp-endpoint`         | `RANGER_EXTPROC_OTLP_ENDPOINT`    | none                                                                 |
-| (none)                    | `RANGER_API_KEY`                  | a `proxy` key                                                        |
+| Flag                       | Environment                             | Default                                                   |
+| -------------------------- | --------------------------------------- | --------------------------------------------------------- |
+| `--ranger`                 | `RANGER_URL`                            | `http://localhost:8080`                                   |
+| `--routes`                 | `RANGER_EXTPROC_ROUTES`                 | required                                                  |
+| `--listen-addr`            | `RANGER_EXTPROC_LISTEN_ADDR`            | `:9002` (gRPC: ext_proc + health)                         |
+| `--admin-addr`             | `RANGER_EXTPROC_ADMIN_ADDR`             | `:9003` (`/healthz`, `/readyz`, `/metrics`)               |
+| `--admin-pprof`            | `RANGER_EXTPROC_ADMIN_PPROF`            | false (`/debug/pprof` on the admin port; keep it private) |
+| `--tls-cert`, `--tls-key`  | `RANGER_EXTPROC_TLS_CERT`, `_KEY`       | plaintext HTTP/2 (h2c)                                    |
+| `--tls-client-ca`          | `RANGER_EXTPROC_TLS_CLIENT_CA`          | none; set it to require client certificates (mutual TLS)  |
+| `--max-concurrent-streams` | `RANGER_EXTPROC_MAX_CONCURRENT_STREAMS` | 1024 per Envoy connection                                 |
+| `--ready-timeout`          | `RANGER_EXTPROC_READY_TIMEOUT`          | 30s                                                       |
+| `--resolve-interval`       | `RANGER_EXTPROC_RESOLVE_INTERVAL`       | 30s                                                       |
+| `--log-level`              | `RANGER_EXTPROC_LOG_LEVEL`              | info                                                      |
+| `--otlp-endpoint`          | `RANGER_EXTPROC_OTLP_ENDPOINT`          | none                                                      |
+| (none)                     | `RANGER_API_KEY`                        | a `proxy` key                                             |
 
+At startup every job in the route table is checked: a job that does not
+exist, or that the key may not read, stops the process with an error — a
+typo in the route table fails the rollout instead of routing nothing.
 `/readyz` (and gRPC health `readiness`) turn ready once every job has an
-assignment. Run two or more replicas; each follows the assignment on its own,
-so they agree within the propagation delay of a generation.
+assignment and the task addresses have been resolved once. A job still
+without an assignment after `--ready-timeout` does not hold the others back:
+the process becomes ready, logs an error naming the job, reports it in
+`ranger_extproc_jobs_waiting`, `/readyz` says `degraded`, and that job's
+routes fall back until it gets one. Run two or more replicas; each follows
+the assignment on its own, so they agree within the propagation delay of a
+generation.
 
 With Helm, the chart deploys it:
 
@@ -161,6 +173,13 @@ helm upgrade --install ranger ./charts/ranger \
   --set extproc.apiKey.existingSecret=ranger-extproc-key \
   --set-file extproc.routes=routes.yaml   # or give extproc.routes in a values file
 ```
+
+Lock the listener down: `extproc.networkPolicy` (`enabled: true` and
+`grpcFrom` naming your Envoy pods) admits only them, and `extproc.tls`
+(`existingSecret` with the server certificate, `clientCASecret` with the CA
+that signs the Envoys' client certificates) makes it mutual TLS. Configure
+Envoy's `ranger_extproc` cluster with a matching `UpstreamTlsContext`. See
+[SECURITY.md](../SECURITY.md#envoy-integration-ranger-extproc-ranger-sidecar).
 
 ## 4. Configure Envoy
 
@@ -181,9 +200,13 @@ http_filters:
   - name: envoy.filters.http.router
 ```
 
-Per Envoy route, name the Ranger route — clients cannot set this:
+Per Envoy route, name the Ranger route — clients cannot set this — and strip
+the destination header before requests leave Envoy (route configuration
+header removal runs in the router, after ext_proc; the balancer reads the
+metadata, so nothing upstream needs the header):
 
 ```yaml
+request_headers_to_remove: [x-gateway-destination-endpoint] # on the route_config
 routes:
   - match: { prefix: "/kv/" }
     route: { cluster: backends }
@@ -214,12 +237,15 @@ load_balancing_policy:
         typed_config:
           "@type": type.googleapis.com/envoy.extensions.load_balancing_policies.override_host.v3.OverrideHost
           override_host_sources:
+            # Metadata ONLY. Never add `header: x-gateway-destination-endpoint`:
+            # a client can send the header, and whenever ext_proc does not
+            # run (disabled on a route, down, timed out with
+            # failure_mode_allow) the header would pin the client's choice.
             - metadata:
                 {
                   key: envoy.lb,
                   path: [{ key: x-gateway-destination-endpoint }],
                 }
-            - header: x-gateway-destination-endpoint
           fallback_policy:
             policies:
               - typed_extension_config:
@@ -228,9 +254,9 @@ load_balancing_policy:
                     "@type": type.googleapis.com/envoy.extensions.load_balancing_policies.round_robin.v3.RoundRobin
 ```
 
-OverrideHost only routes to members of the cluster, which is what makes it
-safe: a forged destination can reach nothing the cluster does not already
-contain. It is marked _alpha_ in Envoy.
+OverrideHost only routes to members of the cluster, and with the metadata as
+its only source a client cannot steer it at all: clients can send headers,
+never dynamic metadata. It is marked _alpha_ in Envoy.
 
 **Envoy older than 1.35** has no OverrideHost. Use an `ORIGINAL_DST` cluster
 that reads the dynamic metadata (never the header, which a client can send if

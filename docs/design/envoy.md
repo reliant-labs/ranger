@@ -163,11 +163,16 @@ the `request_headers` message with:
 HeadersResponse.response:
   status: CONTINUE
   header_mutation:
-    remove_headers: [x-gateway-destination-endpoint]   # always: a client cannot supply one
-    set_headers:    [x-gateway-destination-endpoint: "10.0.0.7:8000[,10.0.0.9:8000]"]
+    set_headers:  # append_action OVERWRITE_IF_EXISTS_OR_ADD: replaces a client-sent value
+      - x-gateway-destination-endpoint: "10.0.0.7:8000[,10.0.0.9:8000]"
   clear_route_cache: false
 dynamic_metadata: {"envoy.lb": {"x-gateway-destination-endpoint": "10.0.0.7:8000[,…]"}}
 ```
+
+A routed answer only sets (overwrites) the header; it does not also remove
+it, so the outcome never depends on the order Envoy applies a mutation's
+remove and set lists. Answers that name no destination (fallback,
+passthrough) carry `remove_headers: [x-gateway-destination-endpoint]`.
 
 - The value is the key's owner first, then (when the route allows more than
   one endpoint) the range's other replicas in assignment order, so Envoy
@@ -179,7 +184,7 @@ dynamic_metadata: {"envoy.lb": {"x-gateway-destination-endpoint": "10.0.0.7:8000
   authorization, which Envoy warns about). Configurable for users whose routes
   do match on it.
 - An unconfigured request (no route matched) gets `CONTINUE` with only the
-  removal: Ranger never routes traffic it was not asked to, and never lets a
+  header removal: Ranger never routes traffic it was not asked to, and never lets a
   client-supplied destination through.
 - Fail-closed answers are `ImmediateResponse` with HTTP 503, a
   `x-ranger-reason` header and `grpc_status` UNAVAILABLE for gRPC requests.
@@ -195,7 +200,8 @@ Ranger implements v1.0.0 of the protocol as an Envoy-side picker:
   route picks inside the subset by rendezvous hashing of the key (affinity is
   kept among the subset, nothing is random), and a fail-closed route answers 503. An empty subset is always 503, as the protocol requires;
 - gRPC health with `liveness`, `readiness` (SERVING once every configured job
-  has an assignment) and `envoy.service.ext_proc.v3.ExternalProcessor`;
+  has an assignment, or after `--ready-timeout` with the jobs it has — see
+  "Readiness") and `envoy.service.ext_proc.v3.ExternalProcessor`;
 - 429 (shedding) is never produced: Ranger balances, it does not admit.
 
 What Ranger does not do that the reference picker does: read the model name or
@@ -206,13 +212,15 @@ the wire protocol; we do not claim conformance-suite results.
 
 ## Decision 3 — routing configuration
 
-`ranger extproc --config extproc.yaml`. The connection settings (Ranger URL,
-listen addresses, the API key from the environment) are typed forge config;
-the route table is a file because it is structured.
+`ranger extproc --routes routes.yaml`. The connection settings (Ranger URL,
+listen addresses, TLS, the API key from the environment) are typed forge
+config (`ExtprocConfig`); the route table is a file because it is
+structured.
 
 ```yaml
 jobs: # every job is watched from startup (bounded: max_jobs, default 64)
   - name: default/kvcache
+    prehashed: false # true: the job is PREHASHED; extracted keys are 63-bit integers, decimal or 0x-hex
 routes:
   - name: kv # selected by Envoy (x-ranger-route) or by match
     job: default/kvcache
@@ -225,12 +233,16 @@ routes:
       - path_regex: "^/kv/([^/?]+)" # first capture group
       - path_segment: 1 # 0-based, after splitting the path on "/"
       - query: key
-    prehash: false # true: the extracted value is a decimal/hex 63-bit key (PREHASHED jobs)
     max_endpoints: 1 # >1 lists replicas as fallbacks (OverrideHost only)
     on_missing_key: fallback # fallback | reject
     on_unroutable: fallback # fallback | reject — no assignment yet, or an owner that does not resolve
     record_load: true # count one unit per request for the router load source
+    clear_route_cache: false # true only if an Envoy route matches on the destination header
 ```
+
+Prehashed keys accept exactly decimal, or hexadecimal with a `0x` prefix:
+not strconv's base-0 syntax, where a leading `0` means octal (`010` would be 8) and `0b`/`0o`/underscores are accepted, so digits an application means as
+decimal could otherwise route to a different range.
 
 **Route selection.** (1) gRPC initial metadata `x-ranger-route: <name>` on the
 ext_proc stream — set per Envoy route with
@@ -243,8 +255,24 @@ lazily starting a Router per job named at request time (a header naming the
 job). Rejected: a client-controlled header naming jobs would let any client
 make the proxy watch any job its key can read, the first request of every job
 would miss, and "bounded" would then have to mean eviction under load. Eager
-start makes readiness meaningful ("every job has an assignment") and bounds
-the set by configuration (`max_jobs`).
+start makes readiness meaningful and bounds the set by configuration
+(`max_jobs`).
+
+**Readiness.** At startup each job is checked once with `GetJobStatus`. A job
+that does not exist or that the key may not read (NotFound,
+PermissionDenied, Unauthenticated) fails startup: no retry fixes a typo or a
+wrong key, and failing the rollout is better than silently routing nothing.
+A transient failure (control plane unreachable) is logged and the Router
+retries. Readiness then waits for every job's first assignment, but at most
+`--ready-timeout` (30s): past it the process is ready with the jobs it has,
+logs an error for each job still waiting, reports it in
+`ranger_extproc_jobs_waiting` and in `/readyz` (`degraded`), and that job's
+routes fall back until its assignment arrives. Rejected: all-or-nothing
+readiness, where one job without tasks would keep every replica unready and
+switch routing off for every other job. Before turning ready the server
+also waits (bounded, 10s) for one address-resolution pass after the
+assignments arrived, so the first requests for host-named tasks do not all
+fall back.
 
 **Key extraction** is header, path regex, path segment and query parameter.
 gRPC metadata is a header. A **JSON body field** (Envoy `BUFFERED` body mode,
@@ -269,12 +297,16 @@ leaves the process.
 
 | Situation                                  | `fallback` (default)                                        | `reject`                                    |
 | ------------------------------------------ | ----------------------------------------------------------- | ------------------------------------------- |
-| no key in the request                      | no destination: Envoy's `fallback_policy` picks             | 503 `missing-key`                           |
-| job has no assignment yet                  | no destination                                              | 503 `no-assignment`                         |
+| no key in the request                      | no destination: Envoy's `fallback_policy` picks             | 503 `missing_key`                           |
+| job has no assignment yet                  | no destination                                              | 503 `no_assignment`                         |
 | Ranger unreachable                         | **fail static**: route on the last assignment, indefinitely | same                                        |
 | owner's address unresolvable               | next replica; none → no destination                         | 503 `unresolvable`                          |
 | subset hint excludes every replica         | rendezvous pick inside the subset                           | 503 `subset`                                |
 | `ranger extproc` down or slow (Envoy side) | Envoy `failure_mode_allow: true` → no destination           | Envoy `failure_mode_allow: false` → 500/504 |
+
+The reasons are the `reason` values of `x-ranger-reason` and of the
+`ranger_extproc_requests` metric (`missing_key`, `no_assignment`,
+`unresolvable`, `subset`, `empty_subset`, `no_route`, `unknown_route`).
 
 "No destination" only degrades gracefully with OverrideHost, whose
 `fallback_policy` picks a cluster member. ORIGINAL_DST has no fallback: a
@@ -448,18 +480,33 @@ sidecar`, and a load generator with a skewed key distribution, showing
   validation bounds; it cannot change membership or other jobs.
 - `ranger sidecar` holds a `dataplane` key scoped to its job — the same trust
   as an SDK task (see SECURITY.md).
-- Never let a client choose the destination: ext_proc removes any incoming
-  `x-gateway-destination-endpoint`. If `failure_mode_allow: true` lets
-  requests pass while ext_proc is down, a client header would reach the
-  cluster: with OverrideHost only cluster members are reachable, and both
-  documented cluster configs read the **dynamic metadata** key first (clients
-  cannot write dynamic metadata). ORIGINAL_DST configs should read the
-  metadata key only (`metadata_key`, no `use_http_header`) unless Envoy's
-  ext_proc runs with `failure_mode_allow: false`.
-- The ext_proc listener is plaintext h2c by default (Envoy-to-sidecar over
-  loopback or a cluster network); TLS is a flag away (`--tls-cert`,
-  `--tls-key`), and Envoy's `grpc_service` can use mTLS.
-- The admin listener serves pprof: keep it inside the pod network.
+- Never let a client choose the destination. ext_proc overwrites or removes
+  any incoming `x-gateway-destination-endpoint`, but ext_proc does not run
+  on every request: a route may disable it, and with `failure_mode_allow:
+true` a request proceeds when ext_proc is down or times out. Reading the
+  header in the balancer would then let a client pin a backend of its
+  choice (review finding M1). So every documented cluster config reads
+  **only the `envoy.lb` dynamic metadata**, which clients cannot write
+  (OverrideHost: a single `metadata` source; ORIGINAL_DST: `metadata_key`,
+  never `use_http_header`), and the example strips the header in the
+  route configuration (`request_headers_to_remove`, applied in the router
+  after ext_proc), so a forged one never reaches a backend. The e2e test
+  sends forged headers on a route with ext_proc disabled and with ext_proc
+  stopped and requires that they steer nothing.
+- The ext_proc listener authenticates nobody by default (Envoy-to-extproc over
+  loopback or a pod network). Three controls, all optional, documented in
+  SECURITY.md: a Helm NetworkPolicy (`extproc.networkPolicy`, admitting only
+  the listed Envoy pods); mutual TLS (`--tls-cert`, `--tls-key`,
+  `--tls-client-ca` → `RequireAndVerifyClientCert`; Helm `extproc.tls`); and
+  `--max-concurrent-streams` (default 1024, at most 65536) bounding the
+  streams one connection holds — Envoy opens another connection at the
+  limit, so it bounds memory per connection without capping throughput.
+  Rejected: an API key on each ext_proc stream (Envoy can send static
+  `grpc_initial_metadata`, but a static shared secret in every Envoy config
+  adds little over mTLS and a NetworkPolicy).
+- The admin listener serves probes and metrics; pprof is off unless
+  `--admin-pprof` is set, because the admin port is reachable on the pod IP
+  and profiles reveal memory contents.
 
 ## Observability
 
