@@ -134,9 +134,17 @@ automation that manage jobs.
   route configuration. A client therefore cannot pin a backend even when
   ext_proc is disabled on a route, down or timed out (`failure_mode_allow:
 true`). Do not add the header as an OverrideHost source.
-- **`ranger sidecar`'s `/drain` only answers loopback callers** by default
-  (`--drain-allow-remote` opens it), since anyone who can call it can drain
-  the task.
+- **Router load reports are bounded and only kept where they are read.**
+  `ReportLoad` stores reports only for jobs whose `load_source` is `router`;
+  for any other job the report is validated and acknowledged but not stored
+  (counted as `source="ignored"`). Each reporter incarnation keeps at most
+  its newest 300 windows; windows shorter than 100ms and a `window_end` more
+  than 5 minutes ahead of the server's clock are refused (the same rules
+  apply to task heartbeats).
+- **`ranger sidecar`'s `/drain` only answers loopback or the pod's own IP** by default
+  (`--drain-allow-remote` opens it, e.g. for a kubelet `httpGet` hook; then
+  restrict the port with a NetworkPolicy), since anyone who can call it can
+  drain the task.
 
 ## Scope
 

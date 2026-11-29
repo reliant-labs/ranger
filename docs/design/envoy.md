@@ -388,7 +388,28 @@ again and its rows would otherwise stay until the job is deleted. Bounded: at mo
 reporter incarnations with a report inside the retention per job; a new one
 past that is refused with ResourceExhausted, so a leaking deployment cannot
 grow the table without bound. The cap is checked under a per-job advisory
-lock, so concurrent new reporters cannot overshoot it together.
+lock, so concurrent new reporters cannot overshoot it together. Rows are
+bounded per incarnation too (review finding H1): after each insert, in the
+same transaction, only the incarnation's newest K windows are kept,
+K = min(ceil(load_report_max_age / 1s), 600) = 300 by default — sized for a
+reporter at 1 report/s, five times the default cadence, so even that keeps
+a full retention, and capped so a long retention cannot grow the table.
+`ListRouterLoadReports` reads at most `max_load_reporters × K` rows.
+`loadreport.Validate`, shared with heartbeats, rejects windows shorter
+than 100ms (the smallest legitimate window is one report interval, at
+least hundreds of ms; clients carry a shorter window, from a flush right
+after a report, into the next one) and a `window_end` more than 5 minutes
+ahead of the server clock. Reports for jobs whose `load_source` is not
+`router` are validated and acknowledged but not stored (counted as
+`source="ignored"`), so a proxy key cannot fill the table for a job that
+never reads it.
+
+**Known gap (integration with the leases branch):** `task_load_reports`
+has no per-task row cap yet. The heartbeat path (`internal/store/tasks.go`,
+rewritten on the leases branch, so not touched here) still prunes only by
+window overlap and age; it needs the same newest-K trim in the insert's
+transaction. The window floor and future check already apply to heartbeats
+through the shared validator, so only the row cap is missing.
 `report_interval` is the job's heartbeat interval (no new setting).
 
 **Load source `router`.** Selected with `JobSpec.load_source: "router"`. It

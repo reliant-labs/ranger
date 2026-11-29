@@ -64,7 +64,10 @@ ranger apikey create --name kvcache-extproc --role proxy --job default/kvcache
 ```
 
 `load_source: router` makes the job balance on the load `ranger extproc`
-measures (one unit per routed request). Without it the job uses the default
+measures (one unit per routed request). Reports for a job on any other load
+source are acknowledged but not stored. If extproc logs that `ReportLoad` is
+refused with PermissionDenied, its key is a `routing` key: use a `proxy` key,
+or set `record_load: false` on the routes. Without it the job uses the default
 `rangelet` source, which expects SDK servers to report load — an unmodified
 app reports none, and the job is balanced by key-space width alone.
 
@@ -90,7 +93,7 @@ RANGER_API_KEY=<dataplane key> ranger sidecar \
 | `--drain-timeout`                     | `RANGER_DRAIN_TIMEOUT`           | 30s                       | on SIGTERM, how long to wait for the task's ranges to move away                                        |
 | `--linger`                            | `RANGER_LINGER`                  | 2s                        | then how long to keep the registration for routers still on the old generation                         |
 | `--health-addr`                       | `RANGER_SIDECAR_HEALTH_ADDR`     | `:9004`                   | `/healthz`, `/readyz`                                                                                  |
-| `--drain-allow-remote` | `RANGER_DRAIN_ALLOW_REMOTE` | false | let `/drain` be called from outside the pod (see below) |
+| `--drain-allow-remote`                | `RANGER_DRAIN_ALLOW_REMOTE`      | false                     | let `/drain` be called from outside the pod (see below)                                                |
 | (none)                                | `RANGER_API_KEY`                 | required                  | a `dataplane` key                                                                                      |
 
 The sidecar leaves in steps: **drain** (the task's ranges move away while
@@ -108,7 +111,8 @@ containers:
     lifecycle:
       preStop:
         exec:
-          command: ["wget", "-qO-", "--post-data=", "http://127.0.0.1:9004/drain"]
+          command:
+            ["wget", "-qO-", "--post-data=", "http://127.0.0.1:9004/drain"]
   - name: ranger-sidecar
     args: ["sidecar", "--job", "kvcache", "--app-port", "8000"]
 terminationGracePeriodSeconds: 90 # > drain-timeout (30s) + linger (2s) + the app's own shutdown
