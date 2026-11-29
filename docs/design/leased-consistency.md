@@ -222,11 +222,12 @@ slot it occupies is unreleased until `released(x)` (whose clauses all imply
 the old process's grants have ended). Per segment:
 
 - A task in `T` that is `ACTIVE` in `P` (same incarnation) stays `ACTIVE`.
-- A task `ACTIVE` in `P` (same incarnation) and absent from `T` is dropped
-  if dead, otherwise becomes `REVOKING`.
-- Any other task in `P` absent from `T` — `REVOKING`, `PENDING`, or `ACTIVE`
-  under a replaced incarnation — is dropped if released, otherwise becomes
-  (or stays) `REVOKING`. `PENDING` is included because a `PENDING` replica
+- A task `ACTIVE` in `P` and absent from `T` is dropped if dead, otherwise
+  becomes `REVOKING` (whatever its incarnation: `dead` is about every
+  process under the task ID, since a replacement's heartbeats are later than
+  its predecessor's and rows are deleted only when cleared).
+- A task `REVOKING` or `PENDING` in `P` and absent from `T` is dropped if
+  released, otherwise becomes (or stays) `REVOKING`. `PENDING` is included because a `PENDING` replica
   may be a task that was `REVOKING`, wanted back, and blocked: it can still
   hold an older generation in which it was `ACTIVE`, so dropping it
   unreleased would let a third task in.

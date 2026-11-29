@@ -38,6 +38,11 @@ func (a *Assignment) ToProto() (*sharedv1.Assignment, error) {
 		ReplicaTasks:  make([]uint32, 0, nrep),
 		ReplicaSince:  make([]uint64, 0, nrep),
 	}
+	if a.Leased {
+		// A LEASED assignment always carries states, even all-active ones:
+		// their presence is how readers know leases apply.
+		tbl.ReplicaStates = make([]sharedv1.ReplicaState, 0, nrep)
+	}
 	var prev uint64
 	for i, s := range a.Ranges {
 		tbl.StartDeltas[i] = s.Start - prev
@@ -53,6 +58,9 @@ func (a *Assignment) ToProto() (*sharedv1.Assignment, error) {
 			}
 			tbl.ReplicaTasks = append(tbl.ReplicaTasks, ti)
 			tbl.ReplicaSince = append(tbl.ReplicaSince, a.Generation-r.Since)
+			if a.Leased {
+				tbl.ReplicaStates = append(tbl.ReplicaStates, stateToProto[r.State])
+			}
 		}
 	}
 	return &sharedv1.Assignment{
@@ -71,6 +79,21 @@ func (a *Assignment) ToProto() (*sharedv1.Assignment, error) {
 			Reason:     a.Stats.Reason,
 		},
 	}, nil
+}
+
+var stateToProto = [...]sharedv1.ReplicaState{
+	StateActive:   sharedv1.ReplicaState_REPLICA_STATE_ACTIVE,
+	StatePending:  sharedv1.ReplicaState_REPLICA_STATE_PENDING,
+	StateRevoking: sharedv1.ReplicaState_REPLICA_STATE_REVOKING,
+}
+
+// stateFromProto maps every wire state a reader accepts; UNSPECIFIED is
+// ACTIVE, as in v0.1.
+var stateFromProto = map[sharedv1.ReplicaState]ReplicaState{
+	sharedv1.ReplicaState_REPLICA_STATE_UNSPECIFIED: StateActive,
+	sharedv1.ReplicaState_REPLICA_STATE_ACTIVE:      StateActive,
+	sharedv1.ReplicaState_REPLICA_STATE_PENDING:     StatePending,
+	sharedv1.ReplicaState_REPLICA_STATE_REVOKING:    StateRevoking,
 }
 
 // MaxWireRanges bounds how many ranges FromProto accepts, so a corrupt or
@@ -97,15 +120,16 @@ func FromProto(p *sharedv1.Assignment) (*Assignment, error) {
 	if len(tbl.GetReplicaSince()) != nrep {
 		return nil, fmt.Errorf("%w: %d replica tasks but %d replica since values", ErrInvalid, nrep, len(tbl.GetReplicaSince()))
 	}
-	if st := tbl.GetReplicaStates(); len(st) != 0 {
-		if len(st) != nrep {
-			return nil, fmt.Errorf("%w: %d replica tasks but %d replica states", ErrInvalid, nrep, len(st))
+	states := tbl.GetReplicaStates()
+	if len(states) != 0 {
+		if len(states) != nrep {
+			return nil, fmt.Errorf("%w: %d replica tasks but %d replica states", ErrInvalid, nrep, len(states))
 		}
-		// Only ACTIVE exists in this version. Ignoring a state that means
-		// "stop serving" would be worse than refusing the assignment, so a
-		// reader that sees a state it does not know fails static instead.
-		for i, v := range st {
-			if v != sharedv1.ReplicaState_REPLICA_STATE_UNSPECIFIED && v != sharedv1.ReplicaState_REPLICA_STATE_ACTIVE {
+		// Ignoring a state that means "stop serving" would be worse than
+		// refusing the assignment, so a reader that sees a state it does not
+		// know fails static instead.
+		for i, v := range states {
+			if _, ok := stateFromProto[v]; !ok {
 				return nil, fmt.Errorf("%w: replica %d has unsupported state %v", ErrInvalid, i, v)
 			}
 		}
@@ -115,6 +139,7 @@ func FromProto(p *sharedv1.Assignment) (*Assignment, error) {
 		Namespace:  p.GetJob().GetNamespace(),
 		JobName:    p.GetJob().GetName(),
 		Generation: p.GetGeneration(),
+		Leased:     len(states) != 0,
 		Tasks:      make(map[TaskID]Task, len(p.GetTasks())),
 		Ranges:     make([]RangeAssignment, n),
 	}
@@ -153,6 +178,9 @@ func FromProto(p *sharedv1.Assignment) (*Assignment, error) {
 				return nil, fmt.Errorf("%w: range %d replica %d since age %d exceeds generation %d", ErrInvalid, i, j, age, a.Generation)
 			}
 			reps[j] = Replica{Task: ids[ti], Since: a.Generation - age}
+			if len(states) != 0 {
+				reps[j].State = stateFromProto[states[k]]
+			}
 			k++
 		}
 		a.Ranges[i] = RangeAssignment{Start: start, Replicas: reps}
