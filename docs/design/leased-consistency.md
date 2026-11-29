@@ -371,9 +371,9 @@ task `x ≠ y` also does from `A_x`, with `max_replicas = 1`.
   fences raised after the snapshot, so a task holding a generation *inside*
   the restored history can be granted a lease that covers a range another
   task, holding a *post-snapshot* generation, still serves under a
-  pre-restore lease. What Ranger does (fix 14): a task reporting a
-  generation above the stored history gets no lease (and drops the one it
-  holds at that reply); a leader that sees it, or whose publish finds the
+  pre-restore lease. What Ranger does (fixes 14, 25): a task reporting a
+  generation above the stored history, or one whose `publish_id` the store
+  does not have, gets no lease (and drops the one it holds at that reply); a leader that sees it, or whose publish finds the
   history behind it, republishes everything `PENDING` with every fence
   raised and quarantines for one lease. What it cannot do is see the first
   window. **Operator requirement:** after restoring, keep the control plane
@@ -621,3 +621,27 @@ implementing it; the sections above are corrected:
     ignores its incarnation and a publish without the CAS; simulation faults
     for recreation with differing lease durations and old-job redelivery,
     database restore, and same-TaskID crash loops (liveness).
+25. **Found by the simulation after fix 14 (seed 15163, restore focus, all
+    switches off, operator outage honored): a start-over reused a
+    generation number.** The restored history ended at gen 35; a task held
+    old gen 48 (ACTIVE on a range) but had not yet heartbeated, so the
+    leader's high water was 47 and its start-over published *a different*
+    gen 48. The task then reported applied = 48, which is not above the
+    stored latest, got a lease with fence 48, and that lease covered the old
+    gen 48 it still held, while another task was promoted on the range.
+    "applied ≤ stored latest" does not mean the task holds stored history:
+    after a restore one generation number can name two assignments.
+    Fix: every LEASED publish mints a random 128-bit `publish_id`, carried in
+    the assignment (`Assignment.publish_id`, field 11) and stored with the
+    generation; the heartbeat reports the `publish_id` of the assignment the
+    task holds (`HeartbeatRequest.applied_publish_id`, field 13); a LEASED
+    job grants a lease only if the task holds nothing yet (applied 0) or the
+    stored generation it reports exists with that `publish_id` (an unknown or
+    pruned generation, or another id, gets a lease-less reply, on which the
+    Rangelet drops its lease). Rejected: skipping ahead by a margin on a
+    start-over — tasks may hold any number of unseen generations, so no
+    margin is safe. Assumes (part of the restore requirement) that no
+    control-plane process keeps pre-restore assignments in memory; even if
+    one replays one, the task holding it gets no lease, because its
+    `publish_id` matches nothing stored. Cost: one indexed read per
+    heartbeat of a task lagging behind the latest generation.
