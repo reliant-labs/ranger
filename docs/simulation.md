@@ -199,7 +199,9 @@ numbers):
 ## The closed loop through the real system
 
 `TestEquilibriumClosedLoop` (`task sim:e2e`; an `integration`-tagged test in
-`internal/app`, so `task test:integration` and `task ci` run it too) runs the real
+`internal/app`, so `task test:integration` and `task ci` run it too, on its own
+after the other packages: beside them it measures the runner's spare CPU rather
+than the balancer) runs the real
 control plane on embedded Postgres, with the real composition graph and API
 keys, ten real Rangelets and a real Router. A seeded Zipf generator (s = 0.9
 over 100,000 keys; the hottest key is 4.5% of load against a 10% fair share,

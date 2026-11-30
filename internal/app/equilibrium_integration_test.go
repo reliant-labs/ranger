@@ -280,8 +280,17 @@ func TestEquilibriumClosedLoop(t *testing.T) {
 		}
 		samples = append(samples, s)
 		stamps = append(stamps, time.Now())
-		t.Logf("round %2d  gen %3d  imbalance %.3f  churn %6.2f%%  tasks %2d  ranges %4d  balancer-believed %.3f (%s)  dropped %d",
-			len(samples)-1, ck.Generation(), s.Imbalance, 100*s.Churn, len(received), len(after.Ranges), after.Stats.Imbalance, after.Stats.Reason, d)
+		// sent is what the generator managed in the window, against the
+		// eqBatch*(ticks-1) a punctual ticker allows. Well below it, the
+		// runner starved the generator, and with it the heartbeats the
+		// balancer measures by: read a failure in such rounds as the
+		// runner's, not the balancer's.
+		sent := d
+		for _, n := range received {
+			sent += n
+		}
+		t.Logf("round %2d  gen %3d  imbalance %.3f  churn %6.2f%%  tasks %2d  ranges %4d  balancer-believed %.3f (%s)  dropped %d  sent %d of at most %d",
+			len(samples)-1, ck.Generation(), s.Imbalance, 100*s.Churn, len(received), len(after.Ranges), after.Stats.Imbalance, after.Stats.Reason, d, sent, eqBatch*(ticks-1))
 	}
 
 	// Sample 0: the initial state under the bootstrap split, measured over a

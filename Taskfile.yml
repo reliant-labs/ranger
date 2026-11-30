@@ -255,7 +255,23 @@ tasks:
       # therefore excluded from `task test`. They typically need a real
       # database / running infra (see docker-compose.yml). -timeout=10m gives
       # heavy DB-backed scenarios room while still surfacing hangs.
-      - "{{.SLOT}} go test {{.GOTESTRACE}} -tags=integration -count=1 -timeout=10m {{if .CLI_ARGS}}{{.CLI_ARGS}}{{else}}./...{{end}}"
+      #
+      # The closed-loop equilibrium test (CLOSED_LOOP) runs on its own, after
+      # everything else. It drives a fixed wall-clock request rate through
+      # ten Rangelets and the control plane in one process and judges what
+      # the tasks actually received, so it measures the balancer only while
+      # its generator and heartbeats get the CPU they ask for. Inside the
+      # `./...` run it shared the cores with the other packages' binaries
+      # and their compilation (the lease simulation, the balancer sims, the
+      # store suite): on a 4-vCPU runner that starved it into failing on
+      # base and v0.2 alike, and pinned to 4 cores beside those packages it
+      # passed 7 of 22 runs against 73 of 75 alone. A scoped run (`--` args)
+      # runs exactly what it names, as before.
+      - "{{.SLOT}} go test {{.GOTESTRACE}} -tags=integration -count=1 -timeout=10m {{if .CLI_ARGS}}{{.CLI_ARGS}}{{else}}-skip '{{.CLOSED_LOOP}}' ./...{{end}}"
+      - cmd: "{{.SLOT}} go test {{.GOTESTRACE}} -tags=integration -count=1 -timeout=10m -run '{{.CLOSED_LOOP}}' ./internal/app/"
+        if: '[ -z "{{.CLI_ARGS}}" ]'
+    vars:
+      CLOSED_LOOP: "^TestEquilibriumClosedLoop$"
 
   test:e2e:
     # `--` args replace the default `./e2e/...`, same as `task test`, so
