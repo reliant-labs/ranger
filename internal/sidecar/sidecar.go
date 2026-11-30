@@ -571,8 +571,17 @@ func (d *drainer) run() {
 	if cfg.DrainTimeout <= 0 {
 		return
 	}
+	// WaitReleased answers "released" before the first assignment arrives,
+	// and registration (which is all /readyz waits for) can precede it: a
+	// shutdown in that gap would take an unknown ownership for "everything
+	// moved away" and linger behind a release that never happened. So the
+	// first assignment is waited for too, inside the same DrainTimeout; if it
+	// never comes, that is a drain timeout like any other.
 	waitCtx, stopWaiting := context.WithTimeout(ctx, cfg.DrainTimeout)
-	err := d.sl.WaitReleased(waitCtx)
+	err := d.sl.Ready(waitCtx)
+	if err == nil {
+		err = d.sl.WaitReleased(waitCtx)
+	}
 	stopWaiting()
 	if err != nil {
 		d.timedOut = true

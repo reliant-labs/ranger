@@ -301,6 +301,31 @@ func TestShutdownGivesUpWaitingAfterDrainTimeout(t *testing.T) {
 	}
 }
 
+// Registration (all /readyz waits for) can come before the first assignment.
+// A shutdown in that gap knows nothing about what the task owns, so it must
+// not read the empty view as "every range moved away" and linger: it waits
+// for an assignment within DrainTimeout like any release, and skips the
+// linger when none comes. This was the race behind an intermittent hang of
+// TestShutdownGivesUpWaitingAfterDrainTimeout, made deterministic here by
+// never publishing an assignment at all.
+func TestShutdownBeforeFirstAssignmentDoesNotLinger(t *testing.T) {
+	srv := rangertest.New(t) // nothing published: the view stays empty
+	h := run(t, srv, func(c *sidecar.Config) {
+		c.DrainTimeout = 100 * time.Millisecond
+		c.Linger = time.Hour // must be skipped: no release was ever seen
+	})
+	wait(t, "/readyz 200", func() bool { return h.readyz(t) == http.StatusOK })
+	if err := h.stop(t); err != nil {
+		t.Fatalf("Run = %v, want nil", err)
+	}
+	if got := h.logs.count("all ranges moved away"); got != 0 {
+		t.Fatalf("logged a release %d times with no assignment ever received", got)
+	}
+	if n := len(srv.Deregistrations()); n != 1 {
+		t.Fatalf("deregistrations = %d, want 1", n)
+	}
+}
+
 func TestSupersededExitsWithErrorAndDoesNotDeregister(t *testing.T) {
 	srv := rangertest.New(t)
 	srv.Publish(rangertest.Even(1, 1, "t1"))
@@ -521,6 +546,9 @@ func TestDrainEndpointReports504WhenRangesAreNotReleased(t *testing.T) {
 
 func TestDrainEndpointBeforeRegistrationReturnsAtOnce(t *testing.T) {
 	srv := rangertest.New(t)
+	// The task serves nothing, so the final shutdown's drain is released at
+	// once (with no assignment at all it would wait out DrainTimeout).
+	srv.Publish(rangertest.Even(1, 1, "other"))
 	app := newApp(t, false)
 	h := run(t, srv, func(c *sidecar.Config) {
 		c.AppReadyURL = app.URL
