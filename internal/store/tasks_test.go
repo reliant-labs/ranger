@@ -304,3 +304,54 @@ func TestDeleteStaleTasks(t *testing.T) {
 		t.Errorf("HeartbeatAge = %v", tasks[0].HeartbeatAge)
 	}
 }
+
+func TestHeartbeatCapsLoadRowsPerTask(t *testing.T) {
+	h := newHarness(t)
+	job := h.seedJob(t, "", "kv", "")
+	in := store.HeartbeatInput{TaskID: "pod-0", Incarnation: "a"}
+	other := store.HeartbeatInput{TaskID: "pod-1", Incarnation: "a"}
+	base := time.Now().Add(-time.Hour)
+
+	// 1,000 non-overlapping forward windows from one task: each is a new
+	// row, none supersedes another, and without a cap all would stay for
+	// the whole retention.
+	const sent = 1000
+	for i := range sent {
+		end := base.Add(time.Duration(i+1) * 2 * time.Second)
+		if _, err := h.st.Heartbeat(h.ctx, job, in, reportAt(1, end, time.Second, float64(i))); err != nil {
+			t.Fatalf("window %d: %v", i, err)
+		}
+	}
+	if _, err := h.st.Heartbeat(h.ctx, job, other, reportAt(1, base, time.Second, 5)); err != nil {
+		t.Fatal(err)
+	}
+
+	// load_report_max_age defaults to 5m and the floor is one report a
+	// second: 300 rows.
+	const keep = 300
+	reports, err := h.st.ListLoadReports(h.ctx, job, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mine, theirs []float64
+	for _, r := range reports {
+		v := r.Report.GetRanges()[0].GetLoad()
+		switch r.TaskID {
+		case "pod-0":
+			mine = append(mine, v)
+		case "pod-1":
+			theirs = append(theirs, v)
+		}
+	}
+	if len(mine) != keep {
+		t.Fatalf("pod-0 rows = %d, want the cap of %d", len(mine), keep)
+	}
+	for i, v := range mine {
+		if want := float64(sent - keep + i); v != want {
+			t.Fatalf("pod-0 kept row %d has load %v, want %v (the newest %d windows)", i, v, want, keep)
+		}
+	}
+	if len(theirs) != 1 || theirs[0] != 5 {
+		t.Errorf("another task's rows were trimmed: %v", theirs)
+	}
+}

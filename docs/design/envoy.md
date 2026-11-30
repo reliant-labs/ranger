@@ -395,6 +395,10 @@ K = min(ceil(load_report_max_age / 1s), 600) = 300 by default — sized for a
 reporter at 1 report/s, five times the default cadence, so even that keeps
 a full retention, and capped so a long retention cannot grow the table.
 `ListRouterLoadReports` reads at most `max_load_reporters × K` rows.
+`task_load_reports` is capped the same way, per task: the heartbeat
+path's insert is followed, in the same transaction, by the same newest-K
+trim (`(job_id, task_id)`; the table's key has no incarnation), with the
+same K. `report_interval` is the job's heartbeat interval (no new setting).
 `loadreport.Validate`, shared with heartbeats, rejects windows shorter
 than 100ms (the smallest legitimate window is one report interval, at
 least hundreds of ms; clients carry a shorter window, from a flush right
@@ -403,14 +407,6 @@ ahead of the server clock. Reports for jobs whose `load_source` is not
 `router` are validated and acknowledged but not stored (counted as
 `source="ignored"`), so a proxy key cannot fill the table for a job that
 never reads it.
-
-**Known gap (integration with the leases branch):** `task_load_reports`
-has no per-task row cap yet. The heartbeat path (`internal/store/tasks.go`,
-rewritten on the leases branch, so not touched here) still prunes only by
-window overlap and age; it needs the same newest-K trim in the insert's
-transaction. The window floor and future check already apply to heartbeats
-through the shared validator, so only the row cap is missing.
-`report_interval` is the job's heartbeat interval (no new setting).
 
 **Load source `router`.** Selected with `JobSpec.load_source: "router"`. It
 applies the rangelet source's window algorithm unchanged — per-reporter clock

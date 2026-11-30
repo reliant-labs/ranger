@@ -202,7 +202,8 @@ true`). Do not add the header as an OverrideHost source.
   (counted as `source="ignored"`). Each reporter incarnation keeps at most
   its newest 300 windows; windows shorter than 100ms and a `window_end` more
   than 5 minutes ahead of the server's clock are refused (the same rules
-  apply to task heartbeats).
+  apply to task heartbeats: `task_load_reports` also keeps at most its newest
+  300 windows per task, sized from `load_report_max_age`).
 - **`ranger sidecar`'s `/drain` only answers loopback or the pod's own IP** by default
   (`--drain-allow-remote` opens it, e.g. for a kubelet `httpGet` hook; then
   restrict the port with a NetworkPolicy), since anyone who can call it can

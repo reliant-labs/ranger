@@ -53,6 +53,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `LoadService.ReportLoad`, the `proxy` API key role, table
   `router_load_reports` (`ranger.max_load_reporters`) and the `router` load
   source: load measured by routers and proxies, summed across reporters.
+  Both `router_load_reports` and `task_load_reports` keep only the newest
+  `min(ceil(load_report_max_age / 1s), 600)` windows (300 by default) per
+  reporter incarnation and per task respectively, so a reporter sending
+  non-overlapping windows cannot grow either table for the whole retention.
 - `routing.Config.ReportLoad` and `Router.RecordLoad`/`RecordLoadString`/
   `RecordLoadKey`/`FlushLoad`: any Go Router can feed the `router` load source.
 - `ranger sidecar`: a heartbeat-only Rangelet for an unmodified app, with

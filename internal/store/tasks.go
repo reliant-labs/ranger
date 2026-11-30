@@ -242,6 +242,18 @@ func (s *service) Heartbeat(ctx context.Context, jobID string, in HeartbeatInput
 			if err != nil {
 				return err
 			}
+			// Keep the task's newest maxLoadReportRows windows (the same
+			// bound router reports get): a task sending non-overlapping
+			// forward windows adds a row per heartbeat, and nothing else
+			// prunes them until they age out. A statement after the
+			// insert, on rows of the task whose row this transaction
+			// already holds: no new lock order.
+			if _, err := s.deps.DB.Exec(ctx, `DELETE FROM task_load_reports WHERE job_id = $1 AND task_id = $2
+				AND window_end < (SELECT window_end FROM task_load_reports WHERE job_id = $1 AND task_id = $2
+					ORDER BY window_end DESC LIMIT 1 OFFSET $3::int)`,
+				jobID, in.TaskID, s.maxLoadReportRows()-1); err != nil {
+				return err
+			}
 		}
 		return nil
 	})

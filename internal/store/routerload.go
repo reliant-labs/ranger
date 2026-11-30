@@ -48,7 +48,8 @@ func (s *service) maxLoadReporters() int {
 	return DefaultMaxLoadReporters
 }
 
-// maxLoadReportRows is how many windows one reporter incarnation keeps:
+// maxLoadReportRows is how many windows one reporter incarnation (or, for
+// Heartbeat, one task) keeps:
 // load_report_max_age at one report per minLoadReportInterval, capped at
 // maxLoadReportRowsLimit (300 for the 5m default). A reporter sending
 // non-overlapping forward windows adds a row per call, so without this the
