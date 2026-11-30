@@ -12,6 +12,9 @@
 //  2. Optional gate: with Config.AppReadyURL the sidecar does not Start (so
 //     does not register, so receives no ranges) until the app answers 2xx
 //     there. Traffic is therefore never routed to a task that cannot serve.
+//     2b. LEASED refusal: before registering, the sidecar reads the job's
+//     consistency mode (JobsService.GetJobStatus) and refuses a LEASED job
+//     with ErrLeasedJob. See "LEASED jobs" below.
 //  3. Steady state: heartbeats and the assignment watch run inside the
 //     Rangelet. /healthz is 200 for as long as Run is alive; /readyz is 200
 //     only while the task is registered AND (if gated) the app is ready, so a
@@ -85,6 +88,19 @@
 // scratch once the app is back. (A Rangelet cannot un-drain, which is why
 // the sidecar exits rather than lingering half-drained.)
 //
+// LEASED jobs:
+//
+// A LEASED job promises each range an exclusive owner: a task serves a key
+// only while its Rangelet holds a lease and Owns/WaitOwns say so. The sidecar
+// runs a Rangelet for an application that never asks it anything, so the app
+// cannot check Owns or stop serving when a lease lapses. A sidecar-backed
+// task would hold leases on the app's behalf while ignoring them, a false
+// guarantee, so `ranger sidecar` refuses LEASED jobs: Run returns ErrLeasedJob
+// before registering anything, and exits the same way if the job turns out to
+// be LEASED after registration (deleted and recreated under the same name).
+// Envoy-only deployments (ext_proc plus sidecar) get EVENTUAL affinity; a
+// LEASED job needs the Go SDK inside the app.
+//
 // If Ranger reports that a newer process registered under this task ID the
 // sidecar returns an error wrapping rangelet.ErrSuperseded at once — no drain
 // (there is nothing to hand off) and no deregistration (it would evict the
@@ -107,8 +123,15 @@ import (
 	"sync/atomic"
 	"time"
 
+	connect "connectrpc.com/connect/v2"
+	"connectrpc.com/connect/v2/connecthttp"
+
 	"github.com/reliant-labs/forge/pkg/observe"
 
+	jobsv1 "github.com/reliant-labs/ranger/gen/services/jobs/v1"
+	"github.com/reliant-labs/ranger/gen/services/jobs/v1/jobsv1connect"
+	sharedv1 "github.com/reliant-labs/ranger/gen/shared/v1"
+	"github.com/reliant-labs/ranger/pkg/keyspace"
 	"github.com/reliant-labs/ranger/pkg/rangelet"
 	"github.com/reliant-labs/ranger/pkg/rangerclient"
 )
@@ -116,6 +139,16 @@ import (
 // ErrAppUnready is returned by Run when the app stayed unready for longer than
 // Config.AppUnreadyDrain and the sidecar drained and deregistered itself.
 var ErrAppUnready = errors.New("sidecar: application stayed unready; drained and exiting")
+
+// ErrLeasedJob is returned by Run when the job is LEASED. The sidecar cannot
+// give an application that does not check Owns the exclusive ownership a
+// LEASED job promises, so it never registers for one (and leaves at once if
+// the job becomes one).
+var ErrLeasedJob = errors.New("sidecar: refusing a LEASED job")
+
+// ErrJobAccess is wrapped by the errors of a job check that no retry can fix:
+// the API key is missing, wrong or not valid for the job. Run returns it.
+var ErrJobAccess = errors.New("sidecar: the API key cannot read the job")
 
 // Defaults for zero Config values.
 const (
@@ -126,6 +159,15 @@ const (
 	closeTimeout = 10 * time.Second
 	// healthShutdownTimeout bounds closing the health listener.
 	healthShutdownTimeout = 2 * time.Second
+	// checkJobTimeout bounds one consistency check (and is the default HTTP
+	// client's timeout for it).
+	checkJobTimeout = 10 * time.Second
+	// statusReadMax bounds the GetJobStatus response (it lists every task).
+	statusReadMax = 16 << 20
+	// leasedRecheck is the backstop interval of the post-registration LEASED
+	// check; the OnChange callback is the prompt path. One atomic load per
+	// tick.
+	leasedRecheck = 5 * time.Second
 	// probeBodyLimit caps how much of a readiness response is read, so a
 	// chatty endpoint cannot hold the connection open or cost memory.
 	probeBodyLimit = 64 << 10
@@ -187,6 +229,13 @@ type Config struct {
 	// HealthListener, if non-nil, is used instead of listening on
 	// HealthAddr. Run closes it. Tests use it to learn the port.
 	HealthListener net.Listener
+
+	// CheckJob reports whether the job is LEASED. Nil uses
+	// JobsService.GetJobStatus on Target with APIKey (and Rangelet's
+	// HTTPClient, if set). An error wrapping ErrJobAccess ends Run; any other
+	// error is retried with the Rangelet's backoff. It is the seam tests
+	// use to stand in for the control plane.
+	CheckJob func(ctx context.Context) (leased bool, err error)
 
 	// Rangelet customizes the underlying client (backoff, HTTP client). Its
 	// Target, APIKey, Job, Logger, TaskID, Address, Capacity, Zone and
@@ -298,6 +347,42 @@ func Run(ctx context.Context, cfg Config, log *slog.Logger) error {
 		}
 	}
 
+	// Never register for a LEASED job: see the package comment.
+	check := cfg.CheckJob
+	if check == nil {
+		check = newJobCheck(cfg)
+	}
+	label := cfg.Namespace + "/" + cfg.Name
+	if cfg.Namespace == "" {
+		label = "default/" + cfg.Name
+	}
+	leased, err := checkConsistency(ctx, check, cfg.Rangelet.Backoff, label, log)
+	switch {
+	case ctx.Err() != nil:
+		log.InfoContext(ctx, "stopped before the job's consistency was checked; nothing was registered")
+		return nil
+	case err != nil:
+		return fmt.Errorf("sidecar: check job %s: %w", label, err)
+	case leased:
+		return leasedError(label)
+	}
+
+	// The Rangelet reports a LEASED assignment through OnChange (the first
+	// assignment always calls it); leasedSeen turns that into a stop. The
+	// ticker below is a backstop for a change that moves no range.
+	leasedSeen := make(chan struct{}, 1)
+	noteLeased := func() {
+		if sl.Leased() {
+			select {
+			case leasedSeen <- struct{}{}:
+			default:
+			}
+		}
+	}
+	defer sl.OnChange(func(_, _ []keyspace.Range) { noteLeased() })()
+	recheck := time.NewTicker(leasedRecheck)
+	defer recheck.Stop()
+
 	// ctx is only the shutdown signal. The Rangelet must outlive it: a drain
 	// needs the DRAINING heartbeats and the assignment stream that moves the
 	// ranges away, both of which Start's context would stop.
@@ -314,25 +399,39 @@ func Run(ctx context.Context, cfg Config, log *slog.Logger) error {
 	}()
 
 	var cause error
-	select {
-	case <-sl.Done():
-		if err := sl.Err(); err != nil {
+	for {
+		select {
+		case <-recheck.C:
+			noteLeased()
+			continue
+		case <-leasedSeen:
+			// Nothing this task serves is exclusive, so there is nothing to
+			// hand off: leave at once, without the drain and linger.
+			log.ErrorContext(ctx, "the job is LEASED; deregistering", "job", label)
 			stopMon()
 			st.stopping.Store(true)
-			// No drain (nothing to hand off) and Close skips deregistering, so
-			// the newer incarnation is not disturbed.
-			stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), closeTimeout)
-			defer cancel()
-			_ = sl.Close(stopCtx)
-			return fmt.Errorf("sidecar: task %q: %w", cfg.TaskID, err)
+			deregister(context.WithoutCancel(ctx), sl, log)
+			return leasedError(label)
+		case <-sl.Done():
+			if err := sl.Err(); err != nil {
+				stopMon()
+				st.stopping.Store(true)
+				// No drain (nothing to hand off) and Close skips deregistering, so
+				// the newer incarnation is not disturbed.
+				stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), closeTimeout)
+				defer cancel()
+				_ = sl.Close(stopCtx)
+				return fmt.Errorf("sidecar: task %q: %w", cfg.TaskID, err)
+			}
+			// Done without Err means Close ran, which only this function does.
+			return errors.New("sidecar: rangelet stopped unexpectedly")
+		case <-unready:
+			log.WarnContext(ctx, "application has been unready too long; draining", "limit", cfg.AppUnreadyDrain)
+			cause = ErrAppUnready
+		case <-ctx.Done():
+			log.InfoContext(ctx, "shutdown requested; draining")
 		}
-		// Done without Err means Close ran, which only this function does.
-		return errors.New("sidecar: rangelet stopped unexpectedly")
-	case <-unready:
-		log.WarnContext(ctx, "application has been unready too long; draining", "limit", cfg.AppUnreadyDrain)
-		cause = ErrAppUnready
-	case <-ctx.Done():
-		log.InfoContext(ctx, "shutdown requested; draining")
+		break
 	}
 
 	st.stopping.Store(true)
@@ -340,6 +439,78 @@ func Run(ctx context.Context, cfg Config, log *slog.Logger) error {
 	<-dr.start()
 	deregister(context.WithoutCancel(ctx), sl, log)
 	return cause
+}
+
+func leasedError(label string) error {
+	return fmt.Errorf("%w: job %s is LEASED; ranger sidecar cannot provide exclusive ownership for an app that does not check Owns "+
+		"— use the Go SDK (rangelet) in the app, or make the job EVENTUAL", ErrLeasedJob, label)
+}
+
+// checkConsistency asks check whether the job is LEASED until it gets an
+// answer. An error wrapping ErrJobAccess is final; any other (the control
+// plane unreachable or overloaded, the job not created yet) is logged and
+// retried with the Rangelet's backoff, so the sidecar neither registers
+// blind nor crash-loops. It returns early with ctx's error when ctx ends.
+func checkConsistency(ctx context.Context, check func(context.Context) (bool, error), backoff rangerclient.Backoff, label string, log *slog.Logger) (bool, error) {
+	for attempt := 0; ; attempt++ {
+		leased, err := check(ctx)
+		if err == nil {
+			return leased, nil
+		}
+		if ctx.Err() != nil {
+			return false, ctx.Err()
+		}
+		if errors.Is(err, ErrJobAccess) {
+			return false, err
+		}
+		delay := backoff.Delay(attempt)
+		log.WarnContext(ctx, "cannot read the job's consistency mode yet; not registering", "job", label, "err", err, "retry_in", delay)
+		t := time.NewTimer(delay)
+		select {
+		case <-t.C:
+		case <-ctx.Done():
+			t.Stop()
+			return false, ctx.Err()
+		}
+	}
+}
+
+// newJobCheck returns the default Config.CheckJob: one
+// JobsService.GetJobStatus call, which every key that can follow a job may
+// make, reading the job's consistency mode off the returned spec.
+// Unauthenticated and PermissionDenied wrap ErrJobAccess.
+func newJobCheck(cfg Config) func(context.Context) (bool, error) {
+	hc := cfg.Rangelet.HTTPClient
+	if hc == nil {
+		hc = observe.NewHTTPClient(observe.HTTPClientOptions{Timeout: checkJobTimeout})
+	}
+	var interceptors []connect.ClientInterceptor
+	if cfg.APIKey != "" {
+		interceptors = append(interceptors, func(next connect.ClientFunc) connect.ClientFunc {
+			return func(ctx context.Context, spec connect.Spec) (connect.ClientStream, error) {
+				if info, ok := connect.CallInfoForClientContext(ctx); ok {
+					info.RequestHeader().Set(rangerclient.APIKeyHeader, cfg.APIKey)
+				}
+				return next(ctx, spec)
+			}
+		})
+	}
+	client := jobsv1connect.NewJobsServiceClient(connect.NewClient(
+		connecthttp.NewTransport(hc, cfg.Target, connecthttp.WithReadMaxBytes(statusReadMax)), interceptors...))
+	ref := &sharedv1.JobRef{Namespace: cfg.Namespace, Name: cfg.Name}
+	return func(ctx context.Context) (bool, error) {
+		ctx, cancel := context.WithTimeout(ctx, checkJobTimeout)
+		defer cancel()
+		resp, err := client.GetJobStatus(ctx, &jobsv1.GetJobStatusRequest{Job: ref})
+		if err != nil {
+			switch connect.CodeOf(err) {
+			case connect.CodeUnauthenticated, connect.CodePermissionDenied:
+				return false, fmt.Errorf("%w: %w", ErrJobAccess, err)
+			}
+			return false, err
+		}
+		return resp.GetJob().GetSpec().GetConsistency() == sharedv1.ConsistencyMode_CONSISTENCY_MODE_LEASED, nil
+	}
 }
 
 // drainer is the shared drain: Drain, wait for the ranges to be released,

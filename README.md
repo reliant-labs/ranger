@@ -140,13 +140,28 @@ protobuf payloads are unchanged.
   hot-range splits) and a `uniform` baseline; deterministic and unit-tested in a
   simulator (`pkg/balancer/sim`, `ranger sim`) that measures rounds to
   equilibrium for any load skew ([docs/simulation.md](docs/simulation.md))
-- Eventual consistency, as Slicer's production default, or leased consistency (at most `max_replicas` owners per key, with two-phase moves) per job
+- Eventual consistency, as Slicer's production default
 - Fail-static Router and Rangelet; heartbeat membership; graceful drain
 - Load reporting from servers (any unit you choose), per range
 - Replica lists per range on the wire (`min_replicas`/`max_replicas`)
 - `since`-generation continuity handles for safe externalization
 - Go SDK; Postgres store; API-key auth; per-job leader election with fencing
 - Connect/gRPC API: any language can call it, though only Go has an SDK
+
+**v0.2 — leased consistency** ([concepts](docs/concepts.md#consistency-mode), [design](docs/design/leased-consistency.md)):
+
+- `CONSISTENCY_MODE_LEASED` per job: at most `max_replicas` tasks serve a key at
+  any instant, through per-task leases renewed by heartbeats and two-phase
+  moves (`PENDING` → `ACTIVE`, `ACTIVE` → `REVOKING`); no lock service and no
+  per-key leases
+- `Rangelet.WaitOwns`, lease-aware `Owns`/`Handle`, and fencing tokens
+  (`Handle.Token`) for side effects that must be exclusive across a process pause
+- Routers send a range's traffic to its `ACTIVE` replicas, or to the incoming
+  `PENDING` one during a handoff, never to a `REVOKING` one
+- Checked by a lease simulator (`internal/leasesim`) and a real-binary e2e
+  test of crash, stall and rolling-restart handoffs
+- Needs the app to check `Owns`: an app behind `ranger sidecar` cannot, so the
+  sidecar refuses LEASED jobs and Envoy-only deployments get eventual affinity
 
 **v0.2 — Ranger behind Envoy, with no code in the app** ([docs/envoy.md](docs/envoy.md)):
 

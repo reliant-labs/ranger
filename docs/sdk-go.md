@@ -295,6 +295,12 @@ refuses. A v0.1 Rangelet can neither register nor decode a LEASED assignment
 (it fails static on whatever it held before), and a v0.1 Router cannot route
 the job at all.
 
+**The application must check `Owns`.** The guarantee holds only for code that
+asks the Rangelet before acting on a key (`Owns`, `Handle`, `WaitOwns`). There
+is no LEASED mode for an app that does not link the SDK: `ranger sidecar`
+refuses LEASED jobs ([Envoy](envoy.md#2-run-a-sidecar-beside-each-replica)),
+and an Envoy-only deployment gets EVENTUAL affinity.
+
 **`Owns` and `Handle` are true only while the task may actually serve.** In a
 LEASED job that means all of: the replica is `ACTIVE` (not `PENDING` or
 `REVOKING`); the assignment names _this process's own incarnation_ (a restarted

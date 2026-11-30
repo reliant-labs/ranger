@@ -66,6 +66,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `RecordLoadKey`/`FlushLoad`: any Go Router can feed the `router` load source.
 - `ranger sidecar`: a heartbeat-only Rangelet for an unmodified app, with
   readiness gating (`--app-ready-url`) and drain-on-SIGTERM.
+  It refuses LEASED jobs: before registering it reads the job's consistency
+  (`JobsService.GetJobStatus`) and exits non-zero with `ErrLeasedJob`, since an
+  unmodified app cannot check `Owns` and would hold leases it ignores; an
+  unreadable job is retried with backoff and never registered blind, and a
+  sidecar whose job turns LEASED later deregisters and exits without draining.
+  Envoy-only deployments (`ranger extproc` + `ranger sidecar`) get EVENTUAL
+  affinity; `ranger extproc` still routes LEASED jobs whose backends embed the
+  Rangelet.
 - Helm: `extproc.enabled` deploys `ranger extproc`; `deploy/kcl` declares the
   `extproc` workload.
 - `examples/envoy`: Envoy v1.40.2, extproc, three unmodified backends with

@@ -345,6 +345,15 @@ when two owners would corrupt state: a single-writer log, a counter held in
 memory, a lock or leader per key. The full mechanism and safety argument are in
 [`design/leased-consistency.md`](design/leased-consistency.md).
 
+**LEASED needs the application to check `Owns`.** The guarantee is only as
+strong as the check: the task must ask its Rangelet (`Owns`, `Handle`,
+`WaitOwns`) before acting on a key. An application that cannot, because it
+does not link the SDK, cannot use a LEASED job. `ranger sidecar` (membership
+for an unmodified app, see [Envoy](envoy.md)) therefore **refuses LEASED
+jobs**, and an Envoy-only deployment (`ranger extproc` + `ranger sidecar`)
+gets EVENTUAL affinity. `ranger extproc` can still route a LEASED job whose
+backends embed the Rangelet.
+
 ### How it works
 
 Three things combine. **Per-task leases** are granted by heartbeats: each

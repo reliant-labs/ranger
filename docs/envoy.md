@@ -140,6 +140,39 @@ SIGTERM to the sidecar runs the same sequence.
 An app that turns unready after registering fails the sidecar's `/readyz` but
 is not drained, so a blip does not move its ranges.
 
+**LEASED jobs.** A [LEASED](concepts.md#consistency-mode) job promises each key
+one exclusive owner, but only an app that checks `Owns` (or `WaitOwns`) before
+acting on a key can keep that promise. The sidecar's Rangelet cannot check for
+an app that never asks it, and would hold leases on behalf of an app that
+ignores them: a false guarantee. So **`ranger sidecar` refuses LEASED jobs**.
+Before registering it reads the job's consistency mode (a
+`JobsService.GetJobStatus` call, which the sidecar's `dataplane` key may make)
+and, if the job is LEASED, exits non-zero with `ErrLeasedJob`:
+
+```
+sidecar: refusing a LEASED job: job default/kvcache is LEASED; ranger sidecar
+cannot provide exclusive ownership for an app that does not check Owns — use
+the Go SDK (rangelet) in the app, or make the job EVENTUAL
+```
+
+It never registers, so no ranges are assigned to the task. If the job is
+unreadable (not created yet, control plane down) the sidecar does not register
+blind and does not crash-loop: it logs and retries with backoff until it can
+read the job or is stopped. A key that is not valid for the job (401/403) is a
+configuration error and exits at once. If a registered sidecar finds its job
+turned LEASED (deleted and recreated under the same name), it deregisters and
+exits without a drain.
+
+**What Envoy-only deployments get.** `ranger extproc` plus `ranger sidecar` is
+**EVENTUAL affinity**: requests for a key are steered to its owner, and during
+a handoff two replicas may briefly both serve it. `ranger extproc` itself can
+route a LEASED job whose backends embed the Rangelet (the Go SDK): it routes to
+the key's ACTIVE replicas, else its PENDING ones, and never to REVOKING ones.
+Requests for a range mid-handoff therefore go to its incoming (PENDING) task,
+which waits out the handoff (`rangelet.WaitOwns`); a REVOKING replica is never
+named in the destination, not even as a failover endpoint.
+The exclusivity then comes from the backends' `Owns` checks, not from Envoy.
+
 ## 3. Run ranger extproc
 
 The route table says which jobs to follow and, per route, where the key is:

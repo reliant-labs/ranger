@@ -23,6 +23,15 @@ the wire.
 - Per-key leases. Slicer rejected them (a lease manager scaling with key
   count); so do we.
 - A separate lock service. Postgres is still the only dependency.
+- LEASED for applications that do not check `Owns`. The guarantee is
+  delivered by the server's own `Owns`/`WaitOwns` checks; nothing in front of
+  the app can supply it. `ranger sidecar` (a Rangelet run for an unmodified
+  app) therefore refuses LEASED jobs (`ErrLeasedJob`, before registering; also
+  on a LEASED assignment after registration), and Envoy-only deployments get
+  EVENTUAL affinity. `ranger extproc` routes LEASED jobs whose backends embed
+  the Rangelet: ACTIVE replicas, else PENDING, never REVOKING. Rejected:
+  letting the sidecar hold leases for an app that ignores them (exclusivity
+  claimed, not provided; see `design/envoy.md`, Decision 7).
 - Fail static for servers. A LEASED task that cannot renew its lease stops
   serving after the lease runs out. This is the price of exclusivity, the
   same one Slicer pays (it keeps leases alive through Chubby, a separately

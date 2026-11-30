@@ -204,6 +204,12 @@ true`). Do not add the header as an OverrideHost source.
   than 5 minutes ahead of the server's clock are refused (the same rules
   apply to task heartbeats: `task_load_reports` also keeps at most its newest
   300 windows per task, sized from `load_report_max_age`).
+- **`ranger sidecar` never registers for a LEASED job or one it cannot
+  read.** An app behind the sidecar does not check `Owns`, so it cannot
+  provide the exclusive ownership a LEASED job promises; the sidecar checks
+  the job's consistency with `GetJobStatus` (its `dataplane` key may) and
+  exits on LEASED, or at once on a 401/403, so a misconfigured sidecar cannot
+  claim ownership it cannot honor.
 - **`ranger sidecar`'s `/drain` only answers loopback or the pod's own IP** by default
   (`--drain-allow-remote` opens it, e.g. for a kubelet `httpGet` hook; then
   restrict the port with a NetworkPolicy), since anyone who can call it can

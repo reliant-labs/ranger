@@ -74,6 +74,7 @@ func run(t *testing.T, srv *rangertest.Server, mod func(*sidecar.Config)) *harne
 		Capacity:       2,
 		Zone:           "z1",
 		Labels:         map[string]string{"app": "cache"},
+		CheckJob:       func(context.Context) (bool, error) { return false, nil }, // rangertest serves no JobsService
 		HealthListener: l,
 		Rangelet:       rangelet.Config{Config: rangerclient.Config{Backoff: rc.Backoff}},
 	}

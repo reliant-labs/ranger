@@ -480,6 +480,25 @@ beside it:
   sustained outage, so a supervisor restarts it cleanly (a Rangelet cannot
   un-drain).
 
+- **LEASED jobs are refused.** Before registering, the sidecar reads the
+  job's consistency mode (`JobsService.GetJobStatus`, readable by the
+  `dataplane` key) and exits non-zero with `ErrLeasedJob` for a LEASED job;
+  an unreadable job is retried with the Rangelet's backoff (never registered
+  blind), a key that cannot read it exits. As defense in depth, a registered
+  sidecar whose assignment turns LEASED (job deleted and recreated under the
+  same name) deregisters and exits without the drain and linger, since
+  nothing it serves is exclusive. Why: a LEASED job's guarantee is that a
+  task serves a key only while its Rangelet says `Owns`; the sidecar's
+  Rangelet answers no one, because the unmodified app never asks. Rejected:
+  letting the sidecar hold leases for an app that ignores them. The control
+  plane would then treat the task as an exclusive owner and fence the
+  previous one off the range, while the app kept serving every key it was
+  sent, including through a lapsed lease or a REVOKING handoff: exclusivity
+  is claimed and not provided, which is worse than not claiming it (the
+  operator believes in a guarantee that is not there). Envoy-only
+  deployments therefore get EVENTUAL affinity; `ranger extproc` itself still
+  routes LEASED jobs whose backends embed the Rangelet.
+
 Kubernetes-native membership (EndpointSlices) remains on the roadmap; it
 would make the sidecar unnecessary on Kubernetes but not elsewhere.
 

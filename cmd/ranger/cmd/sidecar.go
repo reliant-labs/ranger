@@ -100,6 +100,10 @@ POST /drain on --health-addr (loopback only unless --drain-allow-remote): it
 blocks until the ranges moved away and the linger is over. SIGTERM then only
 deregisters. See the internal/sidecar package documentation.
 
+Refuses LEASED jobs: an app that does not check Owns cannot get the exclusive
+ownership they promise, so the sidecar exits non-zero before registering (use
+the Go SDK in the app, or an EVENTUAL job).
+
 Exits non-zero if a newer process registered under the same task ID.`,
 		Example: `  RANGER_API_KEY=... ranger sidecar --ranger https://ranger:8080 --job cache \
       --address "$POD_IP:8080" --app-ready-url http://localhost:8080/healthz`,
