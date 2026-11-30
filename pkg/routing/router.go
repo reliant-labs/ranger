@@ -23,13 +23,42 @@
 // long as the process lives. Routing is advisory — a stale route at worst
 // reaches a task that no longer owns the key, which the task (via
 // rangelet.Owns) can bounce. A Router is safe for concurrent use.
+//
+// # Reporting load
+//
+// A job whose servers run no Rangelet, or whose proxies see the traffic, can
+// have its load measured where requests are routed: set Config.ReportLoad,
+// call RecordLoad (or RecordLoadString, RecordLoadKey) once per request with
+// the request's key and cost, and the Router reports the per-range load to
+// Ranger every report interval (the server announces it; Config.ReportInterval
+// overrides it). The job selects those reports with
+// `load_source: "router"`, and the API key needs the "proxy" role
+// (`ranger apikey create --role proxy`). Every Router of a job — each Envoy
+// replica, each SDK client — reports its own share and Ranger sums them, so
+// give each one a distinct Config.ReporterID (the hostname by default).
+//
+//	ck, _ := routing.New(routing.Config{Config: cfg, ReportLoad: true})
+//	ck.Start(ctx)
+//	defer ck.Close() // sends a last report
+//	...
+//	route, _ := ck.RouteString(key)
+//	ck.RecordLoadString(key, 1)
+//
+// Load recording is lock-free and allocation-free, and sharded per range of
+// the current assignment like the Rangelet's. Reporting never affects routing:
+// a failed report is retried and its window folded into the next one, for up
+// to five minutes. A job should use either Rangelet load or router load, not
+// both: requests that pass through both would be counted twice.
 package routing
 
 import (
 	"context"
 	"math/rand/v2"
+	"sync"
 	"sync/atomic"
+	"time"
 
+	"github.com/reliant-labs/ranger/pkg/internal/loadcount"
 	"github.com/reliant-labs/ranger/pkg/keyspace"
 	"github.com/reliant-labs/ranger/pkg/rangerclient"
 )
@@ -87,6 +116,20 @@ type Config struct {
 	rangerclient.Config
 	// Picker chooses among a range's replicas. Nil means UniformRandom.
 	Picker Picker
+
+	// ReportLoad makes the Router count the load recorded with RecordLoad
+	// and report it to Ranger in the background, for jobs that use the
+	// "router" load source. It needs an API key with the "proxy" (or admin)
+	// role. Without it RecordLoad does nothing.
+	ReportLoad bool
+	// ReporterID names this process among the job's reporters: stable across
+	// restarts, distinct between concurrent processes, e.g. a pod name.
+	// Empty means the hostname. At most 253 bytes. Used only with ReportLoad.
+	ReporterID string
+	// ReportInterval is how often load is reported. Zero follows the
+	// interval the server announces in its replies (5s until the first
+	// one). Used only with ReportLoad.
+	ReportInterval time.Duration
 }
 
 // Router routes keys to tasks. Create one with New, Start it and share it.
@@ -94,6 +137,14 @@ type Router struct {
 	watcher *rangerclient.Watcher
 	picker  Picker
 	table   atomic.Pointer[table]
+
+	load      *loadReporter // nil unless Config.ReportLoad
+	announced atomic.Int64  // the report interval the server last announced, ns
+
+	mu        sync.Mutex // guards stopLoop and loopDone
+	stopLoop  context.CancelFunc
+	loopDone  chan struct{}
+	closeOnce sync.Once
 }
 
 // table is the routing view of one assignment, built once when it arrives so
@@ -103,14 +154,18 @@ type table struct {
 	assign   *keyspace.Assignment
 	starts   []uint64
 	replicas [][]Replica
+	counters *loadcount.Counters // one slot per range; nil unless reporting load
 }
 
-func buildTable(a *keyspace.Assignment) *table {
+func buildTable(a *keyspace.Assignment, withLoad bool) *table {
 	t := &table{
 		gen:      a.Generation,
 		assign:   a,
 		starts:   make([]uint64, len(a.Ranges)),
 		replicas: make([][]Replica, len(a.Ranges)),
+	}
+	if withLoad {
+		t.counters = loadcount.NewCounters(len(a.Ranges))
 	}
 	for i, s := range a.Ranges {
 		t.starts[i] = s.Start
@@ -171,7 +226,21 @@ func New(cfg Config) (*Router, error) {
 	if c.picker == nil {
 		c.picker = UniformRandom
 	}
-	w.OnApply(func(_, cur *keyspace.Assignment) { c.table.Store(buildTable(cur)) })
+	if cfg.ReportLoad {
+		if c.load, err = newLoadReporter(cfg); err != nil {
+			return nil, err
+		}
+	}
+	w.OnApply(func(_, cur *keyspace.Assignment) {
+		nt := buildTable(cur, c.load != nil)
+		if c.load == nil {
+			c.table.Store(nt)
+			return
+		}
+		// Load recorded against the replaced table is folded into the next
+		// report by range, so a changed range layout loses nothing.
+		c.load.tracker.Replace(c.current(), true, func() { c.table.Store(nt) })
+	})
 	return c, nil
 }
 
@@ -185,7 +254,25 @@ func New(cfg Config) (*Router, error) {
 // Cancelling it before Close does not break routing (the last assignment keeps
 // being served) but the assignment silently stops updating, so a warning is
 // logged once when it happens.
-func (c *Router) Start(ctx context.Context) error { return c.watcher.Start(ctx) }
+//
+// With Config.ReportLoad, Start also begins reporting load in the background.
+func (c *Router) Start(ctx context.Context) error {
+	if err := c.watcher.Start(ctx); err != nil {
+		return err
+	}
+	if c.load != nil {
+		c.mu.Lock()
+		lctx, cancel := context.WithCancel(ctx)
+		c.stopLoop, c.loopDone = cancel, make(chan struct{})
+		done := c.loopDone
+		c.mu.Unlock()
+		go func() {
+			defer close(done)
+			c.loop(lctx)
+		}()
+	}
+	return nil
+}
 
 // WaitGeneration blocks until the Router's assignment is at least generation
 // gen, without polling; use it to wait for a route change you know is coming.
@@ -197,9 +284,28 @@ func (c *Router) WaitGeneration(ctx context.Context, gen uint64) error {
 }
 
 // Close stops following the assignment and waits for the background watch to
-// end. Routing keeps working on the last assignment received. Close is
-// idempotent, and valid without Start.
-func (c *Router) Close() { c.watcher.Close() }
+// end. Routing keeps working on the last assignment received. With
+// Config.ReportLoad it first stops the report loop and sends one last report,
+// so the load recorded since the previous one is not lost; that report is
+// bounded (2s) and a failure is only logged. Close is idempotent, and valid
+// without Start.
+func (c *Router) Close() {
+	c.closeOnce.Do(func() {
+		c.mu.Lock()
+		stop, done := c.stopLoop, c.loopDone
+		c.mu.Unlock()
+		if stop != nil {
+			stop()
+			<-done
+			ctx, cancel := context.WithTimeout(context.Background(), closeFlushTimeout)
+			if err := c.FlushLoad(ctx); err != nil {
+				c.load.conn.Logger.Warn("final load report failed", "err", err)
+			}
+			cancel()
+		}
+		c.watcher.Close()
+	})
+}
 
 // Ready blocks until the first assignment has been received, ctx is done, or
 // the Router is closed first (rangerclient.ErrClosed). Until then Route

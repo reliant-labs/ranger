@@ -1,0 +1,572 @@
+package extproc
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	corev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
+	extprocv3 "github.com/envoyproxy/go-control-plane/envoy/service/ext_proc/v3"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
+	healthpb "google.golang.org/grpc/health/grpc_health_v1"
+	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/test/bufconn"
+
+	"github.com/reliant-labs/ranger/pkg/keyspace"
+	"github.com/reliant-labs/ranger/pkg/rangerclient"
+	"github.com/reliant-labs/ranger/pkg/rangerclient/rangertest"
+	"github.com/reliant-labs/ranger/pkg/routing"
+)
+
+const serverRoutes = `
+jobs: [{name: test/job}]
+routes:
+  - name: kv
+    job: test/job
+    match: {path_prefix: /kv/}
+    key: [{path_segment: 1}]
+  - name: strict
+    job: test/job
+    key: [{header: x-key}]
+    on_missing_key: reject
+`
+
+// harness is a Server following a fake control plane, served over an
+// in-memory gRPC connection.
+type harness struct {
+	fake   *rangertest.Server
+	srv    *Server
+	client extprocv3.ExternalProcessorClient
+	health healthpb.HealthClient
+}
+
+func newHarness(t *testing.T) *harness {
+	t.Helper()
+	fake := rangertest.New(t)
+	f, err := ParseFile([]byte(serverRoutes))
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := New(Options{
+		Routes: f, Ranger: fake.Config(), Logger: slog.New(slog.DiscardHandler), ResolveInterval: time.Hour,
+		NewRouter: func(cfg routing.Config) (Router, error) {
+			cfg.Picker = rendezvousPicker
+			cfg.ReportInterval = 50 * time.Millisecond // report load quickly
+			return routing.New(cfg)
+		},
+		CheckJob: func(context.Context, string, string) error { return nil }, // the fake has no JobsService
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	if err := srv.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(srv.Close)
+
+	lis := bufconn.Listen(1 << 20)
+	g := grpc.NewServer()
+	srv.Register(g)
+	go func() { _ = g.Serve(lis) }()
+	t.Cleanup(g.Stop)
+	conn, err := grpc.NewClient("passthrough:///bufnet",
+		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return lis.DialContext(ctx) }),
+		grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	return &harness{fake: fake, srv: srv, client: extprocv3.NewExternalProcessorClient(conn), health: healthpb.NewHealthClient(conn)}
+}
+
+func testCtx(t *testing.T) context.Context {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	t.Cleanup(cancel)
+	return ctx
+}
+
+func headersReq(kv ...string) *extprocv3.ProcessingRequest {
+	return &extprocv3.ProcessingRequest{Request: &extprocv3.ProcessingRequest_RequestHeaders{
+		RequestHeaders: &extprocv3.HttpHeaders{Headers: &corev3.HeaderMap{Headers: hdrs(kv...)}, EndOfStream: true},
+	}}
+}
+
+// ipAssignment is an even split over tasks whose addresses are IP literals.
+func ipAssignment(gen uint64, ips ...string) *keyspace.Assignment {
+	ids := make([]string, len(ips))
+	for i := range ips {
+		ids[i] = string(rune('a' + i))
+	}
+	a := rangertest.Even(gen, gen, ids...)
+	for i, id := range ids {
+		t := a.Tasks[keyspace.TaskID(id)]
+		t.Address = ips[i]
+		a.Tasks[keyspace.TaskID(id)] = t
+	}
+	return a
+}
+
+func (h *harness) waitReady(t *testing.T) {
+	t.Helper()
+	if err := h.srv.Ready(testCtx(t)); err != nil {
+		t.Fatalf("server never became ready: %v", err)
+	}
+}
+
+func destOf(resp *extprocv3.ProcessingResponse) string {
+	for _, s := range resp.GetRequestHeaders().GetResponse().GetHeaderMutation().GetSetHeaders() {
+		if s.GetHeader().GetKey() == DestinationHeader {
+			return string(s.GetHeader().GetRawValue())
+		}
+	}
+	return ""
+}
+
+func TestProcessStream(t *testing.T) {
+	h := newHarness(t)
+	ctx := testCtx(t)
+
+	hc, err := h.health.Check(ctx, &healthpb.HealthCheckRequest{Service: HealthReadiness})
+	if err != nil || hc.GetStatus() != healthpb.HealthCheckResponse_NOT_SERVING {
+		t.Fatalf("readiness before any assignment = %v, %v; want NOT_SERVING", hc, err)
+	}
+	if hc, err := h.health.Check(ctx, &healthpb.HealthCheckRequest{Service: HealthLiveness}); err != nil || hc.GetStatus() != healthpb.HealthCheckResponse_SERVING {
+		t.Fatalf("liveness = %v, %v; want SERVING", hc, err)
+	}
+
+	// Before the first assignment a fallback route names no destination.
+	st, err := h.client.Process(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Send(headersReq(":path", "/kv/k1")); err != nil {
+		t.Fatal(err)
+	}
+	resp, err := st.Recv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := destOf(resp); d != "" {
+		t.Fatalf("destination before the first assignment = %q, want none", d)
+	}
+	_ = st.CloseSend()
+
+	h.fake.Publish(ipAssignment(1, "10.0.0.1:80", "10.0.0.2:80"))
+	h.waitReady(t)
+	for _, svc := range []string{HealthReadiness, extprocv3.ExternalProcessor_ServiceDesc.ServiceName, ""} {
+		if hc, err := h.health.Check(ctx, &healthpb.HealthCheckRequest{Service: svc}); err != nil || hc.GetStatus() != healthpb.HealthCheckResponse_SERVING {
+			t.Fatalf("health %q after the first assignment = %v, %v; want SERVING", svc, hc, err)
+		}
+	}
+
+	// One stream per request: headers, then (if configured) other phases,
+	// each acknowledged in order.
+	want := "10.0.0.1:80"
+	if uint64(keyspace.HashString("k1")) >= keyspace.Size/2 {
+		want = "10.0.0.2:80"
+	}
+	st, err = h.client.Process(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Send(headersReq(":path", "/kv/k1")); err != nil {
+		t.Fatal(err)
+	}
+	resp, err = st.Recv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := destOf(resp); d != want {
+		t.Fatalf("destination = %q, want %q", d, want)
+	}
+	others := []*extprocv3.ProcessingRequest{
+		{Request: &extprocv3.ProcessingRequest_RequestBody{RequestBody: &extprocv3.HttpBody{Body: []byte("x"), EndOfStream: true}}},
+		{Request: &extprocv3.ProcessingRequest_ResponseHeaders{ResponseHeaders: &extprocv3.HttpHeaders{}}},
+		{Request: &extprocv3.ProcessingRequest_ResponseBody{ResponseBody: &extprocv3.HttpBody{}}},
+		{Request: &extprocv3.ProcessingRequest_RequestTrailers{RequestTrailers: &extprocv3.HttpTrailers{}}},
+		{Request: &extprocv3.ProcessingRequest_ResponseTrailers{ResponseTrailers: &extprocv3.HttpTrailers{}}},
+	}
+	for _, r := range others {
+		if err := st.Send(r); err != nil {
+			t.Fatal(err)
+		}
+		resp, err := st.Recv()
+		if err != nil {
+			t.Fatalf("%T: %v", r.GetRequest(), err)
+		}
+		if resp.GetImmediateResponse() != nil || resp.GetResponse() == nil {
+			t.Fatalf("%T answered with %v, want a plain acknowledgement", r.GetRequest(), resp)
+		}
+	}
+	if err := st.CloseSend(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Recv(); err != io.EOF {
+		t.Fatalf("stream end = %v, want EOF", err)
+	}
+
+	// A route named by Envoy through stream metadata; an immediate response
+	// ends the stream.
+	st, err = h.client.Process(metadata.AppendToOutgoingContext(ctx, RouteMetadata, "strict"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Send(headersReq(":path", "/kv/k1")); err != nil {
+		t.Fatal(err)
+	}
+	resp, err = st.Recv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.GetImmediateResponse().GetStatus().GetCode() != 503 {
+		t.Fatalf("strict route without its key = %v, want an immediate 503", resp)
+	}
+	if _, err := st.Recv(); err != io.EOF {
+		t.Fatalf("after an immediate response the stream = %v, want EOF", err)
+	}
+
+	// The assignment moves; the next request follows it.
+	h.fake.Publish(ipAssignment(2, "10.0.0.7:80"))
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		st, err := h.client.Process(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := st.Send(headersReq(":path", "/kv/k1")); err != nil {
+			t.Fatal(err)
+		}
+		resp, err := st.Recv()
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = st.CloseSend()
+		if destOf(resp) == "10.0.0.7:80" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("destination never followed the new generation: %q", destOf(resp))
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	// Fail static: with the control plane gone, routing continues.
+	h.fake.Stop()
+	st, err = h.client.Process(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Send(headersReq(":path", "/kv/k1")); err != nil {
+		t.Fatal(err)
+	}
+	if resp, err := st.Recv(); err != nil || destOf(resp) != "10.0.0.7:80" {
+		t.Fatalf("with the control plane down: %v, %v; want the last assignment's owner", resp, err)
+	}
+}
+
+func TestAdminHandler(t *testing.T) {
+	h := newHarness(t)
+	ts := httptest.NewServer(h.srv.adminHandler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "metrics\n")
+	}), false))
+	defer ts.Close()
+	get := func(path string) (int, string) {
+		resp, err := http.Get(ts.URL + path) //nolint:noctx // test
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(b)
+	}
+	if code, body := get("/readyz"); code != 503 || body != "waiting for an assignment: test/job\n" {
+		t.Fatalf("/readyz before an assignment = %d %q", code, body)
+	}
+	if code, _ := get("/healthz"); code != 200 {
+		t.Fatalf("/healthz = %d", code)
+	}
+	h.fake.Publish(ipAssignment(1, "10.0.0.1:80"))
+	h.waitReady(t)
+	if code, _ := get("/readyz"); code != 200 {
+		t.Fatalf("/readyz after an assignment = %d", code)
+	}
+	if code, body := get("/metrics"); code != 200 || body != "metrics\n" {
+		t.Fatalf("/metrics = %d %q", code, body)
+	}
+	if code, _ := get("/debug/pprof/"); code != 404 {
+		t.Fatalf("/debug/pprof/ without the pprof option = %d, want 404", code)
+	}
+	withPprof := httptest.NewServer(h.srv.adminHandler(nil, true))
+	defer withPprof.Close()
+	resp, err := http.Get(withPprof.URL + "/debug/pprof/") //nolint:noctx // test
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("/debug/pprof/ with the pprof option = %d", resp.StatusCode)
+	}
+}
+
+// stuckRouter never gets an assignment, like a job whose tasks never come.
+type stuckRouter struct{}
+
+func (stuckRouter) RouteKey(keyspace.Key) (routing.Route, bool) { return routing.Route{}, false }
+func (stuckRouter) Start(context.Context) error                 { return nil }
+func (stuckRouter) Ready(ctx context.Context) error             { <-ctx.Done(); return ctx.Err() }
+func (stuckRouter) Close()                                      {}
+func (stuckRouter) OnChange(func(old, cur *keyspace.Assignment)) func() {
+	return func() {}
+}
+
+func TestStartRefusesUnusableJob(t *testing.T) {
+	f, err := ParseFile([]byte(`
+jobs: [{name: test/job}, {name: test/missing}]
+routes: [{name: kv, job: test/job, key: [{header: x-k}]}, {name: m, job: test/missing, key: [{header: x-k}]}]`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fake := rangertest.New(t)
+	srv, err := New(Options{Routes: f, Ranger: fake.Config(), Logger: slog.New(slog.DiscardHandler),
+		CheckJob: func(_ context.Context, _, name string) error {
+			if name == "missing" {
+				return fmt.Errorf("%w: not_found: job not found", ErrJobUnusable)
+			}
+			return errors.New("connection refused") // transient: logged, not fatal
+		}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = srv.Start(testCtx(t))
+	if !errors.Is(err, ErrJobUnusable) || !strings.Contains(err.Error(), "test/missing") || strings.Contains(err.Error(), "test/job:") {
+		t.Fatalf("Start = %v, want ErrJobUnusable naming only test/missing", err)
+	}
+}
+
+func TestReadyDespiteOneStuckJob(t *testing.T) {
+	f, err := ParseFile([]byte(`
+jobs: [{name: test/job}, {name: test/stuck}]
+routes:
+  - {name: kv, job: test/job, match: {path_prefix: /kv/}, key: [{path_segment: 1}]}
+  - {name: st, job: test/stuck, match: {path_prefix: /st/}, key: [{path_segment: 1}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fake := rangertest.New(t)
+	srv, err := New(Options{
+		Routes: f, Ranger: fake.Config(), Logger: slog.New(slog.DiscardHandler), ReadyTimeout: 200 * time.Millisecond,
+		CheckJob: func(context.Context, string, string) error { return nil },
+		NewRouter: func(cfg routing.Config) (Router, error) {
+			if cfg.Job.Name == "stuck" {
+				return stuckRouter{}, nil
+			}
+			cfg.Picker = rendezvousPicker
+			return routing.New(cfg)
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := srv.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	fake.Publish(ipAssignment(1, "10.0.0.1:80"))
+	if err := srv.Ready(testCtx(t)); err != nil {
+		t.Fatalf("one stuck job kept the server unready: %v", err)
+	}
+	if w := srv.waiting(); len(w) != 1 || w[0] != "test/stuck" {
+		t.Fatalf("waiting = %v, want [test/stuck]", w)
+	}
+	if d := srv.proc.decide("", hdrs(":path", "/kv/k1"), nil); d.outcome != outcomeRouted || d.dest != "10.0.0.1:80" {
+		t.Fatalf("healthy job's route = %+v, want routed", d)
+	}
+	if d := srv.proc.decide("", hdrs(":path", "/st/k1"), nil); d.outcome != outcomeFallback || d.reason != reasonNoAssignment {
+		t.Fatalf("stuck job's route = %+v, want a fallback", d)
+	}
+	ts := httptest.NewServer(srv.adminHandler(nil, false))
+	defer ts.Close()
+	resp, err := http.Get(ts.URL + "/readyz") //nolint:noctx // test
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != 200 || !strings.Contains(string(b), "degraded") {
+		t.Fatalf("/readyz = %d %q, want 200 naming the degraded job", resp.StatusCode, b)
+	}
+}
+
+func TestJobChecker(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-API-Key") != "k" {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = io.WriteString(w, `{"code":"unauthenticated","message":"bad key"}`)
+			return
+		}
+		b, _ := io.ReadAll(r.Body)
+		switch {
+		case strings.Contains(string(b), `"missing"`):
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = io.WriteString(w, `{"code":"not_found","message":"job not found"}`)
+		case strings.Contains(string(b), `"busy"`):
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = io.WriteString(w, `{"code":"unavailable","message":"later"}`)
+		default:
+			_, _ = io.WriteString(w, `{}`)
+		}
+	}))
+	defer ts.Close()
+	check := newJobChecker(rangerclient.Config{Target: ts.URL, APIKey: "k"})
+	ctx := testCtx(t)
+	if err := check(ctx, "default", "kv"); err != nil {
+		t.Errorf("existing job: %v", err)
+	}
+	if err := check(ctx, "default", "missing"); !errors.Is(err, ErrJobUnusable) {
+		t.Errorf("missing job: %v, want ErrJobUnusable", err)
+	}
+	if err := check(ctx, "default", "busy"); err == nil || errors.Is(err, ErrJobUnusable) {
+		t.Errorf("unavailable control plane: %v, want a transient error", err)
+	}
+	bad := newJobChecker(rangerclient.Config{Target: ts.URL, APIKey: "wrong"})
+	if err := bad(ctx, "default", "kv"); !errors.Is(err, ErrJobUnusable) {
+		t.Errorf("bad key: %v, want ErrJobUnusable", err)
+	}
+}
+
+func TestServerReportsLoad(t *testing.T) {
+	h := newHarness(t)
+	ctx := testCtx(t)
+	h.fake.Publish(ipAssignment(1, "10.0.0.1:80", "10.0.0.2:80"))
+	h.waitReady(t)
+	for range 10 {
+		st, err := h.client.Process(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := st.Send(headersReq(":path", "/kv/hot")); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.Recv(); err != nil {
+			t.Fatal(err)
+		}
+		_ = st.CloseSend()
+	}
+	// The kv route records load (the default); the job's Router reports it.
+	err := h.fake.WaitFor(ctx, func() bool {
+		var total float64
+		for _, r := range h.fake.LoadReports() {
+			for _, rg := range r.Request.GetLoad().GetRanges() {
+				total += rg.GetLoad()
+			}
+		}
+		return total >= 10
+	})
+	if err != nil {
+		t.Fatalf("10 routed requests never showed up as reported load: %v (reports: %d)", err, len(h.fake.LoadReports()))
+	}
+}
+
+// barrierRouter's Close returns only once every Router of the server is
+// closing at the same time, so a server that closed them one by one would
+// never get past the first.
+type barrierRouter struct {
+	stuckRouter
+	started *atomic.Int32
+	all     chan struct{}
+	n       int32
+}
+
+func (b barrierRouter) Close() {
+	if b.started.Add(1) == b.n {
+		close(b.all)
+	}
+	<-b.all
+}
+
+func TestCloseIsConcurrent(t *testing.T) {
+	f, err := ParseFile([]byte(`
+jobs: [{name: a}, {name: b}, {name: c}, {name: d}]
+routes: [{name: r, job: a, key: [{header: x}]}]`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var started atomic.Int32
+	all := make(chan struct{})
+	srv, err := New(Options{Routes: f, Ranger: rangerclient.Config{Target: "http://127.0.0.1:1"}, Logger: slog.New(slog.DiscardHandler),
+		NewRouter: func(routing.Config) (Router, error) { return barrierRouter{started: &started, all: all, n: 4}, nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.Close()
+	srv.Close() // idempotent
+	select {
+	case <-all:
+	default:
+		t.Fatalf("only %d of 4 routers were closing at once; Close must close them concurrently", started.Load())
+	}
+}
+
+func TestReadyWaitsForFirstResolve(t *testing.T) {
+	fake := rangertest.New(t)
+	f, err := ParseFile([]byte(serverRoutes))
+	if err != nil {
+		t.Fatal(err)
+	}
+	release := make(chan struct{})
+	srv, err := New(Options{
+		Routes: f, Ranger: fake.Config(), Logger: slog.New(slog.DiscardHandler), ResolveInterval: time.Hour,
+		CheckJob: func(context.Context, string, string) error { return nil },
+		Lookup: func(ctx context.Context, host string) ([]netip.Addr, error) {
+			select {
+			case <-release:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+			return []netip.Addr{netip.MustParseAddr("10.9.0.1")}, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := srv.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	a := rangertest.Even(1, 1, "kv-0")
+	tk := a.Tasks["kv-0"]
+	tk.Address = "kv-0.kv:9000" // a host name: needs a resolution pass
+	a.Tasks["kv-0"] = tk
+	fake.Publish(a)
+
+	early, cancelEarly := context.WithTimeout(ctx, 300*time.Millisecond)
+	defer cancelEarly()
+	if err := srv.Ready(early); err == nil {
+		t.Fatal("ready before the task's host name was resolved")
+	}
+	close(release)
+	if err := srv.Ready(testCtx(t)); err != nil {
+		t.Fatalf("never ready after the resolution pass: %v", err)
+	}
+	if d := srv.proc.decide("", hdrs(":path", "/kv/k1"), nil); d.dest != "10.9.0.1:9000" {
+		t.Fatalf("first decision after ready = %+v, want the resolved address", d)
+	}
+}

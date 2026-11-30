@@ -20,7 +20,7 @@ import (
 )
 
 // forge:section MockService
-// forge:hash=ce964bff70b2eafd9699d932fb93c3ea71ee664450a5f10913267b6769f2f852
+// forge:hash=c806d888f8b5b091a96d6c2e5eb87e738ed9a6423fe6678d8cd92a211655aff1
 
 // MockService is a test mock for the Service interface.
 //
@@ -54,6 +54,8 @@ type MockService struct {
 	ReleaseLeaseFunc            func(context.Context, Lease) (bool, error)
 	GetLeaseFunc                func(context.Context, string) (Lease, error)
 	ListenAssignmentsFunc       func(context.Context, func(jobID string, generation uint64)) error
+	ReportRouterLoadFunc        func(context.Context, string, RouterLoadInput, *sharedv1.LoadReport) error
+	ListRouterLoadReportsFunc   func(context.Context, string, time.Duration) ([]RouterLoadReport, error)
 	HeartbeatFunc               func(context.Context, string, HeartbeatInput, *sharedv1.LoadReport) (HeartbeatResult, error)
 	MaxAppliedGenerationFunc    func(context.Context, string) (uint64, error)
 	DeregisterFunc              func(context.Context, string, string, string, time.Duration) (bool, error)
@@ -277,6 +279,24 @@ func (m *MockService) ListenAssignments(ctx context.Context, fn func(jobID strin
 		return m.ListenAssignmentsFunc(ctx, fn)
 	}
 	return contractkit.MockNotSet("MockService", "ListenAssignments")
+}
+
+// ReportRouterLoad records the call and delegates to ReportRouterLoadFunc when set.
+func (m *MockService) ReportRouterLoad(ctx context.Context, jobID string, in RouterLoadInput, load *sharedv1.LoadReport) error {
+	m.Recorder.Record("ReportRouterLoad", ctx, jobID, in, load)
+	if m.ReportRouterLoadFunc != nil {
+		return m.ReportRouterLoadFunc(ctx, jobID, in, load)
+	}
+	return contractkit.MockNotSet("MockService", "ReportRouterLoad")
+}
+
+// ListRouterLoadReports records the call and delegates to ListRouterLoadReportsFunc when set.
+func (m *MockService) ListRouterLoadReports(ctx context.Context, jobID string, within time.Duration) ([]RouterLoadReport, error) {
+	m.Recorder.Record("ListRouterLoadReports", ctx, jobID, within)
+	if m.ListRouterLoadReportsFunc != nil {
+		return m.ListRouterLoadReportsFunc(ctx, jobID, within)
+	}
+	return nil, contractkit.MockNotSet("MockService", "ListRouterLoadReports")
 }
 
 // Heartbeat records the call and delegates to HeartbeatFunc when set.

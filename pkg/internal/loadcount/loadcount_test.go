@@ -1,4 +1,4 @@
-package rangelet
+package loadcount
 
 import (
 	"math"
@@ -10,19 +10,19 @@ import (
 )
 
 func TestCellIsOneCacheLine(t *testing.T) {
-	if n := unsafe.Sizeof(cell{}); n != 64 {
+	if n := unsafe.Sizeof(Cell{}); n != 64 {
 		t.Fatalf("cell is %d bytes, want one 64-byte cache line", n)
 	}
 }
 
 func TestCellCountsAdditions(t *testing.T) {
-	var c cell
-	c.add(1.5)
-	c.add(2)
-	if l, n := c.take(); l != 3.5 || n != 2 {
+	var c Cell
+	c.Add(1.5)
+	c.Add(2)
+	if l, n := c.Take(); l != 3.5 || n != 2 {
 		t.Fatalf("take = (%v, %d), want (3.5, 2)", l, n)
 	}
-	if l, n := c.take(); l != 0 || n != 0 {
+	if l, n := c.Take(); l != 0 || n != 0 {
 		t.Fatalf("take after reset = (%v, %d), want zero", l, n)
 	}
 }
@@ -30,7 +30,7 @@ func TestCellCountsAdditions(t *testing.T) {
 func TestDisjointSplitsSamplesLikeLoad(t *testing.T) {
 	// [0,100) carries 10 load / 4 samples; [50,150) carries 6 / 2. The
 	// pieces are [0,50), [50,100), [100,150), each half of its source.
-	got := disjoint([]keyspace.RangeLoad{
+	got := Disjoint([]keyspace.RangeLoad{
 		{Range: keyspace.Range{Start: 0, End: 100}, Load: 10, Samples: 4},
 		{Range: keyspace.Range{Start: 50, End: 150}, Load: 6, Samples: 2},
 	})
@@ -55,7 +55,7 @@ func TestDisjointSplitsSamplesLikeLoad(t *testing.T) {
 }
 
 func TestLoadReportRoundsSamples(t *testing.T) {
-	r := loadReport(1, []keyspace.RangeLoad{
+	r := Report(1, []keyspace.RangeLoad{
 		{Range: keyspace.Range{Start: 0, End: 10}, Load: 1, Samples: 2.4},
 		{Range: keyspace.Range{Start: 10, End: 20}, Load: 1, Samples: 2.6},
 		{Range: keyspace.Range{Start: 20, End: 30}, Load: 1},
@@ -63,5 +63,31 @@ func TestLoadReportRoundsSamples(t *testing.T) {
 	got := []uint64{r.Ranges[0].Samples, r.Ranges[1].Samples, r.Ranges[2].Samples}
 	if got[0] != 2 || got[1] != 3 || got[2] != 0 {
 		t.Fatalf("samples %v, want [2 3 0]", got)
+	}
+}
+
+func TestCountersShardAndDrain(t *testing.T) {
+	c := NewCounters(3)
+	for range 100 {
+		c.Add(1, 2)
+	}
+	c.Add(2, 0.5)
+	if l, n := c.Take(1); l != 200 || n != 100 {
+		t.Fatalf("slot 1 = (%v, %d), want (200, 100)", l, n)
+	}
+	if l, n := c.Take(1); l != 0 || n != 0 {
+		t.Fatalf("slot 1 after Take = (%v, %d), want zero", l, n)
+	}
+	if l, n := c.Take(2); l != 0.5 || n != 1 {
+		t.Fatalf("slot 2 = (%v, %d)", l, n)
+	}
+	if l, n := c.Take(0); l != 0 || n != 0 {
+		t.Fatalf("slot 0 = (%v, %d), want zero", l, n)
+	}
+}
+
+func TestCountersStopShardingPastTheBound(t *testing.T) {
+	if c := NewCounters(MaxCells); c.shards != 1 || len(c.cells) != MaxCells {
+		t.Fatalf("shards %d cells %d, want 1 and %d", c.shards, len(c.cells), MaxCells)
 	}
 }

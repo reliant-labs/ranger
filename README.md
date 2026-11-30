@@ -148,23 +148,37 @@ protobuf payloads are unchanged.
 - Go SDK; Postgres store; API-key auth; per-job leader election with fencing
 - Connect/gRPC API: any language can call it, though only Go has an SDK
 
+**v0.2 — Ranger behind Envoy, with no code in the app** ([docs/envoy.md](docs/envoy.md)):
+
+- `ranger extproc`: an Envoy ext_proc endpoint picker that routes each request
+  to its key's owner (key from a header, gRPC metadata, path or query), a
+  drop-in replacement for `RING_HASH`/`MAGLEV` that balances by measured load
+- Gateway API Inference Extension endpoint-picker protocol (v1.0.0), for
+  LLM session / KV-cache affinity behind an inference gateway
+- Load measured at the proxy: the `router` load source and a least-privilege
+  `proxy` key role, so an unmodified app reports nothing
+- `ranger sidecar`: membership, readiness gating and graceful drain for an
+  app that links no SDK
+- Helm option (`extproc.enabled`), a docker compose demo
+  ([examples/envoy](examples/envoy/)) and an e2e test against a real Envoy
+
 **Roadmap:**
 
 - Asymmetric replication tuning: more replicas for hot ranges
 - Kubernetes membership source (evict a deleted pod at once) and an operator with a `RangerJob` CRD
-- Envoy integration: route-by-key filter fed by a router
+- Envoy: key extraction from JSON request bodies; a WASM/native router once a second hash implementation exists
 - Routing and Rangelet SDKs in other languages (the hash is specified with test vectors; see [concepts](docs/concepts.md#how-keys-become-positions))
 - Delta-encoded watch streams and hierarchical distributors for very large fan-out
 - Hosted, multi-tenant Ranger (namespaces are already in the schema)
 
 ## Pluggable by design
 
-| Seam                          | Built in                                                                                                                                 | Add your own                                                                                 |
-| ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
-| **Balancer** (`pkg/balancer`) | `weighted-move` (default), `uniform`                                                                                                     | implement `balancer.Balancer`, `balancer.Register` from `init`; select by `JobSpec.balancer` |
-| **Load source**               | `rangelet` (reported by servers; default). `prometheus` (per-task utilization, coarser) and `none` are named in `JobSpec` and the design | per job: `JobSpec.load_source`                                                               |
-| **Membership source**         | `heartbeat` (default); `kubernetes` planned                                                                                              | per job: `JobSpec.membership_source`                                                         |
-| **Store**                     | Postgres, behind `internal/store`                                                                                                        | the interface is the seam for etcd or Kubernetes objects                                     |
+| Seam                          | Built in                                                                                                                                                                             | Add your own                                                                                 |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------- |
+| **Balancer** (`pkg/balancer`) | `weighted-move` (default), `uniform`                                                                                                                                                 | implement `balancer.Balancer`, `balancer.Register` from `init`; select by `JobSpec.balancer` |
+| **Load source**               | `rangelet` (reported by servers; default). `router` (reported by routers and proxies). `prometheus` (per-task utilization, coarser) and `none` are named in `JobSpec` and the design | per job: `JobSpec.load_source`                                                               |
+| **Membership source**         | `heartbeat` (default); `kubernetes` planned                                                                                                                                          | per job: `JobSpec.membership_source`                                                         |
+| **Store**                     | Postgres, behind `internal/store`                                                                                                                                                    | the interface is the seam for etcd or Kubernetes objects                                     |
 
 ## Built with Reliant Forge
 
@@ -187,8 +201,9 @@ See [CONTRIBUTING.md](CONTRIBUTING.md).
 - [Getting started](docs/getting-started.md): run it end to end
 - [Concepts](docs/concepts.md): jobs, ranges, hashing spec, generations, balancing
 - [Go SDK](docs/sdk-go.md): routing, rangelet, rangertest
+- [Ranger behind Envoy](docs/envoy.md): `ranger extproc`, `ranger sidecar`, the endpoint-picker protocol
 - [Simulation](docs/simulation.md): rounds to equilibrium under any load skew, the scenario matrix, tuning
-- [Architecture](docs/design/architecture.md): the design and its rejected alternatives
+- [Architecture](docs/design/architecture.md): the design and its rejected alternatives ([Envoy design](docs/design/envoy.md))
 - [The Slicer paper, digested](docs/research/slicer-paper.md)
 
 ## License

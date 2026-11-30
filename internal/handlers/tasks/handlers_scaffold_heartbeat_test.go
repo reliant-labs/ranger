@@ -448,6 +448,16 @@ func TestHeartbeat_LoadValidation(t *testing.T) {
 		{"inverted window", 10, false, func(l *sharedv1.LoadReport) {
 			l.WindowStart, l.WindowEnd = l.WindowEnd, l.WindowStart
 		}, connect.CodeInvalidArgument},
+		{"window below the floor", 10, false, func(l *sharedv1.LoadReport) {
+			l.WindowStart = timestamppb.New(l.WindowEnd.AsTime().Add(-50 * time.Millisecond))
+		}, connect.CodeInvalidArgument},
+		{"window at the floor", 10, false, func(l *sharedv1.LoadReport) {
+			l.WindowStart = timestamppb.New(l.WindowEnd.AsTime().Add(-100 * time.Millisecond))
+		}, 0},
+		{"window_end far in the future", 10, false, func(l *sharedv1.LoadReport) {
+			l.WindowStart = timestamppb.New(time.Now().Add(time.Hour))
+			l.WindowEnd = timestamppb.New(time.Now().Add(time.Hour + time.Second))
+		}, connect.CodeInvalidArgument},
 		{"window out of range", 10, false, func(l *sharedv1.LoadReport) {
 			l.WindowEnd = &timestamppb.Timestamp{Seconds: 1 << 60}
 		}, connect.CodeInvalidArgument},

@@ -56,7 +56,8 @@ func (s *Rangelet) serving(v *view, m mine) bool {
 // setGrant installs g (nil: none) as the held lease. A grant that follows
 // one that had already run out (or none) starts a new lease epoch, which
 // ends every Handle taken under the old one: the task stopped serving in
-// between. After Close no grant is installed. Callers must not hold loadMu.
+// between. After Close no grant is installed. Callers must not be inside a
+// load Tracker swap (install, dropOwnership).
 func (s *Rangelet) setGrant(g *lease.Grant) {
 	s.grantMu.Lock()
 	if g != nil && s.stopped.Load() {

@@ -41,6 +41,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `WithholdLeases`, `Leased`, `RepState`; public `pkg/lease`.
   - Metrics: `ranger_handoffs_in_flight`, `ranger_handoff_duration`
     (`released_by`), `ranger_lease_publish_stale`.
+- `ranger extproc`: an Envoy external processor (envoy.service.ext_proc.v3)
+  that routes each request to the task owning its key — route selection by
+  Envoy (`x-ranger-route`) or matching, key extraction from headers, gRPC
+  metadata, path regex/segment and query, rendezvous replica choice,
+  fail-static routing and address resolution, fallback/reject policies, and
+  the Gateway API Inference Extension endpoint-picker protocol v1.0.0
+  (`x-gateway-destination-endpoint` + `envoy.lb` metadata, subset hints).
+  Metrics `ranger_extproc_requests`, `ranger_extproc_decision_duration`,
+  `ranger_extproc_streams`. ([docs/envoy.md](docs/envoy.md))
+- `LoadService.ReportLoad`, the `proxy` API key role, table
+  `router_load_reports` (`ranger.max_load_reporters`) and the `router` load
+  source: load measured by routers and proxies, summed across reporters.
+- `routing.Config.ReportLoad` and `Router.RecordLoad`/`RecordLoadString`/
+  `RecordLoadKey`/`FlushLoad`: any Go Router can feed the `router` load source.
+- `ranger sidecar`: a heartbeat-only Rangelet for an unmodified app, with
+  readiness gating (`--app-ready-url`) and drain-on-SIGTERM.
+- Helm: `extproc.enabled` deploys `ranger extproc`; `deploy/kcl` declares the
+  `extproc` workload.
+- `examples/envoy`: Envoy v1.40.2, extproc, three unmodified backends with
+  sidecars and a load generator in docker compose; `e2e/envoy` runs the same
+  against a real Envoy container.
 
 ### Changed
 

@@ -214,6 +214,30 @@ type LoadReport struct {
 	Age time.Duration
 }
 
+// RouterLoadInput names the router process a load report came from.
+type RouterLoadInput struct {
+	// ReporterID is the stable name of the reporting process, e.g. its pod
+	// name.
+	ReporterID string
+	// Incarnation is random per process start; one reporter's reports are
+	// kept per incarnation, so a restart does not replace its predecessor's.
+	Incarnation string
+}
+
+// RouterLoadReport is one stored window of load a router reported.
+type RouterLoadReport struct {
+	ReporterID  string
+	Incarnation string
+	// Generation is the assignment generation the report's ranges follow.
+	Generation  uint64
+	WindowStart time.Time
+	WindowEnd   time.Time
+	Report      *sharedv1.LoadReport
+	ReportedAt  time.Time
+	// Age is now() - ReportedAt by the database's clock.
+	Age time.Duration
+}
+
 // AssignmentMeta describes one published generation without its payload.
 type AssignmentMeta struct {
 	JobID      string
@@ -261,19 +285,26 @@ const (
 	// job (or every job) and read job status without incarnations. A routing
 	// key cannot register, impersonate or evict a task.
 	RoleRouter Role = "routing"
+	// RoleProxy is for routers that measure load (ranger extproc, an SDK
+	// client): it may do everything a routing key can and report the load it
+	// routed (LoadService.ReportLoad), and nothing a dataplane key does: it
+	// cannot register, heartbeat or evict a task.
+	RoleProxy Role = "proxy"
 )
 
 // Roles lists every API key role, for messages and flag help.
-var Roles = []Role{RoleAdmin, RoleDataplane, RoleRouter}
+var Roles = []Role{RoleAdmin, RoleDataplane, RoleRouter, RoleProxy}
 
-func (r Role) valid() bool { return r == RoleAdmin || r == RoleDataplane || r == RoleRouter }
+func (r Role) valid() bool {
+	return r == RoleAdmin || r == RoleDataplane || r == RoleRouter || r == RoleProxy
+}
 
 // Principal is who a validated API key (or admin token) is.
 type Principal struct {
 	// Name is the key's label (the user id for a token principal).
 	Name string
 	Role Role
-	// JobID scopes a dataplane or routing key to one job (jobs.id); empty
+	// JobID scopes a dataplane, routing or proxy key to one job (jobs.id); empty
 	// means every job.
 	JobID string
 	// KeyPrefix is the key's lookup prefix; empty for a token principal.
@@ -281,13 +312,13 @@ type Principal struct {
 }
 
 // CanAccessJob reports whether p may READ the job with the given id: its
-// assignments and status. Admins may read every job; dataplane and routing
-// keys the job they are scoped to, or every job when unscoped.
+// assignments and status. Admins may read every job; dataplane, routing and
+// proxy keys the job they are scoped to, or every job when unscoped.
 func (p Principal) CanAccessJob(jobID string) bool {
 	switch p.Role {
 	case RoleAdmin:
 		return true
-	case RoleDataplane, RoleRouter:
+	case RoleDataplane, RoleRouter, RoleProxy:
 		return p.JobID == "" || p.JobID == jobID
 	}
 	return false
@@ -298,6 +329,14 @@ func (p Principal) CanAccessJob(jobID string) bool {
 // the job. Router keys may not.
 func (p Principal) CanActAsTask(jobID string) bool {
 	return p.Role == RoleAdmin || (p.Role == RoleDataplane && p.CanAccessJob(jobID))
+}
+
+// CanReportLoad reports whether p may report router load for the job with the
+// given id (LoadService.ReportLoad): an admin, or a proxy key valid for the
+// job. Dataplane and routing keys may not: a routing key is read-only, and a
+// task reports its own load with its heartbeat.
+func (p Principal) CanReportLoad(jobID string) bool {
+	return p.Role == RoleAdmin || (p.Role == RoleProxy && p.CanAccessJob(jobID))
 }
 
 // SeesIncarnations reports whether p may read task incarnations (in
@@ -339,7 +378,7 @@ type APIKey struct {
 type CreateAPIKeyInput struct {
 	Name string
 	Role Role
-	// JobID scopes a dataplane or routing key to one job; empty means every
+	// JobID scopes a dataplane, routing or proxy key to one job; empty means every
 	// job. An admin key cannot be scoped.
 	JobID string
 	// ExpiresAt is zero for a key that never expires.

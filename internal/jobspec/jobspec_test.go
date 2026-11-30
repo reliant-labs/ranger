@@ -98,6 +98,7 @@ func TestValidateRejects(t *testing.T) {
 		{"negative lease", &jobsv1.JobSpec{Consistency: sharedv1.ConsistencyMode_CONSISTENCY_MODE_LEASED, LeaseDuration: durationpb.New(-time.Second)}, "lease_duration"},
 		{"membership source", &jobsv1.JobSpec{MembershipSource: "kubernetes"}, "membership_source"},
 		{"load source", &jobsv1.JobSpec{LoadSource: "carrier-pigeon"}, "unknown load source"},
+		{"router source param", &jobsv1.JobSpec{LoadSource: "router", LoadSourceParams: mustStruct(t, map[string]any{"reporter_ttl": "1ms"})}, "reporter_ttl"},
 		{"load source param", &jobsv1.JobSpec{LoadSource: "none", LoadSourceParams: mustStruct(t, map[string]any{"x": 1.0})}, "unknown parameter"},
 		{"prometheus without url", &jobsv1.JobSpec{LoadSource: "prometheus", LoadSourceParams: mustStruct(t, map[string]any{"query": "up"})}, "url"},
 	}
@@ -125,6 +126,8 @@ func TestValidateAccepts(t *testing.T) {
 		{Balancer: "weighted-move", BalancerParams: mustStruct(t, map[string]any{"move_churn": 0.2})},
 		{Balancer: "uniform", MinReplicas: 1, MaxReplicas: 3, Consistency: sharedv1.ConsistencyMode_CONSISTENCY_MODE_EVENTUAL},
 		{LoadSource: "prometheus", LoadSourceParams: mustStruct(t, map[string]any{"url": "http://prom:9090", "query": "rate(x[1m])"})},
+		{LoadSource: "router"},
+		{LoadSource: "router", LoadSourceParams: mustStruct(t, map[string]any{"window": "30s", "reporter_ttl": "20s"})},
 	} {
 		if _, err := jobspec.Validate(spec, cfg, env); err != nil {
 			t.Errorf("Validate(%v) = %v", spec, err)

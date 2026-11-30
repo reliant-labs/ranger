@@ -105,6 +105,13 @@ func TestAPIKeyCommands(t *testing.T) {
 		t.Fatalf("create unscoped routing: %v", err)
 	}
 	assertPrincipal(strings.TrimSpace(out), store.RoleRouter, "")
+
+	// A proxy key (a router that reports load) may be job-scoped too.
+	out, _, err = run(t, dsn, "apikey", "create", "--name", "envoy", "--role", "proxy", "--job", "prod/kvcache")
+	if err != nil {
+		t.Fatalf("create scoped proxy: %v", err)
+	}
+	assertPrincipal(strings.TrimSpace(out), store.RoleProxy, "j1")
 	var expires sql.NullTime
 	_ = db.QueryRowContext(t.Context(), `SELECT expires_at FROM api_keys WHERE prefix = $1`, scopedKey[3:11]).Scan(&expires)
 	if !expires.Valid {

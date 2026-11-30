@@ -53,7 +53,7 @@ tokens (cannot express load-driven split/merge).
                  └───────────────────────────────┬────────────────────────────────────────────┘
                                                  ▼
                                              Postgres
-                   jobs · tasks · task_load_reports · assignments · job_leases · api_keys
+                   jobs · tasks · task_load_reports · router_load_reports · assignments · job_leases · api_keys
 ```
 
 - **Assigner** (`internal/assigner`). Paper: the Assigner. Every replica runs
@@ -122,7 +122,15 @@ tokens (cannot express load-driven split/merge).
   client SDK would have to reimplement. `prometheus`: per-task utilization from a
   PromQL query, spread over that task's ranges proportionally to key-space
   width — coarser, cannot find a hot range, useful when apps will not
-  report. `none`: every range weighs its key-space width.
+  report. `none`: every range weighs its key-space width. `router`: the
+  per-range reports routers send through `LoadService.ReportLoad` (table
+  `router_load_reports`) for jobs whose servers run no Rangelet — an Envoy
+  `ranger extproc`, or an SDK client with `routing.Config.ReportLoad`. It runs
+  the `rangelet` window algorithm unchanged, with one series per router
+  incarnation instead of per task, and sums across routers; an incarnation
+  counts while its newest report is younger than `reporter_ttl` (default 15s),
+  since a router is not a task and has no membership. A job picks one of the
+  two (`docs/design/envoy.md`, Decision 6).
   Rejected as the default: Prometheus — per-key-range load would require a
   label per range, which is unbounded cardinality.
 - **Membership sources**. `heartbeat` (default): a task is live while its
@@ -149,6 +157,7 @@ tokens (cannot express load-driven split/merge).
 | `jobs`              | forge entity. `namespace`, `name` (unique together), `spec JSONB` (`JobSpec`), managed timestamps. Deleting a job deletes it (no soft delete) and cascades to its tasks, load reports, assignments and lease; recreating the name makes a new job id whose generations restart.                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `tasks`             | `(job_id, task_id)` PK, `incarnation`, `started_at` (orders incarnations: an older process heartbeating under a newer one's task id is refused as superseded), `address`, `capacity`, `zone`, `labels JSONB`, `state` (`ACTIVE`/`DRAINING`), `applied_generation`, `registered_at`, `last_heartbeat_at`, and for LEASED jobs `lease_fence` (the `min_generation` the next lease grant carries; only rises), `fence_heartbeat_at` (the heartbeat the last grant that could still cover a pre-fence generation came from) and `predecessor_heartbeat_at` (the previous incarnation's last heartbeat). Liveness = `last_heartbeat_at > now() - task_ttl` (a LEASED job: younger than `min(task_ttl, lease_duration + 500ms)`). |
 | `task_load_reports` | `(job_id, task_id, window_end)` PK — one row per reported window, pruned by the task's next heartbeat after `ranger.load_report_max_age`; a report replaces earlier ones of its task whose window it overlaps. `generation` the report was measured against, `window_start`, `window_end`, `payload BYTEA` (proto `LoadReport`).                                                                                                                                                                                                                                                                                                                                                                                            |
+| `router_load_reports` | `(job_id, reporter_id, incarnation, window_end)` PK, `job_id` cascades — the router twin of `task_load_reports`: one row per reported window, a report replaces its incarnation's overlapping ones, reports older than `ranger.load_report_max_age` are pruned on write (of the whole job, since a crashed router never writes again), and at most `ranger.max_load_reporters` (256) incarnations may hold reports per job. `generation`, `window_start`, `window_end`, `payload BYTEA` (proto `LoadReport`). |
 | `assignments`       | `(job_id, generation)` PK, `payload BYTEA` (proto `Assignment`, ranges encoded column-wise in a `RangeTable`), stats (`imbalance`, `key_churn`, `total_load`, `range_count`, `task_count`, `balancer`, `reason`), `leader`, `epoch`, `created_at`. History is pruned to the last `history_limit` generations.                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `job_leases`        | `job_id` PK, `holder`, `epoch BIGINT`, `expires_at`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `api_keys`          | hashed keys with a role and an optional job scope, `last_used_at` (see Security). No foreign key to `jobs`: a scoped key outlives its job and then authorizes nothing.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
@@ -212,10 +221,12 @@ space per rebalance), `load_source`, `membership_source`, `consistency`.
 Every RPC is authenticated (forge fails closed). Data-plane callers
 (Rangelets, Routers) and operators use API keys (`X-API-Key`), stored hashed in
 `api_keys` with a role and an optional job scope: `admin` (everything),
-`dataplane` (tasks: heartbeat and deregister, plus reads) and `routing`
-(read-only: assignments and job status). Only admins see task incarnations:
-assignments carry `keyspace.IncarnationDigest` of each, so no reader of an
-assignment learns the value `Deregister` takes.
+`dataplane` (tasks: heartbeat and deregister, plus reads), `routing`
+(read-only: assignments and job status) and `proxy` (`routing` plus
+`LoadService.ReportLoad`, for routers that measure load; it cannot register,
+heartbeat or evict a task). Only admins see task incarnations: assignments
+carry `keyspace.IncarnationDigest` of each, so no reader of an assignment
+learns the value `Deregister` takes.
 A JWT issuer can be configured for human admins. The trust boundary (what a
 dataplane key can do to other tasks of its job) is spelled out in
 [SECURITY.md](../../SECURITY.md).
@@ -234,6 +245,8 @@ heartbeat membership works on VMs, Nomad, or a laptop.
 2. Asymmetric replication of hot ranges.
 3. Kubernetes membership source; operator + `RangerJob` CRD.
 4. Delta-encoded watch streams; hierarchical distributors for very large fan-out.
-5. Envoy integration: an xDS / `ext_proc` route-by-key filter fed by a router.
+5. ~~Envoy integration: an `ext_proc` route-by-key endpoint picker fed by a
+   router, load reported by the proxy, and a membership sidecar.~~ Done in
+   v0.2 (see Components and [envoy.md](envoy.md)).
 6. Router SDKs in other languages (spec'd hash makes them interoperable).
 7. Hosted multi-tenant Ranger (namespaces already in the schema).

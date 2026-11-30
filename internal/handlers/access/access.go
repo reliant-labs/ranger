@@ -55,6 +55,22 @@ func TaskJob(ctx context.Context, st store.Service, ref *sharedv1.JobRef) (store
 	return resolve(ctx, st, p, ref, store.Principal.CanActAsTask)
 }
 
+// ReportJob is Job for the RPCs that report the load a router sent
+// (LoadService.ReportLoad): it requires store.Principal.CanReportLoad, so an
+// admin or a proxy key valid for the job passes and a routing or data-plane
+// key never does. A caller without the role is refused before the job is
+// looked up.
+func ReportJob(ctx context.Context, st store.Service, ref *sharedv1.JobRef) (store.Job, store.Principal, error) {
+	p, err := store.PrincipalFromContext(ctx)
+	if err != nil {
+		return store.Job{}, store.Principal{}, svcerr.Wrap(err)
+	}
+	if p.Role != store.RoleAdmin && p.Role != store.RoleProxy {
+		return store.Job{}, p, svcerr.Wrap(svcerr.PermissionDenied("a proxy or admin key is required to report router load"))
+	}
+	return resolve(ctx, st, p, ref, store.Principal.CanReportLoad)
+}
+
 // AdminJob is Job for an RPC only an admin may call.
 func AdminJob(ctx context.Context, st store.Service, ref *sharedv1.JobRef) (store.Job, error) {
 	p, err := Admin(ctx)

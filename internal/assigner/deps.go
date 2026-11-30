@@ -7,6 +7,7 @@ import (
 	"time"
 
 	sharedv1 "github.com/reliant-labs/ranger/gen/shared/v1"
+	"github.com/reliant-labs/ranger/internal/loadsource"
 	"github.com/reliant-labs/ranger/internal/store"
 )
 
@@ -25,7 +26,8 @@ type Store interface {
 	ReleaseLease(ctx context.Context, lease store.Lease) (bool, error)
 	LatestAssignment(ctx context.Context, jobID string) (*sharedv1.Assignment, store.AssignmentMeta, error)
 	ListTasks(ctx context.Context, jobID string) ([]store.Task, error)
-	ListLoadReports(ctx context.Context, jobID string, within time.Duration) ([]store.LoadReport, error)
+	// The load reports the job's load source reads (rangelet and router).
+	loadsource.Store
 	ListenJobEvents(ctx context.Context, fn func(jobID string, event store.JobEvent)) error
 }
 

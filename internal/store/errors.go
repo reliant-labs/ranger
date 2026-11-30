@@ -46,6 +46,11 @@ var (
 	// InvalidArgument).
 	ErrInvalid error = &sentinel{"invalid input", svcerr.ErrInvalidArgument}
 
+	// ErrResourceExhausted means a bound was hit: a job already has as many
+	// router incarnations reporting load as ranger.max_load_reporters allows
+	// (svcerr: ResourceExhausted).
+	ErrResourceExhausted error = &sentinel{"resource exhausted", svcerr.ErrResourceExhausted}
+
 	// ErrInvalidAPIKey means a presented API key is malformed, unknown,
 	// revoked, expired or wrong. The cause is never narrowed, so a caller
 	// learns nothing about which (svcerr: Unauthenticated).

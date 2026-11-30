@@ -146,6 +146,28 @@ migrate = fw.Workload {
     config_secrets = ["DATABASE_URL"]
 }
 
+# `ranger extproc`: the Envoy ext_proc endpoint picker (docs/envoy.md). The
+# same image, its own subcommand and typed config (ExtprocConfig); it needs no
+# database, only a proxy-role key and a route table. It is declared here but
+# NOT in ALL: a route table and a key exist only in a real deployment, so an
+# environment that fronts a job with Envoy adds it explicitly, e.g. in
+# deploy/kcl/<env>/main.k:
+#
+#     workloads = wl.ALL + [wl.extproc | {runtime = forge.OnCluster {target = _prod}}]
+#
+# and supplies RANGER_EXTPROC_ROUTES (a mounted file) and RANGER_API_KEY
+# (a secret). The Helm chart (charts/ranger, extproc.enabled) is the
+# packaged alternative.
+extproc = fw.Workload {
+    name = "extproc"
+    kind = "service"
+    image = "ghcr.io/reliant-labs/ranger"
+    build = forge.GoBuild {cmd = "./cmd/ranger", output_name = "ranger", flags = ["-trimpath"]}
+    args = ["extproc"]
+    ports = [fw.Port {name = "grpc", port = 9002}, fw.Port {name = "admin", port = 9003}]
+    config_secrets = ["RANGER_API_KEY"]
+}
+
 # Every workload this project ships. `forge scaffold` appends to this
 # list, and each environment starts from it.
 #

@@ -91,7 +91,7 @@ message JobSpec {
   // How tasks report liveness: "heartbeat" (default).
   string membership_source = 8;
   google.protobuf.Struct membership_source_params = 9;
-  // Where load comes from: "rangelet" (default), "prometheus", "none".
+  // Where load comes from: "rangelet" (default), "router", "prometheus", "none".
   string load_source = 10;
   google.protobuf.Struct load_source_params = 11;
   // EVENTUAL (default) or LEASED. Fixed when the job is created.

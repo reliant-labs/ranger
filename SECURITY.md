@@ -56,13 +56,23 @@ trust) and keep keys out of logs, images and version control.
 | `admin`     | everything: job CRUD (`CreateJob`, `UpdateJob`, `DeleteJob`, `GetJob`, `ListJobs`), `RequestRebalance`, and every call below, with task incarnations visible | every job                       |
 | `dataplane` | `Heartbeat` and `Deregister` (act as a task of the job), plus the read calls below                                                                           | one job (`--job`), or every job |
 | `routing`   | read-only: `GetAssignment`, `WatchAssignment`, `ListGenerations`, `GetJobStatus`                                                                             | one job (`--job`), or every job |
+| `proxy`     | the `routing` calls plus `ReportLoad` (the load a router sent, for jobs on the `router` load source); never `Heartbeat` or `Deregister`                      | one job (`--job`), or every job |
 
 Give each process the least role it needs: a client that only routes keys
-(a router) gets a `routing` key; a server process that joins a job gets a
+(a router) gets a `routing` key, or a `proxy` key when it also reports the load
+it routes (`ranger extproc`, `routing.Config.ReportLoad`); a server process that joins a job gets a
 `dataplane` key scoped to that job; `admin` keys belong to operators and
 automation that manage jobs.
 
 ### What a key cannot protect against
+
+- **A `proxy` key may skew the load of its jobs.** It reports per-range load
+  that the `router` load source sums into what the balancer sees, so a
+  compromised router can make ranges look hot or cold. Reports are bounded
+  (finite, non-negative loads, a capped number of ranges, at most
+  `ranger.max_load_reporters` reporter incarnations per job) and a `proxy`
+  key cannot change membership or touch other jobs; a router is in the data
+  path anyway, where it can misroute traffic directly.
 
 - **A `dataplane` key may register, impersonate or evict any task of the jobs
   it is scoped to.** `Heartbeat` and `Deregister` identify a task by
@@ -166,6 +176,37 @@ these hold, and several are about who may call what:
   servers stop serving when their leases run out. That is availability traded
   for safety; a denial of service against the control plane (or an admin key
   that deletes the job) therefore also silences the job's servers.
+
+### Envoy integration (`ranger extproc`, `ranger sidecar`)
+
+- **The ext_proc listener authenticates nobody by default.** Anyone who can
+  reach port 9002 can open ext_proc streams (and learn which endpoint owns a
+  key). Restrict it: the Helm chart's `extproc.networkPolicy` admits only the
+  Envoy pods you list, and `--tls-cert`/`--tls-key`/`--tls-client-ca` (Helm
+  `extproc.tls`) make it mutual TLS, so only Envoys holding a client
+  certificate from your CA can connect. Each connection may hold at most
+  `--max-concurrent-streams` (default 1024) streams.
+- **The admin port serves probes and metrics; pprof is off** unless
+  `--admin-pprof` is set, because profiles reveal memory contents and the
+  admin port is reachable on the pod IP. Keep it inside the pod network.
+- **A client cannot choose its backend.** `ranger extproc` overwrites or
+  removes any client-sent `x-gateway-destination-endpoint`, and the
+  documented Envoy configuration makes OverrideHost read only the `envoy.lb`
+  dynamic metadata, which clients cannot set, and strips the header in the
+  route configuration. A client therefore cannot pin a backend even when
+  ext_proc is disabled on a route, down or timed out (`failure_mode_allow:
+true`). Do not add the header as an OverrideHost source.
+- **Router load reports are bounded and only kept where they are read.**
+  `ReportLoad` stores reports only for jobs whose `load_source` is `router`;
+  for any other job the report is validated and acknowledged but not stored
+  (counted as `source="ignored"`). Each reporter incarnation keeps at most
+  its newest 300 windows; windows shorter than 100ms and a `window_end` more
+  than 5 minutes ahead of the server's clock are refused (the same rules
+  apply to task heartbeats).
+- **`ranger sidecar`'s `/drain` only answers loopback or the pod's own IP** by default
+  (`--drain-allow-remote` opens it, e.g. for a kubelet `httpGet` hook; then
+  restrict the port with a NetworkPolicy), since anyone who can call it can
+  drain the task.
 
 ## Scope
 

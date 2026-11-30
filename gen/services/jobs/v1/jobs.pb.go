@@ -147,7 +147,7 @@ type JobSpec struct {
 	// How tasks report liveness: "heartbeat" (default).
 	MembershipSource       string           `protobuf:"bytes,8,opt,name=membership_source,json=membershipSource,proto3" json:"membership_source,omitempty"`
 	MembershipSourceParams *structpb.Struct `protobuf:"bytes,9,opt,name=membership_source_params,json=membershipSourceParams,proto3" json:"membership_source_params,omitempty"`
-	// Where load comes from: "rangelet" (default), "prometheus", "none".
+	// Where load comes from: "rangelet" (default), "router", "prometheus", "none".
 	LoadSource       string           `protobuf:"bytes,10,opt,name=load_source,json=loadSource,proto3" json:"load_source,omitempty"`
 	LoadSourceParams *structpb.Struct `protobuf:"bytes,11,opt,name=load_source_params,json=loadSourceParams,proto3" json:"load_source_params,omitempty"`
 	// EVENTUAL (default) or LEASED. Fixed when the job is created.
