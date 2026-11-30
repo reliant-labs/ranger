@@ -220,40 +220,7 @@ func (s *service) Heartbeat(ctx context.Context, jobID string, in HeartbeatInput
 		}
 
 		if load != nil {
-			var ws, we any
-			if load.GetWindowStart() != nil {
-				ws = load.GetWindowStart().AsTime()
-			}
-			if load.GetWindowEnd() != nil {
-				we = load.GetWindowEnd().AsTime()
-			}
-			// Drop what the new report supersedes (an overlapping window)
-			// and what has aged out, then record it.
-			if _, err := s.deps.DB.Exec(ctx, `DELETE FROM task_load_reports WHERE job_id = $1 AND task_id = $2
-				AND (window_end > COALESCE($3::timestamptz, now()) OR reported_at < now() - make_interval(secs => $4))`,
-				jobID, in.TaskID, ws, s.loadReportRetention().Seconds()); err != nil {
-				return err
-			}
-			_, err := s.deps.DB.Exec(ctx, `INSERT INTO task_load_reports (job_id, task_id, generation, window_start, window_end, payload, reported_at)
-				VALUES ($1, $2, $3, COALESCE($4::timestamptz, now()), COALESCE($5::timestamptz, now()), $6, now())
-				ON CONFLICT (job_id, task_id, window_end) DO UPDATE SET generation = EXCLUDED.generation,
-					window_start = EXCLUDED.window_start, payload = EXCLUDED.payload, reported_at = now()`,
-				jobID, in.TaskID, int64(load.GetGeneration()), ws, we, payload)
-			if err != nil {
-				return err
-			}
-			// Keep the task's newest maxLoadReportRows windows (the same
-			// bound router reports get): a task sending non-overlapping
-			// forward windows adds a row per heartbeat, and nothing else
-			// prunes them until they age out. A statement after the
-			// insert, on rows of the task whose row this transaction
-			// already holds: no new lock order.
-			if _, err := s.deps.DB.Exec(ctx, `DELETE FROM task_load_reports WHERE job_id = $1 AND task_id = $2
-				AND window_end < (SELECT window_end FROM task_load_reports WHERE job_id = $1 AND task_id = $2
-					ORDER BY window_end DESC LIMIT 1 OFFSET $3::int)`,
-				jobID, in.TaskID, s.maxLoadReportRows()-1); err != nil {
-				return err
-			}
+			return s.recordTaskLoad(ctx, jobID, in.TaskID, load, payload)
 		}
 		return nil
 	})
@@ -264,6 +231,47 @@ func (s *service) Heartbeat(ctx context.Context, jobID string, in HeartbeatInput
 		return HeartbeatResult{}, fmt.Errorf("store: heartbeat %s/%s: %w", jobID, in.TaskID, err)
 	}
 	return res, nil
+}
+
+// recordTaskLoad stores one task load report inside the Heartbeat
+// transaction: it drops what the report supersedes or what has aged out,
+// records it, and trims the task to its newest maxLoadReportRows windows.
+func (s *service) recordTaskLoad(ctx context.Context, jobID, taskID string, load *sharedv1.LoadReport, payload []byte) error {
+	var ws, we any
+	if load.GetWindowStart() != nil {
+		ws = load.GetWindowStart().AsTime()
+	}
+	if load.GetWindowEnd() != nil {
+		we = load.GetWindowEnd().AsTime()
+	}
+	// Drop what the new report supersedes (an overlapping window)
+	// and what has aged out, then record it.
+	if _, err := s.deps.DB.Exec(ctx, `DELETE FROM task_load_reports WHERE job_id = $1 AND task_id = $2
+			AND (window_end > COALESCE($3::timestamptz, now()) OR reported_at < now() - make_interval(secs => $4))`,
+		jobID, taskID, ws, s.loadReportRetention().Seconds()); err != nil {
+		return err
+	}
+	_, err := s.deps.DB.Exec(ctx, `INSERT INTO task_load_reports (job_id, task_id, generation, window_start, window_end, payload, reported_at)
+			VALUES ($1, $2, $3, COALESCE($4::timestamptz, now()), COALESCE($5::timestamptz, now()), $6, now())
+			ON CONFLICT (job_id, task_id, window_end) DO UPDATE SET generation = EXCLUDED.generation,
+				window_start = EXCLUDED.window_start, payload = EXCLUDED.payload, reported_at = now()`,
+		jobID, taskID, int64(load.GetGeneration()), ws, we, payload)
+	if err != nil {
+		return err
+	}
+	// Keep the task's newest maxLoadReportRows windows (the same
+	// bound router reports get): a task sending non-overlapping
+	// forward windows adds a row per heartbeat, and nothing else
+	// prunes them until they age out. A statement after the
+	// insert, on rows of the task whose row this transaction
+	// already holds: no new lock order.
+	if _, err := s.deps.DB.Exec(ctx, `DELETE FROM task_load_reports WHERE job_id = $1 AND task_id = $2
+			AND window_end < (SELECT window_end FROM task_load_reports WHERE job_id = $1 AND task_id = $2
+				ORDER BY window_end DESC LIMIT 1 OFFSET $3::int)`,
+		jobID, taskID, s.maxLoadReportRows()-1); err != nil {
+		return err
+	}
+	return nil
 }
 
 // supersedes reports whether a heartbeat from incarnation in may replace the

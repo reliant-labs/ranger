@@ -348,23 +348,9 @@ func Run(ctx context.Context, cfg Config, log *slog.Logger) error {
 	}
 
 	// Never register for a LEASED job: see the package comment.
-	check := cfg.CheckJob
-	if check == nil {
-		check = newJobCheck(cfg)
-	}
-	label := cfg.Namespace + "/" + cfg.Name
-	if cfg.Namespace == "" {
-		label = "default/" + cfg.Name
-	}
-	leased, err := checkConsistency(ctx, check, cfg.Rangelet.Backoff, label, log)
-	switch {
-	case ctx.Err() != nil:
-		log.InfoContext(ctx, "stopped before the job's consistency was checked; nothing was registered")
-		return nil
-	case err != nil:
-		return fmt.Errorf("sidecar: check job %s: %w", label, err)
-	case leased:
-		return leasedError(label)
+	label, done, err := checkJob(ctx, cfg, log)
+	if done {
+		return err
 	}
 
 	// The Rangelet reports a LEASED assignment through OnChange (the first
@@ -416,12 +402,7 @@ func Run(ctx context.Context, cfg Config, log *slog.Logger) error {
 			if err := sl.Err(); err != nil {
 				stopMon()
 				st.stopping.Store(true)
-				// No drain (nothing to hand off) and Close skips deregistering, so
-				// the newer incarnation is not disturbed.
-				stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), closeTimeout)
-				defer cancel()
-				_ = sl.Close(stopCtx)
-				return fmt.Errorf("sidecar: task %q: %w", cfg.TaskID, err)
+				return closeSuperseded(ctx, sl, cfg.TaskID, err)
 			}
 			// Done without Err means Close ran, which only this function does.
 			return errors.New("sidecar: rangelet stopped unexpectedly")
@@ -439,6 +420,42 @@ func Run(ctx context.Context, cfg Config, log *slog.Logger) error {
 	<-dr.start()
 	deregister(context.WithoutCancel(ctx), sl, log)
 	return cause
+}
+
+// checkJob runs the pre-registration consistency check (checkConsistency)
+// and returns the job's label for messages. done is true when Run must
+// return err at once: the job is LEASED, the key cannot read it, or ctx
+// ended first (then err is nil: nothing was registered).
+func checkJob(ctx context.Context, cfg Config, log *slog.Logger) (label string, done bool, err error) {
+	check := cfg.CheckJob
+	if check == nil {
+		check = newJobCheck(cfg)
+	}
+	label = cfg.Namespace + "/" + cfg.Name
+	if cfg.Namespace == "" {
+		label = "default/" + cfg.Name
+	}
+	leased, err := checkConsistency(ctx, check, cfg.Rangelet.Backoff, label, log)
+	switch {
+	case ctx.Err() != nil:
+		log.InfoContext(ctx, "stopped before the job's consistency was checked; nothing was registered")
+		return label, true, nil
+	case err != nil:
+		return label, true, fmt.Errorf("sidecar: check job %s: %w", label, err)
+	case leased:
+		return label, true, leasedError(label)
+	}
+	return label, false, nil
+}
+
+// closeSuperseded closes a superseded Rangelet: no drain (nothing to hand
+// off), and Close skips deregistering, so the newer incarnation is not
+// disturbed.
+func closeSuperseded(ctx context.Context, sl *rangelet.Rangelet, taskID string, err error) error {
+	stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), closeTimeout)
+	defer cancel()
+	_ = sl.Close(stopCtx)
+	return fmt.Errorf("sidecar: task %q: %w", taskID, err)
 }
 
 func leasedError(label string) error {
