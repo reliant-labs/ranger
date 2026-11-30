@@ -84,6 +84,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A `Watcher` never re-adopts a job id it has left, nor an older one.
 - Task garbage collection judges age by the database's clock, under the job
   lease.
+- `Rangelet.Flush` (and the Router's `FlushLoad`) wait out a load window
+  shorter than the server's 100ms floor so everything recorded before the call
+  is reported. The Rangelet waits before taking its heartbeat slot, so a
+  LEASED task's immediate acknowledgement heartbeat never queues behind a
+  Flush; `Drain` does not wait at all (DRAINING starts a handoff), and a window
+  too short to report is kept for the next heartbeat.
 
 ### Deprecated
 

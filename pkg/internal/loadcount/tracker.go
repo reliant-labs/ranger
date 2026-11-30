@@ -139,6 +139,19 @@ func (t *Tracker) Resume(now time.Time, loads []keyspace.RangeLoad, start time.T
 	return loads, start
 }
 
+// WindowStart returns when the window the next Harvest+Resume would report
+// began: the start of a carried window still within MaxCarry, else the
+// current window's start. It drains nothing, so a caller can wait out
+// MinWindow without holding anything the next report needs.
+func (t *Tracker) WindowStart(now time.Time) time.Time {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if c := t.carry; c != nil && now.Sub(c.start) <= MaxCarry && c.start.Before(t.windowStart) {
+		return c.start
+	}
+	return t.windowStart
+}
+
 // Keep stores a window whose report failed, to be folded into the next one.
 func (t *Tracker) Keep(loads []keyspace.RangeLoad, start time.Time) {
 	t.mu.Lock()

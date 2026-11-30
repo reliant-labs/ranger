@@ -452,9 +452,15 @@ func (s *Rangelet) Flush(ctx context.Context) error {
 // at once and on every later heartbeat, and returns the error if the first
 // attempt fails (the state is still sent by later heartbeats). Call it, wait
 // for OnChange to report the ranges released, then Close.
+//
+// Unlike Flush, Drain does not wait out a short load window: DRAINING starts
+// the handoff of every range the task serves (in a LEASED job, a two-phase
+// move per range), so it must not sit out up to loadcount.MinWindow first. A
+// window too short to report is kept for the next heartbeat, not lost.
 func (s *Rangelet) Drain(ctx context.Context) error {
 	s.draining.Store(true)
-	return s.Flush(ctx)
+	_, err := s.heartbeatFlush(ctx, false)
+	return err
 }
 
 // Close stops the background loops, deregisters this incarnation from the job
@@ -623,7 +629,26 @@ func (s *Rangelet) heartbeat(ctx context.Context) (*tasksv1.HeartbeatResponse, e
 // heartbeatFlush is heartbeat; with flush, a load window still shorter than
 // loadcount.MinWindow is waited out (bounded by ctx) instead of being kept
 // for the next heartbeat.
+//
+// The wait happens BEFORE the heartbeat slot is taken, never while holding
+// it: a LEASED task's acknowledgement heartbeat (kickHeartbeat) must not
+// queue behind a Flush sleeping out the window, since a handoff waits on
+// that acknowledgement. Load stays in the counters meanwhile. If another
+// heartbeat runs during the wait and reports, it carried everything
+// recorded before the Flush, and the window this one then sees is short and
+// is kept, which still satisfies Flush's promise.
 func (s *Rangelet) heartbeatFlush(ctx context.Context, flush bool) (*tasksv1.HeartbeatResponse, error) {
+	if flush && s.view.Load() != nil {
+		if wait := loadcount.MinWindow - time.Since(s.load.WindowStart(time.Now())); wait > 0 {
+			t := time.NewTimer(wait)
+			select {
+			case <-t.C:
+			case <-ctx.Done():
+				t.Stop()
+				return nil, ctx.Err()
+			}
+		}
+	}
 	if err := s.acquire(ctx); err != nil {
 		return nil, err
 	}
@@ -640,24 +665,7 @@ func (s *Rangelet) heartbeatFlush(ctx context.Context, flush bool) (*tasksv1.Hea
 	var report *sharedv1.LoadReport
 	if haveLoad {
 		loads, start = s.load.Resume(now, loads, start)
-		if wait := loadcount.MinWindow - now.Sub(start); flush && wait > 0 {
-			// Keep recording into the same window until it is long enough.
-			s.load.Keep(loads, start)
-			t := time.NewTimer(wait)
-			select {
-			case <-t.C:
-			case <-ctx.Done():
-				t.Stop()
-				return nil, ctx.Err()
-			}
-			now = time.Now()
-			gen, loads, start, haveLoad = s.load.Harvest(now, s.prevView)
-			if haveLoad {
-				loads, start = s.load.Resume(now, loads, start)
-			}
-		}
 		switch {
-		case !haveLoad:
 		case now.Sub(start) < loadcount.MinWindow:
 			// Too short for the server to accept: the heartbeat goes
 			// without a report and the window joins the next one.

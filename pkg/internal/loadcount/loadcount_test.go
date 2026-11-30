@@ -91,3 +91,24 @@ func TestCountersStopShardingPastTheBound(t *testing.T) {
 		t.Fatalf("shards %d cells %d, want 1 and %d", c.shards, len(c.cells), MaxCells)
 	}
 }
+
+func TestWindowStartFollowsTheCarriedWindow(t *testing.T) {
+	t0 := time.Unix(1000, 0)
+	tr := NewTracker(t0)
+	if got := tr.WindowStart(t0); !got.Equal(t0) {
+		t.Fatalf("fresh tracker: %v, want %v", got, t0)
+	}
+	// A harvest at t0+50ms starts a new window; keeping the short one
+	// carries its start, which is what the next report will span from.
+	t1 := t0.Add(50 * time.Millisecond)
+	_, _, start, _ := tr.Harvest(t1, func() Drainer { return nil })
+	tr.Keep(nil, start)
+	if got := tr.WindowStart(t1); !got.Equal(t0) {
+		t.Errorf("with a carried window: %v, want its start %v", got, t0)
+	}
+	// A carried window past MaxCarry is dropped by Resume, so it no longer
+	// counts.
+	if got := tr.WindowStart(t0.Add(MaxCarry + time.Second)); !got.Equal(t1) {
+		t.Errorf("with a stale carried window: %v, want the current window's start %v", got, t1)
+	}
+}
