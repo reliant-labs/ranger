@@ -880,7 +880,7 @@ message SidecarConfig {
 
   string task_id = 5 [(forge.v1.config) = {
     env_var: "TASK_ID"
-    env_var_aliases: [{name: "POD_NAME"}]
+    env_var_aliases: {name: "POD_NAME"}
     flag: "task-id"
     description: "Stable task ID within the job, e.g. a pod name. Defaults to TASK_ID, then POD_NAME, then the hostname."
   }];

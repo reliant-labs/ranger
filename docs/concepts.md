@@ -414,7 +414,7 @@ gets no ranges until it has been stable for five gaps.
   `ACTIVE`, and a handoff in flight across a leader failover waits one extra
   lease. **A job recreated under the name of a deleted LEASED job** stays
   quarantined until every lease of the deleted job has run out (a tombstone
-  the deletion leaves, valid for the *old* job's `lease_duration + 500ms`,
+  the deletion leaves, valid for the _old_ job's `lease_duration + 500ms`,
   stretched by 1%), however short the new job's lease.
 - **A restarted task is `PENDING`** (same `TaskID`, new incarnation) until its
   predecessor's last heartbeat is older than `lease_duration + 500ms`, because

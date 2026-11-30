@@ -40,12 +40,12 @@ the wire.
 
 ## Rejected alternatives
 
-| Alternative | Why not |
-| --- | --- |
-| Slicer's three leases (job, guard, bridge) | Guard + bridge make the whole job's assignment the unit of handoff; the bridge exists only to keep unchanged slices serving. Per-replica states (below) give the same "only moving ranges pause" property with one mechanism and no extra lease objects. |
-| Lease per (range, generation) row in Postgres | Hundreds of thousands of rows rewritten per generation; the heartbeat already is a per-task write, so a per-task lease costs nothing new. |
-| Leader-granted leases (assigner pushes grants) | Couples serving to the assigner's liveness and leader failover. Heartbeats go to any replica and only need the database. |
-| Wall-clock lease expiry on the client | Clock skew between task and server breaks safety. The client anchors expiry to its own monotonic clock at send time (below). |
+| Alternative                                    | Why not                                                                                                                                                                                                                                                  |
+| ---------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Slicer's three leases (job, guard, bridge)     | Guard + bridge make the whole job's assignment the unit of handoff; the bridge exists only to keep unchanged slices serving. Per-replica states (below) give the same "only moving ranges pause" property with one mechanism and no extra lease objects. |
+| Lease per (range, generation) row in Postgres  | Hundreds of thousands of rows rewritten per generation; the heartbeat already is a per-task write, so a per-task lease costs nothing new.                                                                                                                |
+| Leader-granted leases (assigner pushes grants) | Couples serving to the assigner's liveness and leader failover. Heartbeats go to any replica and only need the database.                                                                                                                                 |
+| Wall-clock lease expiry on the client          | Clock skew between task and server breaks safety. The client anchors expiry to its own monotonic clock at send time (below).                                                                                                                             |
 
 ## Mechanism
 
@@ -88,7 +88,7 @@ the only clock the control plane trusts) and returns the task row's
 `lease_fence` as `min_generation`. Because `t_send` precedes the transaction's
 start (`now()`) in real time, the client's lease always ends before
 `last_heartbeat_at + valid_for` by the database's clock (up to drift ρ).
-`GREATEST` matters: `now()` is the transaction's *start* time, so of two
+`GREATEST` matters: `now()` is the transaction's _start_ time, so of two
 concurrent heartbeats of one task the one that started later can commit
 first; a plain assignment would then move `last_heartbeat_at` backwards
 below a grant already handed out.
@@ -106,11 +106,11 @@ ranges can be granted in one step.
 assignment carrying them (fail static rather than serve wrongly). They now
 mean:
 
-| State | Task may serve? | Router sends traffic? |
-| --- | --- | --- |
-| `ACTIVE` | yes (with a valid lease) | yes |
-| `PENDING` | not yet; becomes `ACTIVE` in a later generation | yes, if no replica of the range is `ACTIVE` (the task will own the key within one handoff; it may wait briefly, see SDK) |
-| `REVOKING` | **no** | no |
+| State      | Task may serve?                                 | Router sends traffic?                                                                                                    |
+| ---------- | ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `ACTIVE`   | yes (with a valid lease)                        | yes                                                                                                                      |
+| `PENDING`  | not yet; becomes `ACTIVE` in a later generation | yes, if no replica of the range is `ACTIVE` (the task will own the key within one handoff; it may wait briefly, see SDK) |
+| `REVOKING` | **no**                                          | no                                                                                                                       |
 
 `keyspace.Replica` gains `State`. EVENTUAL jobs never publish a state other
 than `ACTIVE`, so their encoding stays the empty `replica_states`. A LEASED
@@ -141,7 +141,7 @@ Each `tasks` row gains:
   (the row was inserted with the fence).
 - `predecessor_heartbeat_at TIMESTAMPTZ NULL`: the last `last_heartbeat_at`
   of an earlier incarnation that could serve, i.e. the last grant any
-  *earlier serving-capable process* under this task ID could hold. NULL:
+  _earlier serving-capable process_ under this task ID could hold. NULL:
   none.
 - `active_incarnation TEXT NULL`: the latest incarnation a published
   assignment listed with an `ACTIVE` replica, written by the publishing
@@ -154,7 +154,7 @@ Write `gap = lease_duration + δ` (δ = 500ms). The fence is raised
 `fence_heartbeat_at = last_heartbeat_at`) in exactly these places:
 
 1. **Revocation.** In the same fenced transaction that publishes generation
-   `G` in which task `t` has a replica that is *newly* `REVOKING` (it was
+   `G` in which task `t` has a replica that is _newly_ `REVOKING` (it was
    not `REVOKING` for that key in the previous generation), for every such
    `t`. The tasks row lock serializes this with heartbeats: a heartbeat that
    commits first is captured by the snapshot, one that commits after returns
@@ -165,7 +165,7 @@ Write `gap = lease_duration + δ` (δ = 500ms). The fence is raised
    inserts a task row, replaces its incarnation, or arrives more than `gap`
    after the row's previous heartbeat (every grant the task held has
    lapsed), the fence becomes `max(lease_fence, latest generation)`, the
-   latest generation read *after* the row lock is held. The snapshot is the
+   latest generation read _after_ the row lock is held. The snapshot is the
    row's previous `last_heartbeat_at` (NULL for an insert), and a
    replacement also sets `predecessor_heartbeat_at` to it — except that a
    replacement of an incarnation that was never `ACTIVE` keeps both
@@ -178,9 +178,9 @@ Write `gap = lease_duration + δ` (δ = 500ms). The fence is raised
    started later but locked the row first may have judged the task dead at
    its own start, and a "not lapsed" verdict taken at an earlier instant
    would hand out a grant still covering the assignment the task was just
-   dropped from. In general, a claim that something has *expired* may be
+   dropped from. In general, a claim that something has _expired_ may be
    evaluated at any earlier instant (it stays true), but a claim that it has
-   *not* expired, when safety depends on it, must be evaluated after the
+   _not_ expired, when safety depends on it, must be evaluated after the
    lock that orders it against the claims of others. (The v0.1 "back from past
    its TTL" membership signal is kept as is; the lease rule uses `gap`,
    because the assigner may drop a dead task before its TTL.) An insert also
@@ -234,7 +234,7 @@ never hides a live predecessor.
 
 ### 4. Two-phase moves: one pure reconcile function
 
-The balancer stays a pure function of a *target*: the assigner hands it the
+The balancer stays a pure function of a _target_: the assigner hands it the
 previous assignment with `REVOKING` replicas removed and `PENDING` replicas
 treated as owners (`keyspace.Target`). Its output is the new target `T`.
 
@@ -243,7 +243,7 @@ target `T` into the next assignment, segment by segment (`Overlay`), merging
 adjacent segments whose replica lists end up identical. `facts` answers
 `dead(t)`, `released(t)` and `cleared(t)`.
 
-A replica of task `x` in `P` *belongs to the process named in `P.Tasks[x]`*.
+A replica of task `x` in `P` _belongs to the process named in `P.Tasks[x]`_.
 When `T.Tasks[x]` names another incarnation, `x`'s state in `P` is the old
 process's: for the new process it counts as "not `ACTIVE` in `P`", and the
 slot it occupies is unreleased until `released(x)` (whose clauses all imply
@@ -268,7 +268,7 @@ the old process's grants have ended). Per segment:
   `ACTIVE` from any other state, so `Handle.Continuous` cannot span a
   revocation.
 
-Why this bounds serving: call a task *possibly serving* for a key if it is
+Why this bounds serving: call a task _possibly serving_ for a key if it is
 `ACTIVE`, or `REVOKING`/`PENDING`/replaced and not released. Reconcile only
 removes a task from that set when it is released or dead, and only adds one
 (a promotion) when no `REVOKING` replica remains in the segment, at which
@@ -377,9 +377,9 @@ task `x ≠ y` also does from `A_x`, with `max_replicas = 1`.
 - The database never loses a committed write. Restoring the control-plane
   database to an earlier point while LEASED tasks hold leases voids the
   guarantee for up to `lease_duration`: the restored rows have forgotten
-  fences raised after the snapshot, so a task holding a generation *inside*
+  fences raised after the snapshot, so a task holding a generation _inside_
   the restored history can be granted a lease that covers a range another
-  task, holding a *post-snapshot* generation, still serves under a
+  task, holding a _post-snapshot_ generation, still serves under a
   pre-restore lease. What Ranger does (fixes 14, 25): a task reporting a
   generation above the stored history, or one whose `publish_id` the store
   does not have, gets no lease (and drops the one it holds at that reply); a leader that sees it, or whose publish finds the
@@ -391,7 +391,7 @@ task `x ≠ y` also does from `A_x`, with `max_replicas = 1`.
   safety failure, fix 25) and keep the control plane unreachable to tasks for at least `lease_duration + 500ms` measured from
   when it last served before the restore (every pre-restore lease has then
   run out), or stop the LEASED job's tasks first.
-- Clock *rates* (not offsets) of tasks and of the database host differ by at
+- Clock _rates_ (not offsets) of tasks and of the database host differ by at
   most ρ = 1% over a lease, and the database clock does not jump. δ absorbs
   scheduling noise on the database side.
 - An admin key can read incarnations and so can call `Deregister` for a live
@@ -429,7 +429,7 @@ key closes the gap. The SDK docs must say this plainly.
   added later without breaking anything.)
 - `lease_duration` (JobSpec 14), validated as above; LEASED only. It is also
   fixed at creation, and `CreateJob` writes the resolved default into the
-  stored spec: the server judges expiry by the *current* `lease_duration`,
+  stored spec: the server judges expiry by the _current_ `lease_duration`,
   so shortening it (directly, or by changing `task_ttl` or the server's
   default) would make outstanding grants outlive what the server assumes.
   An `UpdateJob` that would change the effective lease duration is refused.
@@ -479,7 +479,7 @@ implementing it; the sections above are corrected:
    publish; a task returning in between got a grant that still covered the
    assignment it was being dropped from. The publish now re-checks it under
    the row lock (and an advisory lock for missing rows), and returning tasks
-   are re-fenced by a *lapse* rule keyed on `gap`, not on `task_ttl`.
+   are re-fenced by a _lapse_ rule keyed on `gap`, not on `task_ttl`.
 3. `cleared`/acknowledgement did not distinguish processes: a replacement's
    acknowledgement released its predecessor's revocations. Added
    `predecessor_heartbeat_at`; acknowledgement counts only when cleared.
@@ -527,7 +527,7 @@ implementing it; the sections above are corrected:
     a watch-side flag would add a field to `WatchAssignmentRequest` (shared
     with another branch) for no additional guarantee.
 13. **(H2) Recreating a job with a shorter lease beat the quarantine.** The
-    recreated job's leader quarantined for *its own* lease. Deleting a
+    recreated job's leader quarantined for _its own_ lease. Deleting a
     LEASED job now leaves a tombstone `(namespace, name, expires_at)` written
     by a `BEFORE DELETE` trigger on `jobs`, which first locks every task row
     of the job (so every grant of the old job was issued before the lock)
@@ -554,7 +554,7 @@ implementing it; the sections above are corrected:
     grant; Ranger cannot see that, hence the operator rule.
 15. **(M2, L5) GC used the assigner's clock and unordered locks.**
     `DeleteStaleTasks` now takes an age, compares `last_heartbeat_at <
-    now() - age` by the database clock, runs only under the caller's job
+now() - age` by the database clock, runs only under the caller's job
     lease epoch (`ErrFenced` otherwise), and locks rows `ORDER BY task_id`
     before deleting. Revoke/FenceAll fencing locks rows in the same order.
 16. **(M3) A server default change could fail every heartbeat.** `CreateJob`
@@ -571,7 +571,7 @@ implementing it; the sections above are corrected:
     result is post-processed by `keyspace.PinInFlight`, which keeps every
     range with a non-active replica — and every range of a task that has a
     `REVOKING` replica (bounding re-fencing, fix 22) — on its current
-    eligible owners. (b) The predecessor snapshot is per *serving-capable*
+    eligible owners. (b) The predecessor snapshot is per _serving-capable_
     incarnation: the publish transaction records, for every task with an
     `ACTIVE` replica, `active_incarnation` (after verifying the row still has
     that incarnation; `ErrStale` otherwise), and a replacement snapshots
@@ -582,10 +582,10 @@ implementing it; the sections above are corrected:
     not be waited out. A crash loop of never-promoted processes therefore no
     longer keeps the task uncleared or its revocations unreleased forever.
     (c) A task whose incarnation changed three times within `5 × gap` is
-    *flapping* (`lease.Flaps`) and ineligible for the target until stable
+    _flapping_ (`lease.Flaps`) and ineligible for the target until stable
     for `5 × gap`, so its ranges move to stable tasks. Rejected: the
     reviewer's "retarget a range PENDING > N×gap on an uncleared task"; with
-    (b) a task is uncleared for at most one gap after an *active*
+    (b) a task is uncleared for at most one gap after an _active_
     incarnation's last heartbeat, so that condition can no longer persist,
     and (c) covers what it was for (a task that keeps restarting).
 18. **(L1) Mixed-version control planes.** A v0.1 replica's `Deregister`
@@ -595,7 +595,7 @@ implementing it; the sections above are corrected:
     gone (cascade). v0.1 replicas cannot otherwise act on LEASED jobs:
     their `jobspec.Resolve` rejects LEASED, so their heartbeat handler
     refuses and their assigner does not balance. (forge's migrator refuses
-    to auto-migrate *down*, but a v0.1 binary started with
+    to auto-migrate _down_, but a v0.1 binary started with
     `AUTO_MIGRATE=false` would still run against the newer schema, hence
     the trigger.) Documented: upgrade every replica before creating LEASED
     jobs.
@@ -607,7 +607,7 @@ implementing it; the sections above are corrected:
     SHA-256; incarnations are 128-bit random, so it is not invertible), in
     EVENTUAL and LEASED alike, and the Rangelet compares the digest of its
     own incarnation. Only the task itself and admins (`GetJobStatus`) know
-    real incarnations. A dataplane key can still *supersede* a task (that
+    real incarnations. A dataplane key can still _supersede_ a task (that
     was always so), which is safe: the replacement waits out its
     predecessor (fix 17b). Cost: on upgrade every EVENTUAL task looks
     restarted once (one `Since` reset).
@@ -636,7 +636,7 @@ implementing it; the sections above are corrected:
     switches off, operator outage honored): a start-over reused a
     generation number.** The restored history ended at gen 35; a task held
     old gen 48 (ACTIVE on a range) but had not yet heartbeated, so the
-    leader's high water was 47 and its start-over published *a different*
+    leader's high water was 47 and its start-over published _a different_
     gen 48. The task then reported applied = 48, which is not above the
     stored latest, got a lease with fence 48, and that lease covered the old
     gen 48 it still held, while another task was promoted on the range.
@@ -669,7 +669,7 @@ implementing it; the sections above are corrected:
     (conservative: a successor of a freshly registered process waits one
     gap even if it was never promoted).
 28. **(simulation, safety) A → B → A within the leader's window.** The
-    publish compared the row's incarnation *string* with the one the
+    publish compared the row's incarnation _string_ with the one the
     leader read; a zombie returning (it may supersede a replacement silent
     for `task_ttl`) restores the same string with a fresh lease the leader
     never judged. Rows now carry `incarnation_seq`, drawn from a database
