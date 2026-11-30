@@ -461,9 +461,11 @@ key. Within one job a later holder always has a larger generation
 The guarantee assumes:
 
 - **The database never loses a committed write.** After restoring the
-  control-plane database to an earlier point, keep the control plane
-  unreachable to tasks for at least `lease_duration + 500ms` from when it last
-  served before the restore, or stop the LEASED jobs' tasks first. The
+  control-plane database to an earlier point, restart every control-plane
+  replica (none may keep pre-restore assignments in memory) and keep the
+  control plane unreachable to tasks for at least `lease_duration + 500ms`
+  from when it last served before the restore, or stop the LEASED jobs' tasks
+  first. The
   restored rows have forgotten fences raised after the snapshot, so otherwise a
   task holding a generation inside the restored history can be granted a lease
   on a range that another task still serves under its pre-restore lease, for

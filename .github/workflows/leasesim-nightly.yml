@@ -1,0 +1,41 @@
+name: leasesim nightly
+
+# The deterministic safety simulation of LEASED consistency
+# (internal/leasesim) at a scale `task test` cannot afford: 200,000 seeds, on
+# every core of the runner, with no seed budget. A failure prints the failing
+# seed, a one-line reproduction and the tail of its trace; the seed reproduces
+# exactly on any machine:
+#
+#   RANGER_LEASESIM_SEED=<seed> go test ./internal/leasesim -run 'TestSafety$' -v
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+    inputs:
+      seeds:
+        description: "Number of seeds to run"
+        required: false
+        default: "200000"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: leasesim-nightly-${{ github.event_name }}
+  cancel-in-progress: false
+
+jobs:
+  simulate:
+    name: LEASED safety simulation
+    runs-on: ubuntu-latest
+    timeout-minutes: 200
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Simulate
+        env:
+          RANGER_LEASESIM_SEEDS: ${{ github.event.inputs.seeds || '200000' }}
+        run: go test ./internal/leasesim -run 'TestSafetySlow$' -timeout 3h -v

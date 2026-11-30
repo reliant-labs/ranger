@@ -376,8 +376,10 @@ task `x ≠ y` also does from `A_x`, with `max_replicas = 1`.
   does not have, gets no lease (and drops the one it holds at that reply); a leader that sees it, or whose publish finds the
   history behind it, republishes everything `PENDING` with every fence
   raised and quarantines for one lease. What it cannot do is see the first
-  window. **Operator requirement:** after restoring, keep the control plane
-  unreachable to tasks for at least `lease_duration + 500ms` measured from
+  window. **Operator requirement:** after restoring, restart every
+  control-plane replica (none may keep pre-restore assignments in memory: a
+  distributor replaying one leaves tasks lease-less, a liveness rather than a
+  safety failure, fix 25) and keep the control plane unreachable to tasks for at least `lease_duration + 500ms` measured from
   when it last served before the restore (every pre-restore lease has then
   run out), or stop the LEASED job's tasks first.
 - Clock *rates* (not offsets) of tasks and of the database host differ by at

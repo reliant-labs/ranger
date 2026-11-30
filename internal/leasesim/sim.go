@@ -4,6 +4,7 @@ import (
 	"container/heap"
 	"fmt"
 	"math/rand/v2"
+	"slices"
 	"strings"
 	"time"
 
@@ -11,21 +12,19 @@ import (
 	"github.com/reliant-labs/ranger/pkg/lease"
 )
 
-// The job's timing. They are smaller than the production defaults (ttl 15s,
-// heartbeat 5s, lease 10s) so a run covers many leases in a short virtual
-// time, but obey the same validation: LeaseDuration >= 2*HeartbeatInterval
-// and LeaseDuration + lease.Slack <= TaskTTL.
+// The timing of a job. The numbers are smaller than the production defaults
+// (ttl 15s, heartbeat 5s, lease 10s) so a run covers many leases in a short
+// virtual time, but obey the same validation: lease >= 2*HeartbeatInterval
+// and lease + lease.Slack <= task_ttl. Tasks heartbeat at a fixed interval;
+// the lease and task_ttl are per job, so a recreated job may be shorter or
+// longer than the one it replaces.
 const (
-	LeaseDuration     = 2 * time.Second
-	TaskTTL           = 3 * time.Second
 	HeartbeatInterval = time.Second
 	// HeartbeatTimeout is how long a task waits for a heartbeat's response
 	// (on its own monotonic clock) before it gives up and may send another.
 	HeartbeatTimeout = 800 * time.Millisecond
-	// StepInterval is the leader's periodic step.
+	// StepInterval is the leader's periodic step (its poll).
 	StepInterval = 500 * time.Millisecond
-	// GCAfter is how long a task row may be silent before it is deleted.
-	GCAfter = 10 * TaskTTL
 
 	// maxPause and maxPartition bound the fault windows.
 	maxPause     = 4 * time.Second
@@ -36,21 +35,43 @@ const (
 	numDists    = 3
 )
 
-var gap = lease.Gap(LeaseDuration)
+// leaseChoices are the lease durations a job may be created with.
+var leaseChoices = []time.Duration{2 * time.Second, 3 * time.Second, 4 * time.Second}
+
+// maxGap is the largest lease gap any job of a run can have.
+var maxGap = lease.Gap(leaseChoices[len(leaseChoices)-1])
+
+// jobInfo is one incarnation of the job (a delete and re-create under the same
+// name makes a new one with a new id, and possibly another lease).
+type jobInfo struct {
+	seq int
+	// id sorts in creation order, like the ULIDs of production job ids.
+	id         string
+	lease, ttl time.Duration
+	gap        time.Duration
+}
+
+func newJobInfo(seq int, leaseDur, ttlExtra time.Duration) *jobInfo {
+	return &jobInfo{seq: seq, id: fmt.Sprintf("job-%04d", seq), lease: leaseDur, ttl: leaseDur + lease.Slack + ttlExtra, gap: lease.Gap(leaseDur)}
+}
 
 // LivenessBound is how long after the faults stop every key must be owned
-// again by some live process, and stay owned for livenessHold.
+// again by some live process, and stay owned for livenessHold, for a run
+// whose longest lease gap is g.
 //
 // The chain it covers, worst case: the faults stop while a leader that just
-// took over is quarantined (lease.Quarantine, 2.5s) after waking from a pause
-// (up to maxPause, 4s, though pauses are clipped to the end of the faults);
-// a handoff then waits for the old owner's fence to expire (gap, 2.5s) or for
-// a dead or replaced owner's predecessor grant to expire (another gap); the
-// leader notices within a couple of steps (0.5s each), publishes, and the new
-// owner installs it (distributor lag, 0.1s once healed) and heartbeats for
-// its grant (a heartbeat interval or two). That sums to ~14s; 8 gaps (20s)
-// leaves room for two chained handoffs.
-func LivenessBound() time.Duration { return 8 * gap }
+// took over (or just detected a restore, or inherited a deleted job's
+// tombstone) is quarantined (about one gap, plus the tombstone's remainder,
+// which is at most another) after waking from a pause (pauses are clipped to
+// the end of the faults); a handoff then waits for the old owner's fence to
+// expire (a gap) or for a dead or replaced owner's predecessor grant to
+// expire (another gap); the leader notices within a couple of steps (0.5s
+// each), publishes, and the new owner installs it (distributor lag, 0.1s
+// once healed) and heartbeats for its grant (a heartbeat interval or two).
+// That is five or six gaps; 8 leaves room for two chained handoffs. A task
+// crash-looping past the heal adds only the time to be recognized as flapping
+// (three restarts), one gap for its revocations to expire and a handoff.
+func LivenessBound(g time.Duration) time.Duration { return 8 * g }
 
 const livenessHold = 3 * time.Second
 
@@ -93,6 +114,81 @@ type Knobs struct {
 	// SkipPredecessor: a replaced incarnation's last heartbeat is not
 	// recorded, so the replacement counts as cleared at once.
 	SkipPredecessor bool
+
+	// NoHeldIdentity: the heartbeat does not name the assignment the task
+	// holds by identity (job, generation and a digest of its content), so
+	// "applied <= stored latest" is all the control plane checks before
+	// granting a lease. After a restore the same generation number can name
+	// different content (a regression publish reuses a number a task already
+	// holds), and the task is re-granted a lease covering its old
+	// assignment. Found by this simulation (Focus "restore", seed 15163).
+	// The sound rule, and the default here: no lease unless the held
+	// assignment is the stored one at that generation.
+	NoHeldIdentity bool
+	// ForgetFlapsOnDelete reproduces production's lease.Flaps usage: the
+	// leader forgets a task's restart history when its row is gone, which a
+	// graceful close (Deregister) causes. A crash loop of processes that
+	// close gracefully then never accumulates enough changes to be flapping,
+	// and keeps being re-promoted. The sound rule, and the default here, keeps
+	// the history until it ages out. (Found by seed 1008460.)
+	ForgetFlapsOnDelete bool
+	// InsertNotActive: a heartbeat that inserts a task row leaves
+	// active_incarnation NULL (production after fix 17b). A zombie whose row
+	// was deleted (its replacement closed gracefully) then re-registers
+	// under an incarnation a published assignment still lists ACTIVE, gets a
+	// grant covering that assignment, and its own replacement, finding no
+	// "active" incarnation to wait out, is promoted while it still serves.
+	// Found by this simulation (seed 1011218). The sound rule, and the
+	// default here: an insert records its incarnation as possibly active.
+	InsertNotActive bool
+	// ActiveChecksIncarnationOnly: the publish's active check compares only
+	// the incarnation string the assignment names with the row's, as
+	// production does (fix 17b). The sound rule, and the default here, also
+	// compares the row's incarnation SEQUENCE (how many replacements the row
+	// has had): a task can flip incarnation A -> B -> A inside the leader's
+	// publish window (a stale newcomer B is superseded by the returning
+	// zombie A, which the newer B then replaces again), so the string
+	// matches though A's returning grant, issued after the leader judged A
+	// cleared, covers the assignment B is being promoted over. Found by this
+	// simulation (seed 7124, focus leader-pause).
+	ActiveChecksIncarnationOnly bool
+	// NumberOnlyCAS: the leader's staleness checks compare generation
+	// NUMBERS only: the publish's compare-and-set against the latest
+	// generation, and the regression check "stored latest < held". After a
+	// restore the same number can name different content, so a leader whose
+	// prev is a pre-restore assignment passes both, reconciles against a
+	// history that no longer exists and publishes the next number. The sound
+	// rule, and the default here, compares the publish identity (the stored
+	// assignment at the generation must be the very one the leader holds); a
+	// mismatch is a conflict and, when the stored latest is not above the
+	// held generation, a regression. Found by seed 60312, focus restore.
+	NumberOnlyCAS bool
+	// NoTombstone: the leader of a job recreated under a deleted job's name
+	// ignores the tombstone and quarantines only for its own lease.
+	NoTombstone bool
+	// RestoreKeepsPrev: on a detected history regression the leader
+	// reconciles against the restored assignment (republishing it with every
+	// fence raised, as before the review) instead of starting over from
+	// nothing, and does not restart its quarantine at the publish.
+	RestoreKeepsPrev bool
+	// RestoreWithoutOutage: a database restore happens with no outage, i.e.
+	// the documented operator requirement is not met. EXPECTED to violate
+	// safety: it shows the requirement is needed.
+	RestoreWithoutOutage bool
+	// PredecessorAlways: a replacement always snapshots the replaced
+	// incarnation's last heartbeat as predecessor and fence snapshot (the
+	// rule before active_incarnation). EXPECTED to break liveness for a task
+	// that crash-loops: its revocations never expire.
+	PredecessorAlways bool
+	// RangeletIgnoresIncarnation: a Rangelet serves from a replica listed
+	// under any incarnation of its task ID.
+	RangeletIgnoresIncarnation bool
+	// PublishSkipsCAS: a publish does not check that the latest generation is
+	// the one the leader reconciled against.
+	PublishSkipsCAS bool
+	// SkipActiveCheck: a publish does not verify that each task it lists
+	// ACTIVE still runs the incarnation the assignment names.
+	SkipActiveCheck bool
 }
 
 // AllKnobs names every knob, for the tests.
@@ -108,6 +204,19 @@ func AllKnobs() map[string]Knobs {
 		"NoQuarantine":        {NoQuarantine: true},
 		"IgnoreMinGeneration": {IgnoreMinGeneration: true},
 		"SkipPredecessor":     {SkipPredecessor: true},
+
+		"NoHeldIdentity":              {NoHeldIdentity: true},
+		"ForgetFlapsOnDelete":         {ForgetFlapsOnDelete: true},
+		"InsertNotActive":             {InsertNotActive: true},
+		"ActiveChecksIncarnationOnly": {ActiveChecksIncarnationOnly: true},
+		"NumberOnlyCAS":               {NumberOnlyCAS: true},
+		"NoTombstone":                 {NoTombstone: true},
+		"RestoreKeepsPrev":            {RestoreKeepsPrev: true},
+		"RestoreWithoutOutage":        {RestoreWithoutOutage: true},
+		"PredecessorAlways":           {PredecessorAlways: true},
+		"RangeletIgnoresIncarnation":  {RangeletIgnoresIncarnation: true},
+		"PublishSkipsCAS":             {PublishSkipsCAS: true},
+		"SkipActiveCheck":             {SkipActiveCheck: true},
 	}
 }
 
@@ -129,6 +238,10 @@ type Config struct {
 	TxnLag time.Duration
 	// Calm injects no faults at all (a healthy cluster must converge).
 	Calm bool
+	// Focus names a fault ("restore", "recreate-job", "crashloop", ...) whose
+	// weight is multiplied by ten, so a search for a switch that only a rare
+	// fault can break needs fewer seeds. The default runs have no focus.
+	Focus string
 	// TraceLines keeps the last n trace lines in Result.Trace.
 	TraceLines int
 }
@@ -210,8 +323,26 @@ type sim struct {
 
 	maxRep int
 	txnLag time.Duration
-	jobID  string
-	jobSeq int
+	job    *jobInfo
+	// maxJobGap is the longest gap of any job of this run so far.
+	maxJobGap time.Duration
+	bound     time.Duration
+	// tombExpires is the expiry (database clock) of the tombstone the last
+	// deleted job left under the job's name; tombOK says there is one.
+	tombExpires time.Duration
+	tombOK      bool
+	// downUntil: the control plane's database is unreachable before then (an
+	// outage around a restore). lastServed is the last time it answered a
+	// heartbeat; era counts restores, so work scheduled before one is dropped.
+	downUntil, lastServed time.Duration
+	era                   int
+	snaps                 []*snapshot
+	oldAssigns            []*keyspace.Assignment
+	epochSeq              uint64
+	loopSlot              *slot
+	// pin: the leader post-processes its target with keyspace.PinInFlight (as
+	// production does); otherwise it feeds Reconcile adversarial targets.
+	pin bool
 
 	slots []*slot
 	procs []*proc
@@ -321,15 +452,59 @@ func (s *sim) between(lo, hi time.Duration) time.Duration {
 }
 
 // newJob starts the job over, as a delete and re-create under the same name
-// does: a new job id, empty task rows and no history. Processes keep what
-// they hold.
-func (s *sim) newJob() {
-	s.jobSeq++
-	s.jobID = fmt.Sprintf("job-%d", s.jobSeq)
-	s.db = db{rows: make([]*row, len(s.slots)), epoch: s.db.epoch}
-	for _, d := range s.dists {
-		d.latest = nil
+// does: a new job id (and lease), empty task rows and no history. Processes
+// keep what they hold. Deleting a job leaves a tombstone: at the deletion's
+// database time t, with every task row locked (so every grant of the old job
+// was issued before and none can be after), it expires at
+// t + gap_old*(1+drift). Distributor replicas that have not noticed the
+// deletion keep serving the old job's assignment for a while.
+func (s *sim) newJob(leaseDur, ttlExtra time.Duration) {
+	seq := 1
+	if s.job != nil {
+		seq = s.job.seq + 1
+		exp := s.now + time.Duration(float64(s.job.gap)*(1+lease.Drift))
+		if s.tombOK {
+			exp = max(exp, s.tombExpires)
+		}
+		s.tombExpires, s.tombOK = exp, true
 	}
+	if n := len(s.db.assigns); n > 0 {
+		s.oldAssigns = append(s.oldAssigns, s.db.assigns[max(0, n-4):]...)
+	}
+	s.job = newJobInfo(seq, leaseDur, ttlExtra)
+	s.maxJobGap = max(s.maxJobGap, s.job.gap)
+	s.db = db{rows: make([]*row, len(s.slots)), epoch: s.db.epoch}
+	s.snaps = nil
+	s.era++
+	for _, d := range s.dists {
+		if s.job.seq == 1 || s.chance(0.5) {
+			d.latest = nil
+		}
+	}
+}
+
+func (s *sim) dbUp() bool { return s.now >= s.downUntil }
+
+// takeSnapshot is the backup: now and then the database is copied, and the
+// last few copies are kept for a restore to pick from.
+func (s *sim) takeSnapshot() {
+	if s.dbUp() {
+		s.snaps = append(s.snaps, s.db.snapshot(s.now))
+		if len(s.snaps) > 4 {
+			s.snaps = s.snaps[1:]
+		}
+	}
+	s.after(s.between(time.Second, 3*time.Second), "db.snapshot", s.takeSnapshot)
+}
+
+// drawLease picks a job's lease and how much room task_ttl leaves above
+// lease + slack. The first job of a run is mostly the shortest lease.
+func (s *sim) drawLease(first bool) (time.Duration, time.Duration) {
+	l := leaseChoices[0]
+	if !first || s.chance(0.4) {
+		l = leaseChoices[s.rng.IntN(len(leaseChoices))]
+	}
+	return l, []time.Duration{0, 500 * time.Millisecond}[s.rng.IntN(2)]
 }
 
 func (s *sim) lag() time.Duration {
@@ -385,13 +560,14 @@ func (s *sim) setup() {
 		faultPhase = 0
 	}
 	s.healAt = faultPhase
-	s.endAt = s.healAt + LivenessBound() + 2*livenessHold
+	s.endAt = s.healAt + LivenessBound(maxGap) + 2*livenessHold
+	s.pin = s.chance(0.6)
 	s.net = s.faultyNet()
 
 	for i := range n {
 		s.slots = append(s.slots, &slot{idx: i, id: keyspace.TaskID(fmt.Sprintf("t%d", i))})
 	}
-	s.newJob()
+	s.newJob(s.drawLease(true))
 	for d := range numDists {
 		// Distributor 0 is prompt; the others lag by their own amounts.
 		s.dists = append(s.dists, &dist{lagMax: s.between(0, time.Duration(d)*700*time.Millisecond) + 30*time.Millisecond, baseLag: s.between(time.Millisecond, 30*time.Millisecond)})
@@ -409,7 +585,7 @@ func (s *sim) setup() {
 			}
 		})
 	}
-	s.at(time.Second, "db.gc", s.gc)
+	s.after(s.between(time.Second, 3*time.Second), "db.snapshot", s.takeSnapshot)
 	if !cfg.Calm {
 		s.scheduleFaults(faultPhase)
 	}
@@ -421,10 +597,12 @@ func (s *sim) setup() {
 // LivenessBound applies.
 func (s *sim) heal() {
 	s.healed = true
+	s.bound = LivenessBound(s.maxJobGap)
+	s.endAt = s.healAt + s.bound + 2*livenessHold
 	s.net, s.stormUntil = healthyNet(), 0
 	for _, sl := range s.slots {
 		sl.win = [numLegs]window{}
-		if sl.cur != nil && !sl.cur.alive {
+		if sl != s.loopSlot && sl.cur != nil && !sl.cur.alive {
 			s.startProc(sl)
 		}
 	}
@@ -450,7 +628,7 @@ func (s *sim) livenessTick() {
 		}
 	default:
 		s.liveSince = -1
-		if s.now > s.healAt+LivenessBound() {
+		if s.now > s.healAt+s.bound {
 			s.failf("liveness", "%s", s.livenessReport())
 			return
 		}
@@ -483,13 +661,21 @@ func (s *sim) allOwned() bool {
 
 func (s *sim) livenessReport() string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "not every key is owned by a live process %v after the faults stopped (bound %v)\n", s.now-s.healAt, LivenessBound())
+	fmt.Fprintf(&b, "not every key is owned by a live process %v after the faults stopped (bound %v)\n", s.now-s.healAt, s.bound)
 	a := s.db.latestAssignment()
 	if a == nil {
 		b.WriteString("  no assignment published\n")
 		return b.String()
 	}
-	fmt.Fprintf(&b, "  latest %s\n", showAssignment(a))
+	fmt.Fprintf(&b, "  latest %s job=%s (current job %s)\n", showAssignment(a), a.JobID, s.job.id)
+	ids := make([]keyspace.TaskID, 0, len(a.Tasks))
+	for id := range a.Tasks {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	for _, id := range ids {
+		fmt.Fprintf(&b, "    task %s names %s\n", id, a.Tasks[id].Incarnation)
+	}
 	for _, p := range s.procs {
 		if p.alive {
 			fmt.Fprintf(&b, "  %s\n", p.describe(s.now))

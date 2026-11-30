@@ -24,36 +24,96 @@ type leader struct {
 	epoch uint64
 	// qEnd is when the quarantine ends (virtual time), measured on the
 	// leader's own clock whose rate is within lease.Drift of real time.
-	qEnd        time.Duration
-	rate        float64
-	prev        *keyspace.Assignment
+	qEnd time.Duration
+	// tombEnd is when the tombstone read at takeover expires, on the
+	// leader's clock (0: none).
+	tombEnd time.Duration
+	rate    float64
+	prev    *keyspace.Assignment
+	// highWater is the highest generation the leader published, loaded or saw
+	// a task report applied; regressed says the store's history is behind it
+	// (a restore), so the next publish starts over (design fix 14).
+	highWater   uint64
+	regressed   bool
+	flaps       lease.Flaps
+	ticks       int
 	pausedUntil time.Duration
 	dead        bool
 	busy        bool
 	kickAt      time.Duration
 	// churn is the chance, per step, of moving a random replica in the
-	// target regardless of load or handoffs in flight: Reconcile is safe for
-	// every target sequence, so the simulation feeds it adversarial ones.
+	// target regardless of load or handoffs in flight (when the run does not
+	// pin them): Reconcile is safe for every target sequence, so the
+	// simulation feeds it adversarial ones.
 	churn float64
 }
 
+// startLeader is a replica taking the job's lease at a new epoch: no memory
+// beyond the database, and quarantined for one lease of this job by its own
+// clock, and until the tombstone of a job deleted under the same name has
+// expired (the remainder read now from the database clock, stretched by the
+// drift bound, as lease.Quarantine stretches the lease).
 func (s *sim) startLeader() *leader {
-	s.db.epoch++
-	l := &leader{s: s, epoch: s.db.epoch, prev: s.db.latestAssignment(), churn: s.churn}
+	s.epochSeq++
+	s.db.epoch = s.epochSeq
+	l := &leader{s: s, epoch: s.epochSeq, churn: s.churn}
+	l.loadPrev()
 	l.rate = 1 - clockSpread + 2*clockSpread*s.rng.Float64()
 	if s.chance(0.3) {
 		l.rate = 1 + clockSpread
 	}
-	l.qEnd = s.now + time.Duration(float64(lease.Quarantine(LeaseDuration))/l.rate)
+	q := lease.Quarantine(s.job.lease)
+	if s.tombOK && !s.cfg.Knobs.NoTombstone && s.tombExpires > max(s.now, s.downUntil) {
+		q = max(q, time.Duration(float64(s.tombExpires-max(s.now, s.downUntil))*(1+lease.Drift))+1)
+	}
+	// A replica takes the job lease through the database, so its quarantine
+	// cannot start before the database is reachable.
+	from := max(s.now, s.downUntil)
+	l.qEnd = from + time.Duration(float64(q)/l.rate)
+	if s.tombOK && !s.cfg.Knobs.NoTombstone && s.tombExpires > from {
+		l.tombEnd = l.qEnd - time.Duration(float64(lease.Quarantine(s.job.lease))/l.rate)
+		l.tombEnd = from + time.Duration(float64(time.Duration(float64(s.tombExpires-from)*(1+lease.Drift))+1)/l.rate)
+	}
 	if s.cfg.Knobs.NoQuarantine {
 		l.qEnd = s.now
 	}
 	s.ldr = l
 	s.stat("ldr.start")
-	s.tracef("leader epoch=%d takes over prev=%s qEnd=%.3fs", l.epoch, genOf(l.prev), l.qEnd.Seconds())
+	s.tracef("leader epoch=%d takes over prev=%s regressed=%v qEnd=%.3fs", l.epoch, genOf(l.prev), l.regressed, l.qEnd.Seconds())
 	l.kick(0)
 	l.tick()
 	return l
+}
+
+// loadPrev is the assigner's loadPrevious: the latest stored assignment, and
+// a floor of every generation stored or applied by a task; a held assignment
+// older than the floor is a regression.
+func (l *leader) loadPrev() {
+	s := l.s
+	l.prev = s.db.latestAssignment()
+	floor := uint64(0)
+	for _, r := range s.db.rows {
+		if r != nil {
+			floor = max(floor, r.applied)
+		}
+	}
+	if l.prev != nil {
+		floor = max(floor, l.prev.Generation)
+	}
+	l.highWater = max(l.highWater, floor)
+	l.regressed = l.prev != nil && l.highWater > l.prev.Generation
+}
+
+// regressedFrom reports whether the store's history has fallen behind
+// held, an assignment the leader holds: the stored latest generation is
+// below it, or (the sound rule) is not above it yet is not the assignment
+// held.
+func (s *sim) regressedFrom(held *keyspace.Assignment) bool {
+	latest := s.db.latest()
+	if latest < held.Generation {
+		return true
+	}
+	return !s.cfg.Knobs.NumberOnlyCAS && latest == held.Generation && s.db.latestAssignment() != held
 }
 
 func genOf(a *keyspace.Assignment) string {
@@ -78,9 +138,13 @@ func (l *leader) guard(fn func()) func() {
 
 func (l *leader) quarantined() bool { return l.s.now < l.qEnd }
 
-// tick is the periodic step.
+// tick is the periodic step, which also sweeps long-dead task rows.
 func (l *leader) tick() {
 	l.s.after(time.Duration(float64(StepInterval)/l.rate), "ldr.tick", l.guard(func() {
+		l.ticks++
+		if l.ticks%2 == 0 {
+			l.s.gc(l)
+		}
 		l.step()
 		l.tick()
 	}))
@@ -118,25 +182,59 @@ func (l *leader) publishLag() time.Duration {
 
 func (l *leader) step() {
 	s := l.s
-	if l.busy {
+	if l.busy || !s.dbUp() {
 		return
 	}
-	recs, eligible := s.records()
-	target := l.target(recs, eligible)
-	if target == nil {
-		return
+	// checkRegress: the store's latest generation fell below what this
+	// leader holds (a restore under a live leader).
+	if l.prev != nil && s.regressedFrom(l.prev) {
+		l.highWater = max(l.highWater, l.prev.Generation)
+		l.regressed = true
 	}
+	recs, eligible, seqs := s.records()
+	// observeApplied: a task applied a generation above everything this
+	// leader knows of, or above its own assignment.
 	var maxApplied uint64
 	for _, r := range recs {
 		maxApplied = max(maxApplied, r.Applied)
 	}
-	var prevGen uint64
+	if maxApplied > l.highWater {
+		if l.prev != nil && maxApplied > l.prev.Generation {
+			l.regressed = true
+		}
+		l.highWater = maxApplied
+	}
+	// Flapping tasks (design fix 17c) are not eligible for the target.
+	present := map[keyspace.TaskID]bool{}
+	for id, r := range recs {
+		present[id] = true
+		l.flaps.Observe(s.now, id, r.Incarnation, s.job.gap)
+	}
+	if s.cfg.Knobs.ForgetFlapsOnDelete {
+		l.flaps.Forget(present)
+	} else {
+		// A graceful close deletes the row; the history stays until it ages
+		// out (design fix 26).
+		l.flaps.Prune(s.now, present, s.job.gap)
+	}
+	eligible = slices.DeleteFunc(eligible, func(sl *slot) bool {
+		if l.flaps.Flapping(s.now, sl.id, s.job.gap) {
+			s.stat("ldr.flapping")
+			return true
+		}
+		return false
+	})
+	target := l.target(recs, eligible)
+	if target == nil {
+		return
+	}
+	prevGen := uint64(0)
 	if l.prev != nil {
 		prevGen = l.prev.Generation
 	}
 	in := lease.PlanInput{
-		Prev: l.prev, Target: target, Generation: max(prevGen, maxApplied) + 1,
-		Records: recs, Gap: gap, Quarantined: l.quarantined(),
+		Prev: l.prev, Target: target, Generation: max(prevGen, l.highWater) + 1,
+		Records: recs, Gap: s.job.gap, Quarantined: l.quarantined(), Regressed: l.regressed,
 	}
 	out := s.plan(in, l.prev)
 	if out.RecheckIn > 0 {
@@ -152,14 +250,27 @@ func (l *leader) step() {
 		s.failf("model", "reconcile produced an invalid assignment: %v\nprev=%s\nnext=%s", err, showAssignment(l.prev), showAssignment(out.Next))
 		return
 	}
+	if in.Regressed {
+		s.stat("ldr.regressed")
+	}
 	l.busy = true
-	s.after(l.publishLag(), "ldr.publish", l.guard(func() { l.publish(out, s.now) }))
+	s.after(l.publishLag(), "ldr.publish", l.guard(func() { l.publish(out, s.now, in.Regressed, seqs, l.prev) }))
 }
 
-// plan is lease.Plan, except under the ReleasePending knob, which reconciles
-// with a Facts that releases every task holding a PENDING replica.
+// plan is lease.Plan, except under two switches: ReleasePending reconciles
+// with a Facts that releases every task holding a PENDING replica, and
+// RestoreKeepsPrev answers a regression the old way, reconciling against the
+// restored assignment (instead of from nothing) and republishing it with
+// every fence raised.
 func (s *sim) plan(in lease.PlanInput, prev *keyspace.Assignment) lease.PlanOutput {
-	if !s.cfg.Knobs.ReleasePending {
+	k := s.cfg.Knobs
+	if k.RestoreKeepsPrev && in.Regressed {
+		in.Regressed = false
+		out := lease.Plan(in)
+		out.Publish, out.Fencing.FenceAll, out.Fencing.ExpectLatest = true, true, 0
+		return out
+	}
+	if !k.ReleasePending {
 		return lease.Plan(in)
 	}
 	facts := releasePendingFacts{Facts: lease.Facts{Records: in.Records, Gap: in.Gap, Quarantined: in.Quarantined}, pending: map[keyspace.TaskID]bool{}}
@@ -193,18 +304,23 @@ func (f releasePendingFacts) Released(id keyspace.TaskID) bool {
 }
 
 // publish runs the publishing transaction (started at start by the database's
-// clock; it takes its locks after a transaction lag).
-func (l *leader) publish(out lease.PlanOutput, start time.Duration) {
+// clock; it takes its locks after a transaction lag). regressed says the
+// publish is the start-over after a detected regression: once it commits the
+// leader restarts its quarantine, because it has just republished everything
+// from facts it could not trust. A transaction caught by a restore (era) or
+// by an outage never commits.
+func (l *leader) publish(out lease.PlanOutput, start time.Duration, regressed bool, seqs map[keyspace.TaskID]int, expect *keyspace.Assignment) {
 	s := l.s
+	era := s.era
 	s.after(s.lag(), "ldr.publish.exec", func() {
 		l.busy = false
-		if l.dead {
+		if l.dead || s.era != era || !s.dbUp() {
 			return
 		}
 		next := out.Next
-		err := s.execPublish(l, next, out.Fencing, start)
+		err := s.execPublish(l, next, out.Fencing, start, seqs, expect)
 		if s.traceOn {
-			s.tracef("ldr publish epoch=%d %s revoke=%v dead=%v -> %v", l.epoch, showAssignment(next), out.Fencing.Revoke, out.Fencing.DroppedDead, err)
+			s.tracef("ldr publish epoch=%d %s revoke=%v dead=%v regressed=%v -> %v", l.epoch, showAssignment(next), out.Fencing.Revoke, out.Fencing.DroppedDead, regressed, err)
 		}
 		switch err {
 		case pubOK:
@@ -222,6 +338,16 @@ func (l *leader) publish(out lease.PlanOutput, start time.Duration) {
 				s.stat("released." + out.ReleasedBy)
 			}
 			l.prev = next
+			l.highWater = max(l.highWater, next.Generation)
+			if regressed {
+				s.stat("pub.regressed")
+				l.regressed = false
+				if !s.cfg.Knobs.RestoreKeepsPrev {
+					// The quarantine restarts; the tombstone's remainder
+					// (read at takeover) still applies on top of it.
+					l.qEnd = max(s.now+time.Duration(float64(lease.Quarantine(s.job.lease))/l.rate), l.tombEnd)
+				}
+			}
 			s.onPublish(next)
 			if out.InFlight {
 				l.kick(50 * time.Millisecond)
@@ -233,7 +359,12 @@ func (l *leader) publish(out lease.PlanOutput, start time.Duration) {
 			l.dead = true
 		case pubConflict:
 			s.stat("pub.conflict")
-			l.prev = s.db.latestAssignment()
+			held := l.prev
+			l.loadPrev()
+			if held != nil && s.regressedFrom(held) {
+				l.highWater = max(l.highWater, held.Generation)
+				l.regressed = true
+			}
 			l.kick(50 * time.Millisecond)
 		case pubStale:
 			s.stat("pub.stale")
@@ -322,7 +453,7 @@ func (l *leader) target(recs map[keyspace.TaskID]lease.Record, eligible []*slot)
 			l.perturb(owners, ids, load())
 		}
 	}
-	t := &keyspace.Assignment{JobID: s.jobID, Tasks: map[keyspace.TaskID]keyspace.Task{}}
+	t := &keyspace.Assignment{JobID: s.job.id, Tasks: map[keyspace.TaskID]keyspace.Task{}}
 	for i, o := range owners {
 		ra := keyspace.RangeAssignment{Start: rangeStart(i)}
 		for _, id := range o {
@@ -336,6 +467,15 @@ func (l *leader) target(recs map[keyspace.TaskID]lease.Record, eligible []*slot)
 			t.Tasks[id] = keyspace.Task{ID: id, Incarnation: inc}
 		}
 		t.Ranges = append(t.Ranges, ra)
+	}
+	if s.pin && len(eligible) > 0 {
+		// Production's balancer result goes through PinInFlight, so moves
+		// never pile up on a range with a handoff in flight.
+		current := map[keyspace.TaskID]keyspace.Task{}
+		for _, sl := range eligible {
+			current[sl.id] = keyspace.Task{ID: sl.id, Incarnation: recs[sl.id].Incarnation}
+		}
+		t = keyspace.PinInFlight(l.prev, t, current)
 	}
 	return t
 }

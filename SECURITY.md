@@ -125,9 +125,12 @@ these hold, and several are about who may call what:
   leases to tasks reporting generations above the stored history and, once it
   sees the regression, republishes everything `PENDING` with every fence raised
   and waits out a lease, but it cannot see that first window. **After a
-  restore, keep the control plane unreachable to tasks for at least
-  `lease_duration + 500ms` from when it last served before the restore, or stop
-  the LEASED jobs' tasks first.** Anyone who can write the database can grant
+  restore, restart every control-plane replica and keep the control plane
+  unreachable to tasks for at least `lease_duration + 500ms` from when it last
+  served before the restore, or stop the LEASED jobs' tasks first.** (A replica
+  that kept serving a pre-restore assignment cannot break exclusivity — its
+  `publish_id` matches nothing stored, so tasks holding it get no lease — but
+  it can keep them idle.) Anyone who can write the database can grant
   ownership; protect it as you do the control plane.
 - **Clock rates are bounded, offsets are not trusted.** Leases are measured on
   each task's monotonic clock and expiry on the database's clock; a task or

@@ -35,15 +35,14 @@ func envSeeds(def int) int {
 // own single-goroutine simulation, so parallelism changes nothing about
 // what a seed does.
 func sweep(cfg Config, from uint64, n int, stopAtFirst bool) (fails []Result, stats Stats) {
-	fails, stats, _ = sweepUntil(cfg, from, n, stopAtFirst, time.Time{})
+	fails, stats, _ = sweepN(cfg, from, n, stopAtFirst, runtime.GOMAXPROCS(0))
 	return fails, stats
 }
 
-// sweepUntil is sweep that also stops starting seeds at deadline (zero: no
-// deadline), returning how many seeds ran. Which seeds run then depends on
-// the machine's speed, but every seed's result is still a pure function of
-// its number, so a failure reproduces exactly.
-func sweepUntil(cfg Config, from uint64, n int, stopAtFirst bool, deadline time.Time) (fails []Result, stats Stats, ran int) {
+// sweepN is sweep with a bound on the workers, returning how many seeds ran.
+// Every seed's result is a pure function of its number, whatever the worker
+// count, so a failure reproduces exactly.
+func sweepN(cfg Config, from uint64, n int, stopAtFirst bool, workers int) (fails []Result, stats Stats, ran int) {
 	var (
 		mu   sync.Mutex
 		next = from
@@ -51,13 +50,13 @@ func sweepUntil(cfg Config, from uint64, n int, stopAtFirst bool, deadline time.
 		wg   sync.WaitGroup
 	)
 	stats = Stats{}
-	for range runtime.GOMAXPROCS(0) {
+	for range max(workers, 1) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			for {
 				mu.Lock()
-				if done || next >= from+uint64(n) || (!deadline.IsZero() && time.Now().After(deadline)) {
+				if done || next >= from+uint64(n) {
 					mu.Unlock()
 					return
 				}
@@ -122,28 +121,37 @@ func TestSafety(t *testing.T) {
 	requireCoverage(t, stats)
 }
 
-// slowBudget bounds TestSafetySlow's wall time in `task test` (which runs
-// with -race and a 120s package timeout on machines of any size): it runs up
-// to 20,000 seeds, stopping early at the budget.
-const slowBudget = 45 * time.Second
+// slowSeeds is TestSafetySlow's seed count in `task test`, which runs with
+// -race and a 120s package timeout on machines of any size; slowWorkers
+// bounds its parallelism so it never holds the whole machine. The count is
+// exact, not time-boxed, so what it covers does not depend on how fast the
+// machine is, and the floor below it can be exact too.
+const (
+	slowSeeds   = 3000
+	slowWorkers = 4
+)
 
-// TestSafetySlow is the large run: the same property over many more seeds,
-// from a disjoint range. In `task test` it is time-boxed (slowBudget); the
-// nightly lane sets RANGER_LEASESIM_SEEDS to run an exact count with no
-// deadline, e.g. RANGER_LEASESIM_SEEDS=200000 go test ./internal/leasesim
-// -run TestSafetySlow -timeout 2h.
+// TestSafetySlow is the large run: the same property over more seeds, from a
+// range disjoint from TestSafety's. Without RANGER_LEASESIM_SEEDS it runs
+// exactly slowSeeds seeds on at most slowWorkers workers; the nightly lane
+// (.github/workflows/leasesim-nightly.yml) sets RANGER_LEASESIM_SEEDS to run
+// a huge count on every core. It fails if it ran fewer seeds than asked.
 func TestSafetySlow(t *testing.T) {
-	testkit.Slow(t, "runs up to 20,000 seeds of the LEASED safety simulation, about 10s of CPU per thousand")
-	n, deadline := 20000, time.Now().Add(slowBudget)
+	testkit.Slow(t, "runs 3,000 seeds of the LEASED safety simulation, about 10s of CPU per thousand")
+	n, workers := slowSeeds, slowWorkers
 	if os.Getenv("RANGER_LEASESIM_SEEDS") != "" {
-		n, deadline = envSeeds(n), time.Time{}
+		n, workers = envSeeds(n), runtime.GOMAXPROCS(0)
 	}
 	start := time.Now()
-	fails, stats, ran := sweepUntil(Config{}, 1_000_000, n, true, deadline)
+	fails, stats, ran := sweepN(Config{}, 1_000_000, n, true, workers)
 	if len(fails) > 0 {
 		failSeed(t, Config{}, fails[0])
 	}
-	t.Logf("%d seeds ok in %v; %v", ran, time.Since(start), stats)
+	if ran < n {
+		t.Fatalf("ran %d seeds, want %d", ran, n)
+	}
+	t.Logf("%d seeds ok in %v on %d workers; %v", ran, time.Since(start), workers, stats)
+	requireCoverage(t, stats)
 }
 
 // requireCoverage fails when a sweep never exercised the paths the safety
@@ -155,6 +163,8 @@ func requireCoverage(t *testing.T, stats Stats) {
 		"pub.revoke", "pub.promote", "pub.droppedDead", "pub.stale", "pub.fenced",
 		"released.ack", "released.expiry", "hb.lapse", "hb.replace", "hb.superseded", "hb.resp.late",
 		"fault.partition", "fault.pause", "fault.zombie", "fault.failover", "fault.distReset", "fault.recreate",
+		"fault.restore", "fault.crashloop", "fault.leaderPause", "redeliver.old", "install.newjob", "hb.nolease", "hb.nolease.dropped",
+		"hb.replace.inactive", "ldr.flapping", "ldr.regressed", "pub.regressed", "crashloop.afterHeal",
 		"proc.crash", "proc.close", "dereg.drain", "install.ignored", "net.lost", "net.dup",
 	} {
 		if stats[name] == 0 {
@@ -194,37 +204,87 @@ func TestDeterministic(t *testing.T) {
 	}
 }
 
-// knobSearchSeeds is how many seeds the teeth test may use per knob; the
-// slower knobs need the most (see knobSeeds for what each is known to need).
-const knobSearchSeeds = 6000
+// knobSearchSeeds is how many seeds the teeth test may use per switch when
+// its pinned seed no longer fails (the model changed).
+const knobSearchSeeds = 40000
 
-// knobSeeds are seeds known to violate the invariant under each knob, found
-// by searching (sweep with the knob on; the 20,000-seed search found each
-// within its first ~5,400 seeds). They keep the teeth test fast
-// and are re-verified every run; if the model changes and a pinned seed no
-// longer fails, the test falls back to searching, so the pins are an
+// knobFocus names the fault a switch needs weighted up to be found within a
+// modest budget; knobWant is the kind of failure the switch must produce
+// (safety unless listed).
+var (
+	knobFocus = map[string]string{
+		"NoTombstone":          "recreate-job",
+		"RestoreKeepsPrev":     "restore",
+		"RestoreWithoutOutage": "restore",
+		"NoHeldIdentity":       "restore",
+		"PredecessorAlways":    "crashloop",
+		"ForgetFlapsOnDelete":  "crashloop",
+		"NumberOnlyCAS":        "restore",
+		"InsertNotActive":      "zombie",
+
+		"ActiveChecksIncarnationOnly": "leader-pause",
+	}
+	knobWant = map[string]string{"PredecessorAlways": "liveness", "ForgetFlapsOnDelete": "liveness"}
+)
+
+// knobSeeds are seeds known to fail under each switch (with its knobFocus),
+// found by searching (sweep with the switch on). They keep the teeth test
+// fast and are re-verified every run; if the model changes and a pinned seed
+// no longer fails, the test falls back to searching, so the pins are an
 // optimization, not part of the claim.
 var knobSeeds = map[string]uint64{
-	"LapseAtTxStart":      5378, // the bug this simulation found in internal/store.Heartbeat
-	"SkipDeadRecheck":     39,
-	"SkipLapseFence":      2,
-	"PlainLastHeartbeat":  245,
-	"ReleasePending":      0,
-	"GrantAtReceipt":      751,
-	"NoRevokeFence":       0,
-	"NoQuarantine":        4,
-	"IgnoreMinGeneration": 2,
-	"SkipPredecessor":     2,
+	"LapseAtTxStart":              2012, // the heartbeat/publish race of review round 1 (store.Heartbeat)
+	"NoHeldIdentity":              2659, // restore: a regression publish reuses a generation number a task holds
+	"NumberOnlyCAS":               60312,
+	"InsertNotActive":             122990,
+	"ActiveChecksIncarnationOnly": 7124,
+	"ForgetFlapsOnDelete":         7033, // liveness: a gracefully closing crash loop is never flapping
+	"SkipDeadRecheck":             123,
+	"SkipLapseFence":              0,
+	"PlainLastHeartbeat":          11,
+	"ReleasePending":              8,
+	"GrantAtReceipt":              701,
+	"NoRevokeFence":               1,
+	"NoQuarantine":                16,
+	"IgnoreMinGeneration":         0,
+	"SkipPredecessor":             1,
+	"NoTombstone":                 148,
+	"RestoreKeepsPrev":            11424,
+	"RestoreWithoutOutage":        204, // expected to fail: the operator requirement is needed
+	"PredecessorAlways":           3,   // liveness: a crash-looping task's revocations never expire
+	"RangeletIgnoresIncarnation":  1,
+	"SkipActiveCheck":             134,
 }
 
-// TestKnobsHaveTeeth proves the simulation can fail: every knob that breaks
-// one rule of the protocol is caught by some seed, which is then run again
-// to show the failure reproduces and is a safety violation.
+// notCatchableAlone lists switches the simulation cannot catch by themselves
+// because another rule covers the same hole. PublishSkipsCAS: the publish's
+// compare-and-set on the latest generation is redundant with the active
+// check (incarnation, and its replacement counter) plus the dead re-check:
+// with those in place no seed fails without it, in 150,000 seeds each of the
+// default mix and of the restore, leader-pause, zombie and crashloop focuses
+// (it was caught, at seed 7124 with the leader-pause focus, only while the
+// active check compared incarnation strings alone). The CAS still belongs in
+// production: it is what makes a stale leader's plan fail fast rather than
+// rely on those two checks catching each consequence of it.
+var notCatchableAlone = map[string]string{
+	"PublishSkipsCAS": "redundant with the active check plus the dead re-check",
+}
+
+// TestKnobsHaveTeeth proves the simulation can fail: every switch that breaks
+// one rule of the protocol is caught by some seed, as a violation of the
+// kind it should cause, which is then run again to show it reproduces.
 func TestKnobsHaveTeeth(t *testing.T) {
 	for name, k := range AllKnobs() {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			cfg := Config{Knobs: k}
+			if why, ok := notCatchableAlone[name]; ok {
+				t.Skipf("%s is not catchable alone: %s", name, why)
+			}
+			cfg := Config{Knobs: k, Focus: knobFocus[name]}
+			want := knobWant[name]
+			if want == "" {
+				want = "safety"
+			}
 			var found *Result
 			if seed, ok := knobSeeds[name]; ok {
 				c := cfg
@@ -239,18 +299,18 @@ func TestKnobsHaveTeeth(t *testing.T) {
 				}
 				fails, _ := sweep(cfg, 0, knobSearchSeeds, true)
 				if len(fails) == 0 {
-					t.Fatalf("knob %s: no seed in %d violated anything; the simulation cannot see this bug", name, knobSearchSeeds)
+					t.Fatalf("switch %s: no seed in %d failed; the simulation cannot see this bug", name, knobSearchSeeds)
 				}
 				found = &fails[0]
-				t.Logf("knob %s: first failing seed %d (pin it in knobSeeds)", name, found.Seed)
+				t.Logf("switch %s: first failing seed %d (pin it in knobSeeds)", name, found.Seed)
 			}
-			if f, ok := found.Err.(*Failure); !ok || f.Kind != "safety" {
-				t.Fatalf("knob %s: seed %d failed as %v, want a safety violation", name, found.Seed, found.Err)
+			if f, ok := found.Err.(*Failure); !ok || f.Kind != want {
+				t.Fatalf("switch %s: seed %d failed as %v, want a %s failure", name, found.Seed, found.Err, want)
 			}
 			c := cfg
 			c.Seed = found.Seed
 			if again := Run(c); fmt.Sprint(again.Err) != fmt.Sprint(found.Err) {
-				t.Fatalf("knob %s: seed %d does not reproduce", name, found.Seed)
+				t.Fatalf("switch %s: seed %d does not reproduce", name, found.Seed)
 			}
 		})
 	}

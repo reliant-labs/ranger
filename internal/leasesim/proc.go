@@ -2,6 +2,7 @@ package leasesim
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -46,8 +47,11 @@ type proc struct {
 	pausedUntil time.Duration
 
 	installed *keyspace.Assignment
-	grant     *lease.Grant
-	dist      *dist
+	// left are the job ids this process has moved on from; it never adopts
+	// one again (design fix 21).
+	left  map[string]bool
+	grant *lease.Grant
+	dist  *dist
 
 	hbBusy      bool
 	hbSeq       uint64
@@ -63,7 +67,11 @@ func (p *proc) owns(t time.Duration, k keyspace.Key) bool {
 	if !p.alive {
 		return false
 	}
-	return lease.Serves(p.installed, p.sl.id, p.inc, p.grant, p.mono(t), k)
+	inc := p.inc
+	if p.s.cfg.Knobs.RangeletIgnoresIncarnation && p.installed != nil {
+		inc = p.installed.Tasks[p.sl.id].Incarnation
+	}
+	return lease.Serves(p.installed, p.sl.id, inc, p.grant, p.mono(t), k)
 }
 
 // guard wraps a process-side event: it is dropped once the process is gone and
@@ -95,17 +103,18 @@ func (p *proc) describe(now time.Duration) string {
 
 func (s *sim) startProc(sl *slot) *proc {
 	sl.starts++
-	p := &proc{s: s, sl: sl, inc: fmt.Sprintf("%s.%d", sl.id, sl.starts), alive: true}
+	p := &proc{s: s, sl: sl, inc: fmt.Sprintf("%s.%d", sl.id, sl.starts), alive: true, left: map[string]bool{}}
 	// Later incarnations carry later start times, as processes started later
 	// do; the nanosecond tie-break covers two starts in one virtual instant.
 	p.born = s.now + time.Duration(sl.starts)
 	p.off, p.rate = s.clock()
 	sl.cur = p
-	s.procs = append(s.procs, p)
 	s.stat("proc.start")
 	if s.traceOn {
 		s.tracef("start %s", p.describe(s.now))
 	}
+	s.procs = slices.DeleteFunc(s.procs, func(q *proc) bool { return !q.alive })
+	s.procs = append(s.procs, p)
 	s.connect(p, s.dists[s.rng.IntN(len(s.dists))])
 	s.after(s.between(0, 50*time.Millisecond), "hb.first", p.guard(p.tick))
 	s.after(s.between(time.Second, 5*time.Second), "watch.reconnect", p.guard(p.reconnect))
@@ -161,7 +170,7 @@ func (p *proc) sendHeartbeat() {
 	if p.installed != nil {
 		applied = p.installed.Generation
 	}
-	req := hbReq{p: p, seq: seq, inc: p.inc, startedAt: p.born, applied: applied}
+	req := hbReq{p: p, seq: seq, inc: p.inc, startedAt: p.born, applied: applied, held: p.installed}
 	s.stat("hb.sent")
 	s.deliver(p.sl, legReq, "hb.req", func() { s.serverHeartbeat(req) })
 	s.after(time.Duration(float64(HeartbeatTimeout)/p.rate), "hb.timeout", p.guard(func() {
@@ -192,6 +201,11 @@ func (p *proc) onHeartbeat(r hbResp) {
 		return
 	}
 	switch {
+	case r.noLease:
+		// A successful reply without a lease: the job is not granting one
+		// (design fix 14), so the held grant goes.
+		p.grant = nil
+		s.stat("hb.nolease.dropped")
 	case r.superseded:
 		p.superseded = true
 		p.grant = nil
@@ -206,7 +220,7 @@ func (p *proc) onHeartbeat(r hbResp) {
 		if s.cfg.Knobs.IgnoreMinGeneration {
 			minGen = 0
 		}
-		g := lease.NewGrant(sentAt, LeaseDuration, minGen, r.job)
+		g := lease.NewGrant(sentAt, r.validFor, minGen, r.job)
 		p.grant = &g
 		s.dirty = true
 		s.stat("hb.granted")
@@ -221,9 +235,21 @@ func (p *proc) install(a *keyspace.Assignment) {
 	if p.superseded {
 		return
 	}
-	if old := p.installed; old != nil && old.JobID == a.JobID && a.Generation <= old.Generation {
-		s.stat("install.ignored")
-		return
+	// Never re-adopt a job id it has left, nor adopt an older job than the
+	// one it holds (ids sort in creation order); a newer generation of the
+	// held job, or a newer job, replaces it.
+	if old := p.installed; old != nil {
+		switch {
+		case p.left[a.JobID], a.JobID < old.JobID:
+			s.stat("install.ignored")
+			return
+		case a.JobID == old.JobID && a.Generation <= old.Generation:
+			s.stat("install.ignored")
+			return
+		case a.JobID > old.JobID:
+			p.left[old.JobID] = true
+			s.stat("install.newjob")
+		}
 	}
 	changed := ownView(p.installed, p.sl.id) != ownView(a, p.sl.id)
 	p.installed = a
@@ -276,7 +302,14 @@ func (d *dist) resync(s *sim) func() {
 	return func() {
 		// A replica polls the database now and then, so one that restarted
 		// against a stale snapshot catches up (unless it is frozen).
-		if a := s.db.latestAssignment(); a != nil && s.now >= d.frozenUntil && (s.healed || s.chance(0.3)) {
+		if a := s.db.latestAssignment(); a != nil && s.dbUp() && s.now >= d.frozenUntil && (s.healed || s.chance(0.3)) {
+			// A replica follows the database: a generation at or above the
+			// stored latest that is not the stored assignment is a history
+			// that no longer exists (a restore), which it drops.
+			if d.latest != nil && d.latest != a && d.latest.JobID == a.JobID && d.latest.Generation >= a.Generation {
+				d.latest = nil
+				s.stat("dist.dropped")
+			}
 			d.learn(s, a)
 		}
 		for _, p := range d.watchers {
@@ -295,10 +328,7 @@ func (d *dist) push(s *sim, p *proc, a *keyspace.Assignment) {
 
 // learn is the distributor noticing generation a.
 func (d *dist) learn(s *sim, a *keyspace.Assignment) {
-	if a.JobID != s.jobID {
-		return
-	}
-	if d.latest != nil && d.latest.JobID == a.JobID && a.Generation <= d.latest.Generation {
+	if l := d.latest; l != nil && (a.JobID < l.JobID || a.JobID == l.JobID && a.Generation <= l.Generation) {
 		return
 	}
 	d.latest = a
