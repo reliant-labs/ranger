@@ -303,6 +303,16 @@ func (s *service) fence(ctx context.Context, jobID string, gen, latest int64, f 
 	if f.ExpectLatest != 0 && uint64(latest) != f.ExpectLatest {
 		return fmt.Errorf("%w: job %s reconciled against generation %d, latest is %d", ErrConflict, jobID, f.ExpectLatest, latest)
 	}
+	if f.ExpectLatest != 0 && f.ExpectPublishID != "" {
+		var pid string
+		if err := s.deps.DB.QueryRow(ctx, `SELECT COALESCE(publish_id, '') FROM assignments WHERE job_id = $1 AND generation = $2`,
+			jobID, latest).Scan(&pid); err != nil {
+			return err
+		}
+		if pid != f.ExpectPublishID {
+			return fmt.Errorf("%w: job %s generation %d is not the assignment it was reconciled against (restored?)", ErrConflict, jobID, latest)
+		}
+	}
 	if len(f.DroppedDead) > 0 {
 		if _, err := s.deps.DB.Exec(ctx, `SELECT pg_advisory_xact_lock(`+registrationLockSQL+`)`, jobID); err != nil {
 			return err
@@ -341,12 +351,12 @@ func (s *service) fence(ctx context.Context, jobID string, gen, latest int64, f 
 	// restarted since, the replacement may not have snapshotted it (it was
 	// not active then), so the publish must not make it active now.
 	activeIDs, activeIncs := make([]string, 0, len(f.Active)), make([]string, 0, len(f.Active))
-	for id, inc := range f.Active {
-		if r, ok := rows[id]; !ok || r.incarnation != inc {
+	for id, a := range f.Active {
+		if r, ok := rows[id]; !ok || r.incarnation != a.Incarnation || r.seq != a.Seq {
 			return fmt.Errorf("%w: job %s: task %s restarted since its row was read", ErrStale, jobID, id)
 		}
-		if rows[id].active != inc {
-			activeIDs, activeIncs = append(activeIDs, id), append(activeIncs, inc)
+		if rows[id].active != a.Incarnation {
+			activeIDs, activeIncs = append(activeIDs, id), append(activeIncs, a.Incarnation)
 		}
 	}
 	if len(activeIDs) > 0 {
@@ -372,6 +382,7 @@ func (s *service) fence(ctx context.Context, jobID string, gen, latest int64, f 
 // lockedTask is what fence needs of a locked task row.
 type lockedTask struct {
 	incarnation, active string
+	seq                 int64
 	// fresh: heartbeated within the gap (by the database clock).
 	fresh bool
 }
@@ -383,7 +394,7 @@ func (s *service) lockTasks(ctx context.Context, jobID string, ids []string, all
 	if len(ids) == 0 && !all {
 		return out, nil
 	}
-	rows, err := s.deps.DB.Query(ctx, `SELECT task_id, incarnation, COALESCE(active_incarnation, ''),
+	rows, err := s.deps.DB.Query(ctx, `SELECT task_id, incarnation, COALESCE(active_incarnation, ''), incarnation_seq,
 			last_heartbeat_at >= now() - make_interval(secs => $4)
 		FROM tasks WHERE job_id = $1 AND ($3 OR task_id = ANY($2::text[])) ORDER BY task_id FOR UPDATE`,
 		jobID, ids, all, gap.Seconds())
@@ -396,7 +407,7 @@ func (s *service) lockTasks(ctx context.Context, jobID string, ids []string, all
 			id string
 			t  lockedTask
 		)
-		if err := rows.Scan(&id, &t.incarnation, &t.active, &t.fresh); err != nil {
+		if err := rows.Scan(&id, &t.incarnation, &t.active, &t.seq, &t.fresh); err != nil {
 			return nil, err
 		}
 		out[id] = t

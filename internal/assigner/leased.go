@@ -85,7 +85,7 @@ func (r *runner) notFlapping(tasks, eligible []store.Task, gap time.Duration) []
 		present[id] = true
 		r.flaps.Observe(now, id, t.Incarnation, gap)
 	}
-	r.flaps.Forget(present)
+	r.flaps.Prune(now, present, gap)
 	out := eligible[:0:0]
 	for _, t := range eligible {
 		if !r.flaps.Flapping(now, keyspace.TaskID(t.TaskID), gap) {
@@ -196,12 +196,13 @@ func (r *runner) stepLeased(ctx context.Context, log *slog.Logger, job store.Job
 	}
 	prev, prevInFlight, startOver := r.prev, keyspace.InFlight(r.prev), r.regressed
 	f := store.Fencing{
-		ExpectLatest: out.Fencing.ExpectLatest,
-		Revoke:       taskIDs(out.Fencing.Revoke),
-		DroppedDead:  taskIDs(out.Fencing.DroppedDead),
-		FenceAll:     out.Fencing.FenceAll,
-		Active:       activeIncarnations(next, tasks),
-		Gap:          st.LeaseGap,
+		ExpectLatest:    out.Fencing.ExpectLatest,
+		ExpectPublishID: out.Fencing.ExpectPublishID,
+		Revoke:          taskIDs(out.Fencing.Revoke),
+		DroppedDead:     taskIDs(out.Fencing.DroppedDead),
+		FenceAll:        out.Fencing.FenceAll,
+		Active:          activeIncarnations(next, tasks),
+		Gap:             st.LeaseGap,
 	}
 	published, err := r.publishLeased(ctx, next, st.HistoryLimit, reason, f)
 	if err != nil || !published {
@@ -296,21 +297,24 @@ func newPublishID() (string, error) {
 // store.Fencing.Active. A listed incarnation that is not the row's current
 // one is passed as the digest, which no row matches, so the publish is
 // refused as stale.
-func activeIncarnations(a *keyspace.Assignment, rows []store.Task) map[string]string {
-	real := make(map[keyspace.TaskID]string, len(rows))
+func activeIncarnations(a *keyspace.Assignment, rows []store.Task) map[string]store.ActiveIncarnation {
+	real := make(map[keyspace.TaskID]store.Task, len(rows))
 	for _, t := range rows {
-		real[keyspace.TaskID(t.TaskID)] = t.Incarnation
+		real[keyspace.TaskID(t.TaskID)] = t
 	}
-	out := map[string]string{}
+	out := map[string]store.ActiveIncarnation{}
 	for _, r := range a.Ranges {
 		for _, rep := range r.Replicas {
 			if rep.State != keyspace.StateActive {
 				continue
 			}
 			listed := a.Tasks[rep.Task].Incarnation
-			out[string(rep.Task)] = listed
-			if inc, ok := real[rep.Task]; ok && keyspace.IncarnationDigest(a.JobID, rep.Task, inc) == listed {
-				out[string(rep.Task)] = inc
+			out[string(rep.Task)] = store.ActiveIncarnation{Incarnation: listed, Seq: -1}
+			// The row's incarnation_seq as read with the rows this step
+			// reconciled with: the publish refuses if it changed since, even
+			// back to the same incarnation (design fix 28).
+			if t, ok := real[rep.Task]; ok && keyspace.IncarnationDigest(a.JobID, rep.Task, t.Incarnation) == listed {
+				out[string(rep.Task)] = store.ActiveIncarnation{Incarnation: t.Incarnation, Seq: t.IncarnationSeq}
 			}
 		}
 	}

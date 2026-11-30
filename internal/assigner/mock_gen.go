@@ -64,7 +64,7 @@ func (m *MockService) LedJobs() []string {
 var _ Service = (*MockService)(nil)
 
 // forge:section MockStore
-// forge:hash=8186cdb38fd9edcda440ffd63a0ffc78554592bcf081291005ae32c85ac9a32d
+// forge:hash=26120a4dbd8d4c78358309dd1d0674f2501022fde7876f511975f312b076e7aa
 
 // MockStore is a test mock for the Store interface.
 //
@@ -76,7 +76,7 @@ type MockStore struct {
 	contractkit.Recorder
 	ListJobsFunc                func(context.Context) ([]store.Job, error)
 	LeaseCandidatesFunc         func(context.Context, string) ([]string, error)
-	LatestGenerationFunc        func(context.Context, string) (uint64, error)
+	LatestAssignmentMetaFunc    func(context.Context, string) (store.AssignmentMeta, error)
 	MaxAppliedGenerationFunc    func(context.Context, string) (uint64, error)
 	AcquireLeaseFunc            func(context.Context, string, string, time.Duration) (store.Lease, bool, error)
 	ReleaseLeaseFunc            func(context.Context, store.Lease) (bool, error)
@@ -108,13 +108,13 @@ func (m *MockStore) LeaseCandidates(ctx context.Context, holder string) ([]strin
 	return nil, contractkit.MockNotSet("MockStore", "LeaseCandidates")
 }
 
-// LatestGeneration records the call and delegates to LatestGenerationFunc when set.
-func (m *MockStore) LatestGeneration(ctx context.Context, jobID string) (uint64, error) {
-	m.Recorder.Record("LatestGeneration", ctx, jobID)
-	if m.LatestGenerationFunc != nil {
-		return m.LatestGenerationFunc(ctx, jobID)
+// LatestAssignmentMeta records the call and delegates to LatestAssignmentMetaFunc when set.
+func (m *MockStore) LatestAssignmentMeta(ctx context.Context, jobID string) (store.AssignmentMeta, error) {
+	m.Recorder.Record("LatestAssignmentMeta", ctx, jobID)
+	if m.LatestAssignmentMetaFunc != nil {
+		return m.LatestAssignmentMetaFunc(ctx, jobID)
 	}
-	return 0, contractkit.MockNotSet("MockStore", "LatestGeneration")
+	return *new(store.AssignmentMeta), contractkit.MockNotSet("MockStore", "LatestAssignmentMeta")
 }
 
 // MaxAppliedGeneration records the call and delegates to MaxAppliedGenerationFunc when set.

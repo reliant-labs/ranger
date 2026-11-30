@@ -50,18 +50,27 @@ func (r *runner) checkRegress(ctx context.Context, log *slog.Logger) {
 	if r.prev == nil {
 		return
 	}
-	latest, err := r.s.deps.Store.LatestGeneration(ctx, r.jobID)
-	if err != nil {
+	meta, err := r.s.deps.Store.LatestAssignmentMeta(ctx, r.jobID)
+	var latest uint64
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+	case err != nil:
 		if ctx.Err() == nil {
 			log.WarnContext(ctx, "assigner: latest generation check failed", "error", err)
 		}
 		return
+	default:
+		latest = meta.Generation
 	}
-	if latest >= r.prev.Generation {
+	// Same number, other content (a LEASED publish_id differs) is a
+	// regression too: after a restore the stored latest can reuse the number
+	// of an assignment this leader holds (design fix 29).
+	reused := latest == r.prev.Generation && r.prev.PublishID != "" && meta.PublishID != r.prev.PublishID
+	if latest > r.prev.Generation || (latest == r.prev.Generation && !reused) {
 		return
 	}
-	log.WarnContext(ctx, "assigner: the store's latest generation is below this leader's; the history regressed",
-		"stored", latest, "held", r.prev.Generation)
+	log.WarnContext(ctx, "assigner: the store's history is behind (or other than) this leader's; the history regressed",
+		"stored", latest, "held", r.prev.Generation, "same_number_other_content", reused)
 	r.highWater = max(r.highWater, r.prev.Generation)
 	r.regressed = true
 }
@@ -85,6 +94,12 @@ func (r *runner) loadPrevious(ctx context.Context) error {
 	applied, err := r.s.deps.Store.MaxAppliedGeneration(ctx, r.jobID)
 	if err != nil {
 		return fmt.Errorf("max applied generation: %w", err)
+	}
+	// A held LEASED assignment whose generation number the store now has with
+	// other content (another publish_id) means the history was restored
+	// under this leader: everything this runner held is above it.
+	if old := r.prev; old != nil && prev != nil && old.PublishID != "" && prev.Generation == old.Generation && prev.PublishID != old.PublishID {
+		r.highWater = max(r.highWater, old.Generation+1)
 	}
 	r.prev = prev
 	floor := applied

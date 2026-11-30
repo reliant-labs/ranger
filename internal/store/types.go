@@ -153,8 +153,19 @@ type Task struct {
 	FenceHeartbeatAge       time.Duration
 	PredecessorHeartbeatAge time.Duration
 	// ActiveIncarnation is the latest incarnation a published LEASED
-	// assignment listed with an ACTIVE replica ("" when none).
+	// assignment listed with an ACTIVE replica, or that a LEASED insert
+	// registered ("" when none).
 	ActiveIncarnation string
+	// IncarnationSeq changes (from a database sequence) on every insert and
+	// incarnation change, so A -> B -> A is told apart from A.
+	IncarnationSeq int64
+}
+
+// ActiveIncarnation names one process of a task as a LEASED publish makes
+// it ACTIVE: the incarnation and the row's IncarnationSeq the leader read.
+type ActiveIncarnation struct {
+	Incarnation string
+	Seq         int64
 }
 
 // Fencing is what a LEASED publish does to the job's task rows in the same
@@ -176,10 +187,16 @@ type Fencing struct {
 	// FenceAll raises every task's fence (a history regression).
 	FenceAll bool
 	// Active maps every task with an ACTIVE replica in the assignment to the
-	// incarnation the assignment lists for it. Each row must still have
-	// that incarnation (else ErrStale: the task restarted since the rows
-	// were read) and records it as its active_incarnation.
-	Active map[string]string
+	// process the assignment lists for it. Each row must still have that
+	// incarnation and IncarnationSeq (else ErrStale: the task restarted since
+	// the rows were read, possibly back to the same incarnation) and records
+	// it as its active_incarnation.
+	Active map[string]ActiveIncarnation
+	// ExpectPublishID, with ExpectLatest, is the publish_id of the
+	// generation the assignment was reconciled against: after a restore the
+	// stored latest can carry the same number with other content
+	// (ErrConflict). Empty skips it.
+	ExpectPublishID string
 	// Gap is the job's lease_duration plus lease.Slack.
 	Gap time.Duration
 }

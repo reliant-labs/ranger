@@ -19,7 +19,7 @@ type Store interface {
 
 	ListJobs(ctx context.Context) ([]store.Job, error)
 	LeaseCandidates(ctx context.Context, holder string) ([]string, error)
-	LatestGeneration(ctx context.Context, jobID string) (uint64, error)
+	LatestAssignmentMeta(ctx context.Context, jobID string) (store.AssignmentMeta, error)
 	MaxAppliedGeneration(ctx context.Context, jobID string) (uint64, error)
 	AcquireLease(ctx context.Context, jobID, holder string, ttl time.Duration) (store.Lease, bool, error)
 	ReleaseLease(ctx context.Context, lease store.Lease) (bool, error)

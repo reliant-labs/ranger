@@ -40,9 +40,11 @@ type PlanFencing struct {
 	// ExpectLatest is the generation the result was reconciled against (0:
 	// no check).
 	ExpectLatest uint64
-	Revoke       []keyspace.TaskID
-	DroppedDead  []keyspace.TaskID
-	FenceAll     bool
+	// ExpectPublishID is that generation's publish_id (design fix 29).
+	ExpectPublishID string
+	Revoke          []keyspace.TaskID
+	DroppedDead     []keyspace.TaskID
+	FenceAll        bool
 }
 
 // PlanOutput is Plan's decision.
@@ -78,7 +80,7 @@ func Plan(in PlanInput) PlanOutput {
 	out.Publish = in.Regressed || in.Prev == nil || !keyspace.Equivalent(in.Prev, res.Next)
 	out.Fencing = PlanFencing{Revoke: res.Revoked, DroppedDead: res.DroppedDead, FenceAll: in.Regressed}
 	if in.Prev != nil && !in.Regressed {
-		out.Fencing.ExpectLatest = in.Prev.Generation
+		out.Fencing.ExpectLatest, out.Fencing.ExpectPublishID = in.Prev.Generation, in.Prev.PublishID
 	}
 	if res.InFlight && !facts.Quarantined {
 		out.RecheckIn = facts.UntilChange(waitingOn(res.Next))

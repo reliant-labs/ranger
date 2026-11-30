@@ -32,6 +32,13 @@ func leasedHB(task, inc string) store.HeartbeatInput {
 	return store.HeartbeatInput{TaskID: task, Incarnation: inc, Address: "x:1", LeaseGap: testGap, StartedAt: time.Now()}
 }
 
+// active is a Fencing.Active naming task's current row (incarnation inc,
+// its current incarnation_seq).
+func (h *harness) active(t *testing.T, job, task, inc string) map[string]store.ActiveIncarnation {
+	t.Helper()
+	return map[string]store.ActiveIncarnation{task: {Incarnation: inc, Seq: h.task(t, job, task).IncarnationSeq}}
+}
+
 func (h *harness) task(t *testing.T, job, task string) store.Task {
 	t.Helper()
 	ts, err := h.st.ListTasks(h.ctx, job)
@@ -119,7 +126,7 @@ func TestLeasedHeartbeatFences(t *testing.T) {
 	// assignment: fence to latest, predecessor snapshot set; an
 	// acknowledgement by the replacement is not a FenceReached crossing.
 	if _, err := h.st.PublishLeasedAssignment(h.ctx, lease, leasedAssignment(6, "other"), 10,
-		store.Fencing{Gap: testGap, ExpectLatest: 5, Active: map[string]string{"t": "a"}}); err != nil {
+		store.Fencing{Gap: testGap, ExpectLatest: 5, Active: h.active(t, job, "t", "a")}); err != nil {
 		t.Fatal(err)
 	}
 	in2 := leasedHB("t", "b")
@@ -448,7 +455,7 @@ func TestNeverActiveReplacementKeepsSnapshots(t *testing.T) {
 	}
 	// a was ACTIVE once; b replaces it: b's predecessor is a.
 	if _, err := h.st.PublishLeasedAssignment(h.ctx, lease, leasedAssignment(2, "other"), 10,
-		store.Fencing{Gap: testGap, ExpectLatest: 1, Active: map[string]string{"t": "a"}}); err != nil {
+		store.Fencing{Gap: testGap, ExpectLatest: 1, Active: h.active(t, job, "t", "a")}); err != nil {
 		t.Fatal(err)
 	}
 	b := leasedHB("t", "b")
@@ -492,14 +499,14 @@ func TestPublishRefusesActiveOfRestartedTask(t *testing.T) {
 	if _, err := h.st.Heartbeat(h.ctx, job, b, nil); err != nil {
 		t.Fatal(err)
 	}
-	for _, active := range []map[string]string{{"t": "a"}, {"gone": "x"}} {
+	for _, active := range []map[string]store.ActiveIncarnation{{"t": {Incarnation: "a", Seq: h.task(t, job, "t").IncarnationSeq}}, {"gone": {Incarnation: "x"}}} {
 		if _, err := h.st.PublishLeasedAssignment(h.ctx, lease, leasedAssignment(1, "t"), 10,
 			store.Fencing{Gap: testGap, Active: active}); !errors.Is(err, store.ErrStale) {
 			t.Errorf("publish with active %v = %v, want ErrStale", active, err)
 		}
 	}
 	if _, err := h.st.PublishLeasedAssignment(h.ctx, lease, leasedAssignment(1, "t"), 10,
-		store.Fencing{Gap: testGap, Active: map[string]string{"t": "b"}}); err != nil {
+		store.Fencing{Gap: testGap, Active: h.active(t, job, "t", "b")}); err != nil {
 		t.Fatal(err)
 	}
 	if got := h.task(t, job, "t").ActiveIncarnation; got != "b" {
@@ -599,5 +606,68 @@ func TestPublishIDStored(t *testing.T) {
 	}
 	if _, err := h.st.AssignmentMetaAt(h.ctx, job, 2); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("AssignmentMetaAt(2) = %v, want ErrNotFound", err)
+	}
+}
+
+// TestActiveCheckComparesIncarnationSeq (design fix 28): a row that went
+// A -> B -> A since the leader read it is refused although the incarnation
+// string matches.
+func TestActiveCheckComparesIncarnationSeq(t *testing.T) {
+	h := newHarness(t)
+	job := h.seedJob(t, "", "kv", "")
+	lease := mustAcquire(t, h, job, "leader", time.Minute)
+	if _, err := h.st.Heartbeat(h.ctx, job, leasedHB("t", "a"), nil); err != nil {
+		t.Fatal(err)
+	}
+	read := h.active(t, job, "t", "a") // what the leader read
+	b := leasedHB("t", "b")
+	b.StartedAt = time.Now().Add(time.Second)
+	if _, err := h.st.Heartbeat(h.ctx, job, b, nil); err != nil {
+		t.Fatal(err)
+	}
+	// a returns and supersedes b (b silent past task_ttl).
+	h.exec(t, `UPDATE tasks SET last_heartbeat_at = now() - interval '1 hour' WHERE job_id = $1`, job)
+	back := leasedHB("t", "a")
+	back.StaleAfter = time.Minute
+	if res, err := h.st.Heartbeat(h.ctx, job, back, nil); err != nil || res.Superseded || res.Task.Incarnation != "a" {
+		t.Fatalf("a's return = %+v, %v", res, err)
+	}
+	if _, err := h.st.PublishLeasedAssignment(h.ctx, lease, leasedAssignment(1, "t"), 10,
+		store.Fencing{Gap: testGap, Active: read}); !errors.Is(err, store.ErrStale) {
+		t.Errorf("publish against a row that went a -> b -> a = %v, want ErrStale", err)
+	}
+}
+
+// TestLeasedInsertRecordsActiveIncarnation (design fix 27).
+func TestLeasedInsertRecordsActiveIncarnation(t *testing.T) {
+	h := newHarness(t)
+	job := h.seedJob(t, "", "kv", "")
+	res, err := h.st.Heartbeat(h.ctx, job, leasedHB("t", "a"), nil)
+	if err != nil || res.Task.ActiveIncarnation != "a" {
+		t.Fatalf("inserted row active_incarnation = %q, %v; want a", res.Task.ActiveIncarnation, err)
+	}
+	b := leasedHB("t", "b")
+	b.StartedAt = time.Now().Add(time.Second)
+	if res, err = h.st.Heartbeat(h.ctx, job, b, nil); err != nil || res.Task.PredecessorHeartbeatAge < 0 {
+		t.Errorf("replacing a freshly inserted incarnation must wait it out: %+v, %v", res.Task, err)
+	}
+}
+
+// TestPublishCASComparesPublishID (design fix 29): after a restore the
+// stored latest can carry the reconciled-against number with other content.
+func TestPublishCASComparesPublishID(t *testing.T) {
+	h := newHarness(t)
+	job := h.seedJob(t, "", "kv", "")
+	lease := mustAcquire(t, h, job, "leader", time.Minute)
+	if _, err := h.st.PublishLeasedAssignment(h.ctx, lease, leasedAssignment(1, "t"), 10, store.Fencing{Gap: testGap}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.st.PublishLeasedAssignment(h.ctx, lease, leasedAssignment(2, "t"), 10,
+		store.Fencing{Gap: testGap, ExpectLatest: 1, ExpectPublishID: "pid-of-another-history"}); !errors.Is(err, store.ErrConflict) {
+		t.Errorf("CAS against generation 1 with another publish_id = %v, want ErrConflict", err)
+	}
+	if _, err := h.st.PublishLeasedAssignment(h.ctx, lease, leasedAssignment(2, "t"), 10,
+		store.Fencing{Gap: testGap, ExpectLatest: 1, ExpectPublishID: "pid-1"}); err != nil {
+		t.Errorf("CAS against the stored generation 1 = %v", err)
 	}
 }

@@ -149,3 +149,23 @@ func TestPlanRegressedStartsOver(t *testing.T) {
 		t.Errorf("after a regression a restored-ACTIVE replica must start over PENDING, got %v", st)
 	}
 }
+
+// TestFlapsPruneKeepsAbsentHistory (design fix 26): a graceful close deletes
+// the task's row, so its restart history must survive the row's absence.
+func TestFlapsPruneKeepsAbsentHistory(t *testing.T) {
+	var f Flaps
+	gap := time.Second
+	at := func(s float64) time.Duration { return time.Duration(s * float64(time.Second)) }
+	f.Observe(at(0), "a", "1", gap)
+	f.Observe(at(1), "a", "2", gap)
+	f.Observe(at(2), "a", "3", gap)
+	f.Prune(at(2.5), map[keyspace.TaskID]bool{}, gap) // row deleted by a close
+	f.Observe(at(3), "a", "4", gap)                   // re-registered
+	if !f.Flapping(at(3.5), "a", gap) {
+		t.Error("restarts across a deleted row must still count")
+	}
+	f.Prune(at(14), map[keyspace.TaskID]bool{}, gap)
+	if f.inc != nil && f.inc["a"] != "" {
+		t.Error("history of an absent task is pruned after two windows")
+	}
+}

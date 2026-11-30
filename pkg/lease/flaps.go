@@ -46,7 +46,27 @@ func (f *Flaps) Observe(now time.Duration, id keyspace.TaskID, inc string, gap t
 	f.changes[id] = append(keep, now)
 }
 
-// Forget drops task ids not in present.
+// Prune drops what can no longer matter: task ids not in present whose last
+// incarnation change is at least two windows old at now. The history of an
+// absent task is kept until then, because a graceful close deletes a task's
+// row: forgetting it at once would let a crash loop of gracefully closing
+// processes never count as flapping (design fix 26).
+func (f *Flaps) Prune(now time.Duration, present map[keyspace.TaskID]bool, gap time.Duration) {
+	for id := range f.inc {
+		if present[id] {
+			continue
+		}
+		cs := f.changes[id]
+		if len(cs) == 0 || now-cs[len(cs)-1] >= 2*FlapWindow*gap {
+			delete(f.inc, id)
+			delete(f.changes, id)
+		}
+	}
+}
+
+// Forget drops task ids not in present at once, history included. Prefer
+// Prune: forgetting a task whose row was deleted by a graceful close loses
+// the restart history that makes a crash loop flapping.
 func (f *Flaps) Forget(present map[keyspace.TaskID]bool) {
 	for id := range f.inc {
 		if !present[id] {

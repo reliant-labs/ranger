@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/protobuf/proto"
+
 	jobsv1 "github.com/reliant-labs/ranger/gen/services/jobs/v1"
 	sharedv1 "github.com/reliant-labs/ranger/gen/shared/v1"
 	"github.com/reliant-labs/ranger/internal/jobspec"
@@ -365,5 +367,35 @@ func TestLeasedFlappingTaskIneligible(t *testing.T) {
 		if sts != keyspace.StateRevoking {
 			t.Fatalf("a flapping task keeps a replica in the target: %s", showA(last))
 		}
+	}
+}
+
+// TestLeasedSameNumberOtherContentIsRegression (design fix 29): the store's
+// latest has the number this leader holds but another publish_id (a
+// restore); the poll detects it and the leader starts over above it.
+func TestLeasedSameNumberOtherContentIsRegression(t *testing.T) {
+	w, fencings := leasedWorld()
+	w.tasks = []store.Task{leasedTask("a", 0, 0), leasedTask("b", 0, 0)}
+	r := newTestRunner(t, w, leasedSpec())
+	r.quarantineFrom = r.s.now().Add(-time.Hour)
+	if err := r.step(t.Context(), trigMembership); err != nil {
+		t.Fatal(err)
+	}
+	held := decodeLast(t, w)
+	// The database is restored to another assignment with the same number.
+	w.mu.Lock()
+	restored := proto.Clone(w.latest).(*sharedv1.Assignment)
+	restored.PublishId = "another-history"
+	w.latest = restored
+	w.mu.Unlock()
+	if err := r.step(t.Context(), trigPoll); err != nil {
+		t.Fatal(err)
+	}
+	next := decodeLast(t, w)
+	if next.Generation <= held.Generation {
+		t.Fatalf("published %d, want a start-over above the reused %d", next.Generation, held.Generation)
+	}
+	if f := (*fencings)[len(*fencings)-1]; !f.FenceAll {
+		t.Errorf("fencing = %+v, want the start-over's FenceAll", f)
 	}
 }

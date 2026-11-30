@@ -19,7 +19,7 @@ import (
 const taskColumns = `job_id, task_id, incarnation, address, capacity, zone, labels, state, applied_generation,
 	registered_at, started_at, last_heartbeat_at, EXTRACT(EPOCH FROM (now() - last_heartbeat_at))::float8,
 	lease_fence, EXTRACT(EPOCH FROM (now() - fence_heartbeat_at))::float8,
-	EXTRACT(EPOCH FROM (now() - predecessor_heartbeat_at))::float8, COALESCE(active_incarnation, '')`
+	EXTRACT(EPOCH FROM (now() - predecessor_heartbeat_at))::float8, COALESCE(active_incarnation, ''), incarnation_seq`
 
 // latestGenerationSQL is the job's latest published generation, as a scalar
 // subquery on $1. Statements that use it run after the task row (or the
@@ -137,10 +137,14 @@ func (s *service) Heartbeat(ctx context.Context, jobID string, in HeartbeatInput
 						return err
 					}
 				}
+				// A LEASED insert records its own incarnation as active: a
+				// re-registering zombie may run an incarnation an assignment
+				// still lists ACTIVE, and its successor must wait it out
+				// (design fix 27).
 				t, err := scanTask(s.deps.DB.QueryRow(ctx, `INSERT INTO tasks AS t (job_id, task_id, incarnation, address, capacity, zone,
-						labels, state, applied_generation, registered_at, started_at, last_heartbeat_at, lease_fence)
+						labels, state, applied_generation, registered_at, started_at, last_heartbeat_at, lease_fence, active_incarnation)
 					VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9, now(), $10::timestamptz, now(),
-						CASE WHEN $11 THEN `+latestGenerationSQL+` ELSE 0 END)
+						CASE WHEN $11 THEN `+latestGenerationSQL+` ELSE 0 END, CASE WHEN $11 THEN $3 END)
 					ON CONFLICT (job_id, task_id) DO NOTHING
 					RETURNING `+taskColumns,
 					jobID, in.TaskID, in.Incarnation, in.Address, in.Capacity, in.Zone, string(labelsJSON), string(in.State),
@@ -190,6 +194,7 @@ func (s *service) Heartbeat(ctx context.Context, jobID string, in HeartbeatInput
 			t, err := scanTask(s.deps.DB.QueryRow(ctx, `UPDATE tasks SET incarnation = $3, address = $4, capacity = $5, zone = $6,
 					labels = $7::jsonb, state = $8, applied_generation = $9,
 					registered_at = CASE WHEN incarnation = $3 THEN registered_at ELSE now() END,
+					incarnation_seq = CASE WHEN incarnation = $3 THEN incarnation_seq ELSE nextval('task_incarnation_seq') END,
 					started_at = CASE WHEN incarnation = $3 THEN COALESCE($10::timestamptz, started_at) ELSE $10::timestamptz END,
 					last_heartbeat_at = GREATEST(last_heartbeat_at, now()),
 					lease_fence = CASE WHEN $11 OR ($12 AND lock_time.at - last_heartbeat_at > make_interval(secs => $13))
@@ -486,7 +491,8 @@ func scanTask(r rowScanner) (Task, error) {
 		started           sql.NullTime
 	)
 	if err := r.Scan(&t.JobID, &t.TaskID, &t.Incarnation, &t.Address, &t.Capacity, &t.Zone, &labels, &state,
-		&gen, &t.RegisteredAt, &started, &t.LastHeartbeatAt, &ageSec, &fence, &fenceAge, &predAge, &t.ActiveIncarnation); err != nil {
+		&gen, &t.RegisteredAt, &started, &t.LastHeartbeatAt, &ageSec, &fence, &fenceAge, &predAge, &t.ActiveIncarnation,
+		&t.IncarnationSeq); err != nil {
 		return Task{}, fmt.Errorf("store: read task: %w", err)
 	}
 	t.LeaseFence = uint64(fence)
