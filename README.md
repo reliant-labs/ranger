@@ -134,7 +134,7 @@ protobuf payloads are unchanged.
 
 ## Features
 
-**v0.1 (this repository):**
+**v0.1:**
 
 - Slicer's weighted-move balancer (merge, weighted moves under a churn budget,
   hot-range splits) and a `uniform` baseline; deterministic and unit-tested in a
