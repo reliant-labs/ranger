@@ -29,14 +29,49 @@ func score(k keyspace.Key, member string) uint64 {
 // holds — affinity, which is the point of routing through Ranger (a session's
 // KV cache lives on one replica). routing.UniformRandom would spread one
 // key's requests over every replica.
+//
+// It is also state-aware, as defense in depth. pkg/routing already hands a
+// Picker only a LEASED range's ACTIVE replicas, or its PENDING ones during a
+// handoff, never a REVOKING one — but Picker is a public seam and this one
+// must not depend on that silently. It hashes among the most preferred class
+// present: ACTIVE, else PENDING, else (only if nothing else is left)
+// REVOKING. Affinity therefore holds within the ACTIVE class, and a REVOKING
+// replica appearing or disappearing never moves a key. Outside LEASED every
+// replica is ACTIVE and this is plain rendezvous hashing. One pass, no
+// allocation.
 func rendezvousPicker(k keyspace.Key, replicas []routing.Replica) int {
-	best, bestScore := 0, uint64(0)
-	for i, r := range replicas {
-		if s := score(k, string(r.TaskID)); i == 0 || s > bestScore {
-			best, bestScore = i, s
+	// best[c] is the highest-scoring replica of class c (0 ACTIVE, 1 PENDING,
+	// 2 REVOKING); found[c] says there is one.
+	var (
+		idx    [3]int
+		scores [3]uint64
+		found  [3]bool
+	)
+	for i := range replicas {
+		c := stateClass(replicas[i].State)
+		if s := score(k, string(replicas[i].TaskID)); !found[c] || s > scores[c] {
+			idx[c], scores[c], found[c] = i, s, true
 		}
 	}
-	return best
+	for c := range idx {
+		if found[c] {
+			return idx[c]
+		}
+	}
+	return 0
+}
+
+// stateClass ranks a replica state by routing preference: 0 is best. An
+// unknown state ranks with REVOKING, the class to avoid.
+func stateClass(s keyspace.ReplicaState) int {
+	switch s {
+	case keyspace.StateActive:
+		return 0
+	case keyspace.StatePending:
+		return 1
+	default:
+		return 2
+	}
 }
 
 // rendezvousMember picks the member of members with the highest score for k.

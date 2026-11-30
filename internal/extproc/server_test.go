@@ -53,8 +53,15 @@ type harness struct {
 
 func newHarness(t *testing.T) *harness {
 	t.Helper()
-	fake := rangertest.New(t)
-	f, err := ParseFile([]byte(serverRoutes))
+	return newHarnessWith(t, serverRoutes)
+}
+
+// newHarnessWith is newHarness with its own route file and fake-server
+// options.
+func newHarnessWith(t *testing.T, routes string, opts ...rangertest.Option) *harness {
+	t.Helper()
+	fake := rangertest.New(t, opts...)
+	f, err := ParseFile([]byte(routes))
 	if err != nil {
 		t.Fatal(err)
 	}

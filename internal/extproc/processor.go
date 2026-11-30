@@ -221,9 +221,15 @@ func (p *processor) decide(routeName string, h headers, md *corev3.Metadata) dec
 		}
 	}
 	add(rt.Address)
-	for i := 0; i < len(rt.Replicas) && n < r.maxEndpoints; i++ {
-		if rt.Replicas[i].TaskID != rt.TaskID {
-			add(rt.Replicas[i].Address)
+	// The failover endpoints after the chosen one: ACTIVE replicas first,
+	// then PENDING ones, never a REVOKING one. pkg/routing lists a single
+	// class and never REVOKING already; the order and the filter are kept
+	// here too so Envoy's retry never lands on a replica giving the range up.
+	for class := 0; class <= 1; class++ {
+		for i := 0; i < len(rt.Replicas) && n < r.maxEndpoints; i++ {
+			if rep := &rt.Replicas[i]; rep.TaskID != rt.TaskID && stateClass(rep.State) == class {
+				add(rep.Address)
+			}
 		}
 	}
 	if n == 0 {

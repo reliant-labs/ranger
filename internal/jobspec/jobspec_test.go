@@ -128,6 +128,8 @@ func TestValidateAccepts(t *testing.T) {
 		{LoadSource: "prometheus", LoadSourceParams: mustStruct(t, map[string]any{"url": "http://prom:9090", "query": "rate(x[1m])"})},
 		{LoadSource: "router"},
 		{LoadSource: "router", LoadSourceParams: mustStruct(t, map[string]any{"window": "30s", "reporter_ttl": "20s"})},
+		{Consistency: sharedv1.ConsistencyMode_CONSISTENCY_MODE_LEASED, LoadSource: "router"},
+		{Consistency: sharedv1.ConsistencyMode_CONSISTENCY_MODE_LEASED, Balancer: "weighted-move", LoadSource: "router", LoadSourceParams: mustStruct(t, map[string]any{"window": "30s", "reporter_ttl": "20s"})},
 	} {
 		if _, err := jobspec.Validate(spec, cfg, env); err != nil {
 			t.Errorf("Validate(%v) = %v", spec, err)
@@ -366,5 +368,22 @@ func TestLeasedSpecSurvivesServerDefaultChanges(t *testing.T) {
 		LeaseDuration: durationpb.New(10 * time.Second), TaskTtl: durationpb.New(30 * time.Second)}
 	if _, err := jobspec.Validate(long, &config.RangerConfig{HeartbeatInterval: durationpb.New(6 * time.Second)}, loadsource.Env{}); err == nil {
 		t.Error("write-time: a lease shorter than two heartbeats must be refused")
+	}
+}
+
+func TestValidateLeasedRouterSource(t *testing.T) {
+	cfg := config.DefaultsRangerConfig()
+	leased := sharedv1.ConsistencyMode_CONSISTENCY_MODE_LEASED
+	st, err := jobspec.Validate(&jobsv1.JobSpec{Consistency: leased, LoadSource: "router"}, cfg, loadsource.Env{})
+	if err != nil {
+		t.Fatalf("LEASED with the router load source: %v", err)
+	}
+	if !st.Leased || st.LoadSource != "router" {
+		t.Errorf("settings = leased %v source %q, want LEASED over the router source", st.Leased, st.LoadSource)
+	}
+	// The router source's own parameter checks still apply under LEASED.
+	_, err = jobspec.Validate(&jobsv1.JobSpec{Consistency: leased, LoadSource: "router", LoadSourceParams: mustStruct(t, map[string]any{"reporter_ttl": "1ms"})}, cfg, loadsource.Env{})
+	if err == nil || !strings.Contains(err.Error(), "reporter_ttl") {
+		t.Errorf("LEASED with reporter_ttl 1ms = %v, want a reporter_ttl error", err)
 	}
 }

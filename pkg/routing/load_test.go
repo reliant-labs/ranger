@@ -302,6 +302,114 @@ func TestLoadSurvivesAnAssignmentChange(t *testing.T) {
 	}
 }
 
+// leasedTable is a LEASED assignment of two ranges at generation gen: the
+// low one served by the given replicas, the high one settled on b.
+func leasedTable(gen uint64, low ...keyspace.Replica) *keyspace.Assignment {
+	a := rangertest.Assignment(gen,
+		rangertest.RangeAssignment(0, low...),
+		rangertest.RangeAssignment(keyspace.Size/2, rangertest.RepState("b", 1, keyspace.StateActive)))
+	a.Leased = true
+	return a
+}
+
+func TestLoadAcrossALeasedHandoff(t *testing.T) {
+	srv := rangertest.New(t, rangertest.WithLeases(time.Minute))
+	half := keyspace.Size / 2
+	lowKey, highKey := keyspace.Key(1), keyspace.Key(half+1)
+
+	// Settled: a serves the low range (wire state LEASED_ACTIVE).
+	srv.Publish(leasedTable(5, rangertest.RepState("a", 1, keyspace.StateActive)))
+	ck := readyRouter(t, srv, slowReports)
+	ck.RecordLoadKey(lowKey, 3)
+	ck.RecordLoadKey(highKey, 1)
+
+	// Handoff begins: a is REVOKING, c PENDING. Load recorded now is counted
+	// against the range, not against any replica, and routes go to c alone.
+	srv.Publish(leasedTable(6,
+		rangertest.RepState("a", 1, keyspace.StateRevoking), rangertest.RepState("c", 6, keyspace.StatePending)))
+	waitGen(t, ck, 6)
+	rt, ok := ck.RouteKey(lowKey)
+	if !ok || rt.TaskID != "c" || len(rt.Replicas) != 1 || rt.Generation != 6 {
+		t.Fatalf("route mid-handoff = %+v, %v; want the PENDING task c alone at generation 6", rt, ok)
+	}
+	ck.RecordLoadKey(lowKey, 5)
+	ck.RecordLoadKey(highKey, 2)
+
+	// The handoff completes: c is ACTIVE and a is gone.
+	srv.Publish(leasedTable(7, rangertest.RepState("c", 6, keyspace.StateActive)))
+	waitGen(t, ck, 7)
+	ck.RecordLoadKey(lowKey, 7)
+	ck.RecordLoadKey(highKey, 4)
+
+	if err := flushLoad(t, ck); err != nil {
+		t.Fatal(err)
+	}
+	reps := srv.LoadReports()
+	if len(reps) != 1 {
+		t.Fatalf("got %d reports, want 1", len(reps))
+	}
+	req := reps[0].Request
+	if req.GetLoad().GetGeneration() != 7 {
+		t.Errorf("generation %d, want the latest (7)", req.GetLoad().GetGeneration())
+	}
+	got := ranges(req)
+	if len(got) != 2 || got[0] != 15 || got[half] != 7 {
+		t.Errorf("report = %v, want the low range's 3+5+7 and the high range's 1+2+4: nothing lost across two generation changes", got)
+	}
+	if s := samples(req); s[0] != 3 || s[half] != 3 {
+		t.Errorf("samples = %v, want 3 per range", s)
+	}
+
+	// Nothing is reported twice.
+	if err := flushLoad(t, ck); err != nil {
+		t.Fatal(err)
+	}
+	if got := ranges(srv.LoadReports()[1].Request); got[0] != 0 || got[half] != 0 {
+		t.Errorf("second report = %v, want zeros", got)
+	}
+}
+
+// A handoff that also re-splits the ranges keeps its load, attributed by
+// key range, and the report's generation is the new table's.
+func TestLoadAcrossALeasedHandoffThatSplits(t *testing.T) {
+	srv := rangertest.New(t, rangertest.WithLeases(time.Minute))
+	half := keyspace.Size / 2
+	srv.Publish(leasedTable(1, rangertest.RepState("a", 1, keyspace.StateActive)))
+	ck := readyRouter(t, srv, slowReports)
+	ck.RecordLoadKey(1, 8)
+
+	// The low range splits in two, its second half handing a -> c.
+	q := half / 2
+	split := rangertest.Assignment(2,
+		rangertest.RangeAssignment(0, rangertest.RepState("a", 1, keyspace.StateActive)),
+		rangertest.RangeAssignment(q, rangertest.RepState("a", 1, keyspace.StateRevoking), rangertest.RepState("c", 2, keyspace.StatePending)),
+		rangertest.RangeAssignment(half, rangertest.RepState("b", 1, keyspace.StateActive)))
+	split.Leased = true
+	srv.Publish(split)
+	waitGen(t, ck, 2)
+	ck.RecordLoadKey(keyspace.Key(q+1), 2)
+	if err := flushLoad(t, ck); err != nil {
+		t.Fatal(err)
+	}
+	req := srv.LoadReports()[0].Request
+	if req.GetLoad().GetGeneration() != 2 {
+		t.Errorf("generation %d, want 2", req.GetLoad().GetGeneration())
+	}
+	var total float64
+	for _, v := range ranges(req) {
+		total += v
+	}
+	if math.Abs(total-10) > 1e-9 {
+		t.Errorf("total load %v, want 10 (nothing lost)", total)
+	}
+	// The 8 recorded on the old low range is spread over its two halves; the
+	// 2 recorded afterwards is on the handoff range.
+	got := ranges(req)
+	if math.Abs(got[0]-4) > 1e-9 || math.Abs(got[q]-6) > 1e-9 || got[half] != 0 {
+		t.Errorf("report = %v, want 4 on [0,q), 6 on [q,half), 0 on the high range", got)
+	}
+}
+
 func TestCloseSendsAFinalReport(t *testing.T) {
 	srv := rangertest.New(t)
 	srv.Publish(rangertest.Even(1, 1, "a"))

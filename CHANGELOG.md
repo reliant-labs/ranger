@@ -50,6 +50,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`x-gateway-destination-endpoint` + `envoy.lb` metadata, subset hints).
   Metrics `ranger_extproc_requests`, `ranger_extproc_decision_duration`,
   `ranger_extproc_streams`. ([docs/envoy.md](docs/envoy.md))
+- `ranger extproc` with LEASED jobs: the rendezvous picker is replica-state
+  aware (never a REVOKING replica while another exists; ACTIVE before PENDING;
+  hashing within the preferred class so affinity holds), and the endpoint list
+  names ACTIVE, then PENDING replicas, never REVOKING. A LEASED job may use the
+  `router` load source; in-flight ranges stay pinned during handoffs.
 - `LoadService.ReportLoad`, the `proxy` API key role, table
   `router_load_reports` (`ranger.max_load_reporters`) and the `router` load
   source: load measured by routers and proxies, summed across reporters.

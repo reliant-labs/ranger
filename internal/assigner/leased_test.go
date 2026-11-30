@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/durationpb"
 
 	jobsv1 "github.com/reliant-labs/ranger/gen/services/jobs/v1"
 	sharedv1 "github.com/reliant-labs/ranger/gen/shared/v1"
@@ -341,6 +342,125 @@ func TestLeasedPinsOnlyInFlightRanges(t *testing.T) {
 	})
 	if _, ok := states(g3)["c"]; !ok {
 		t.Errorf("the joiner got nothing: %s", showA(g3))
+	}
+}
+
+// TestLeasedRouterLoadSourcePinsInFlightRanges: a LEASED job with
+// load_source "router" rebalances on the load routers reported while a
+// handoff is in flight. The step consults the router source (not the
+// rangelet one), the in-flight ranges stay exactly as they were, and the
+// settled load is what moves.
+func TestLeasedRouterLoadSourcePinsInFlightRanges(t *testing.T) {
+	t.Run("hot", func(t *testing.T) { routerLoadDuringHandoff(t, 500) })
+	// Control: with flat load the same step has nothing to move, so the
+	// rebalance above is the router's report at work.
+	t.Run("flat", func(t *testing.T) { routerLoadDuringHandoff(t, 1) })
+}
+
+func routerLoadDuringHandoff(t *testing.T, settledLoad float64) {
+	w, _ := leasedWorld()
+	w.tasks = []store.Task{leasedTask("a", 0, 0), leasedTask("b", 0, 0), leasedTask("c", 0, 0)}
+	spec := leasedSpec()
+	spec.Balancer, spec.LoadSource = "weighted-move", "router"
+	spec.RebalanceInterval = durationpb.New(10 * time.Second)
+	r := newTestRunner(t, w, spec)
+	r.quarantineFrom = r.s.now().Add(-time.Hour)
+
+	// Bootstrap over a, b and c, then c drains: its ranges go REVOKING and
+	// move to a and b, so a handoff is in flight.
+	if err := r.step(t.Context(), trigMembership); err != nil {
+		t.Fatal(err)
+	}
+	g1 := decodeLast(t, w)
+	c := leasedTask("c", g1.Generation, 0)
+	c.State = store.TaskStateDraining
+	w.tasks = []store.Task{leasedTask("a", g1.Generation, 0), leasedTask("b", g1.Generation, 0), c}
+	if err := r.step(t.Context(), trigMembership); err != nil {
+		t.Fatal(err)
+	}
+	g2 := decodeLast(t, w)
+	if !keyspace.InFlight(g2) || !allIn(states(g2)["c"], keyspace.StateRevoking) {
+		t.Fatalf("no handoff in flight after c drained: %s", showA(g2))
+	}
+	c = leasedTask("c", g1.Generation, g2.Generation)
+	c.State, c.FenceHeartbeatAge = store.TaskStateDraining, time.Second
+	w.tasks = []store.Task{leasedTask("a", g2.Generation, 0), leasedTask("b", g2.Generation, 0), c}
+
+	// Routers report every range of g2: the settled ranges owned by a are
+	// very hot, everything else is idle.
+	hot := map[int]bool{}
+	for i, rg := range g2.Ranges {
+		if len(rg.Replicas) == 1 && rg.Replicas[0].Task == "a" && rg.Replicas[0].State == keyspace.StateActive {
+			hot[i] = true
+		}
+	}
+	if len(hot) == 0 {
+		t.Fatalf("a holds no settled range in %s", showA(g2))
+	}
+	now := time.Now()
+	var routerReports []store.RouterLoadReport
+	for _, reporter := range []string{"envoy-0", "envoy-1"} {
+		var ranges []*sharedv1.Range
+		for i := range g2.Ranges {
+			rg := g2.Range(i)
+			load := 1.0
+			if hot[i] {
+				load = settledLoad
+			}
+			ranges = append(ranges, &sharedv1.Range{Start: rg.Start, End: rg.End, Load: load, Samples: 100})
+		}
+		routerReports = append(routerReports, store.RouterLoadReport{
+			ReporterID: reporter, Incarnation: "inc-" + reporter, Generation: g2.Generation,
+			WindowStart: now.Add(-10 * time.Second), WindowEnd: now, ReportedAt: now, Age: time.Second,
+			Report: &sharedv1.LoadReport{Generation: g2.Generation, Ranges: ranges},
+		})
+	}
+	w.m.ListRouterLoadReportsFunc = func(context.Context, string, time.Duration) ([]store.RouterLoadReport, error) {
+		return routerReports, nil
+	}
+	// The rangelet source's reports must not be read (the mock errors if so).
+
+	if err := r.step(t.Context(), trigRequested); err != nil {
+		t.Fatal(err)
+	}
+	if n := w.m.Recorder.CallCount("ListRouterLoadReports"); n == 0 {
+		t.Error("the router load source was never consulted")
+	}
+	if n := w.m.Recorder.CallCount("ListLoadReports"); n != 0 {
+		t.Errorf("the rangelet load source was consulted %d times for a router-source job", n)
+	}
+	g3 := decodeLast(t, w)
+	if settledLoad == 1 {
+		if g3.Generation != g2.Generation {
+			t.Errorf("flat load published generation %d:\n%s\n%s", g3.Generation, showA(g2), showA(g3))
+		}
+		return
+	}
+	if g3.Generation == g2.Generation {
+		t.Fatalf("a load-driven rebalance during a handoff published nothing; hot settled ranges stayed put:\n%s", showA(g2))
+	}
+	if g3.Stats.Reason != reasonRequested {
+		t.Errorf("reason = %q, want %q", g3.Stats.Reason, reasonRequested)
+	}
+	one := func(a *keyspace.Assignment, i int) string {
+		return showA(&keyspace.Assignment{Ranges: []keyspace.RangeAssignment{a.Ranges[i]}})
+	}
+	movedSettled := false
+	keyspace.Overlay(g2, g3, func(seg keyspace.Segment) {
+		if seg.A < 0 || seg.B < 0 {
+			return
+		}
+		before, after := one(g2, seg.A), one(g3, seg.B)
+		if keyspace.InFlight(&keyspace.Assignment{Leased: true, Ranges: []keyspace.RangeAssignment{g2.Ranges[seg.A]}}) {
+			if before != after {
+				t.Errorf("an in-flight range changed: %s -> %s", before, after)
+			}
+		} else if before != after {
+			movedSettled = true
+		}
+	})
+	if !movedSettled {
+		t.Errorf("the hot settled load did not move:\n%s\n%s", showA(g2), showA(g3))
 	}
 }
 
