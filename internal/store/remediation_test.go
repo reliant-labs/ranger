@@ -133,6 +133,52 @@ func TestRouterRole(t *testing.T) {
 	}
 }
 
+// TestProxyRole: a proxy key reads like a routing key and may report load,
+// but acts as no task; no other role but admin may report.
+func TestProxyRole(t *testing.T) {
+	h := newHarness(t)
+	job := h.seedJob(t, "", "kv", "")
+	proxy, err := h.st.CreateAPIKey(h.ctx, store.CreateAPIKeyInput{Name: "envoy", Role: store.RoleProxy, JobID: job})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := h.st.ValidateAPIKey(h.ctx, proxy.Key)
+	if err != nil || p.Role != store.RoleProxy || p.JobID != job {
+		t.Fatalf("proxy principal = %+v, %v", p, err)
+	}
+	if !p.CanAccessJob(job) || p.CanAccessJob("other") || !p.CanReportLoad(job) || p.CanReportLoad("other") ||
+		p.CanActAsTask(job) || p.SeesIncarnations() {
+		t.Errorf("proxy permissions wrong: read=%v other=%v report=%v reportOther=%v task=%v inc=%v",
+			p.CanAccessJob(job), p.CanAccessJob("other"), p.CanReportLoad(job), p.CanReportLoad("other"), p.CanActAsTask(job), p.SeesIncarnations())
+	}
+	unscoped, err := h.st.CreateAPIKey(h.ctx, store.CreateAPIKeyInput{Name: "any-envoy", Role: store.RoleProxy})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if up, err := h.st.ValidateAPIKey(h.ctx, unscoped.Key); err != nil || !up.CanReportLoad("anything") {
+		t.Errorf("unscoped proxy = %+v, %v", up, err)
+	}
+	keys, err := h.st.ListAPIKeys(h.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range keys {
+		if k.Name == "envoy" && k.Role != store.RoleProxy {
+			t.Errorf("listed role = %q, want proxy", k.Role)
+		}
+	}
+	for _, other := range []store.Principal{
+		{Role: store.RoleRouter, JobID: job}, {Role: store.RoleDataplane, JobID: job}, {Role: store.RoleDataplane},
+	} {
+		if other.CanReportLoad(job) {
+			t.Errorf("%s may report load", other.Role)
+		}
+	}
+	if !(store.Principal{Role: store.RoleAdmin}).CanReportLoad("any") {
+		t.Errorf("admin may not report load")
+	}
+}
+
 // TestAPIKeyOutlivesJob: deleting a job no longer cascade-revokes its keys
 // (Low 13); the key stays valid and simply scopes to a job that is gone.
 func TestAPIKeyOutlivesJob(t *testing.T) {

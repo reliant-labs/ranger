@@ -56,13 +56,23 @@ trust) and keep keys out of logs, images and version control.
 | `admin`     | everything: job CRUD (`CreateJob`, `UpdateJob`, `DeleteJob`, `GetJob`, `ListJobs`), `RequestRebalance`, and every call below, with task incarnations visible | every job                       |
 | `dataplane` | `Heartbeat` and `Deregister` (act as a task of the job), plus the read calls below                                                                           | one job (`--job`), or every job |
 | `routing`   | read-only: `GetAssignment`, `WatchAssignment`, `ListGenerations`, `GetJobStatus`                                                                             | one job (`--job`), or every job |
+| `proxy`     | the `routing` calls plus `ReportLoad` (the load a router sent, for jobs on the `router` load source); never `Heartbeat` or `Deregister`                      | one job (`--job`), or every job |
 
 Give each process the least role it needs: a client that only routes keys
-(a router) gets a `routing` key; a server process that joins a job gets a
+(a router) gets a `routing` key, or a `proxy` key when it also reports the load
+it routes (`ranger extproc`, `routing.Config.ReportLoad`); a server process that joins a job gets a
 `dataplane` key scoped to that job; `admin` keys belong to operators and
 automation that manage jobs.
 
 ### What a key cannot protect against
+
+- **A `proxy` key may skew the load of its jobs.** It reports per-range load
+  that the `router` load source sums into what the balancer sees, so a
+  compromised router can make ranges look hot or cold. Reports are bounded
+  (finite, non-negative loads, a capped number of ranges, at most
+  `ranger.max_load_reporters` reporter incarnations per job) and a `proxy`
+  key cannot change membership or touch other jobs; a router is in the data
+  path anyway, where it can misroute traffic directly.
 
 - **A `dataplane` key may register, impersonate or evict any task of the jobs
   it is scoped to.** `Heartbeat` and `Deregister` identify a task by
@@ -70,9 +80,13 @@ automation that manage jobs.
   another task (pointing clients at its own address), or deregister a task
   and have its ranges reassigned at once. Treat every process holding a
   job's `dataplane` key as trusted by every other task of that job. A
-  `routing` key can do neither, and `GetJobStatus` hides task incarnations
-  from everyone but admins, so a routing or data-plane key cannot learn the
-  value `Deregister` needs. **Durable per-incarnation task credentials
+  `routing` key can do neither. Since v0.2 no non-admin reader learns another
+  task's incarnation, the value `Deregister` needs: `GetJobStatus` hides
+  incarnations from everyone but admins, and assignments (`WatchAssignment`,
+  `GetAssignment`) carry only a digest of each (a truncated SHA-256 of job,
+  task id and incarnation, which a task compares with the digest of its own).
+  In v0.1 assignments carried the real incarnation, so any reader of a job's
+  assignment could deregister its tasks. **Durable per-incarnation task credentials
   (a secret issued at registration and required on later calls) are
   deferred**; until then, scope data-plane keys to one job each and revoke
   one the moment its holder is suspect.
@@ -104,6 +118,102 @@ automation that manage jobs.
 - **Keys are looked up by prefix and compared by hash**; `apikey list`
   shows prefix, role, scope, expiry and last use (to within about a minute),
   never the secret. Set `--expires` on keys that do not need to live forever.
+
+### LEASED consistency trust model
+
+A job created with `CONSISTENCY_MODE_LEASED` promises that at most
+`max_replicas` tasks serve a key at any instant
+([design](docs/design/leased-consistency.md)). That promise holds only while
+these hold, and several are about who may call what:
+
+- **The database is the arbiter.** It must never lose a committed write.
+  Restoring it to an earlier point while LEASED tasks hold leases can void the
+  guarantee for up to `lease_duration`: the restored rows have forgotten fences
+  raised after the snapshot, so a task holding a generation inside the restored
+  history can be granted a lease covering a range that another task, holding a
+  newer generation, still serves under its pre-restore lease. Ranger refuses
+  leases to tasks reporting generations above the stored history and, once it
+  sees the regression, republishes everything `PENDING` with every fence raised
+  and waits out a lease, but it cannot see that first window. **After a
+  restore, restart every control-plane replica and keep the control plane
+  unreachable to tasks for at least `lease_duration + 500ms` from when it last
+  served before the restore, or stop the LEASED jobs' tasks first.** (A replica
+  that kept serving a pre-restore assignment cannot break exclusivity — its
+  `publish_id` matches nothing stored, so tasks holding it get no lease — but
+  it can keep them idle.) Anyone who can write the database can grant
+  ownership; protect it as you do the control plane.
+- **Clock rates are bounded, offsets are not trusted.** Leases are measured on
+  each task's monotonic clock and expiry on the database's clock; a task or
+  database whose clock rate is off by more than 1% over a lease (or whose
+  database clock jumps) breaks the argument. Task wall clocks are never used.
+- **An `admin` key is powerful.** It is the only non-task credential that sees
+  task incarnations (`GetJobStatus`), and so can call `Deregister` for a live
+  task, which asserts "this task stopped serving" and lets its ranges move at
+  once while the task may still be serving. Treat an admin key as you would the
+  task's own credential, and keep admin keys out of anything that runs next to
+  tasks.
+- **A `dataplane` key can impersonate tasks of its job.** A holder can
+  heartbeat as another task id under a new incarnation and a later
+  `started_at`, superseding the real process. That does not break exclusivity:
+  the replacement stays `PENDING` until the superseded process's last lease has
+  run out, and the superseded process stops serving at its next heartbeat. It
+  is still an availability attack, and the holder is granted ranges in the
+  task's place: scope one key per job and treat every holder as trusted. A
+  data-plane key cannot `Deregister` a task it does not run, because
+  assignments carry incarnation digests, not incarnations.
+- **Upgrade every control-plane replica before creating LEASED jobs.** A v0.1
+  replica cannot act on a LEASED job (it rejects the spec), and the database
+  refuses its `Deregister`/garbage-collection deletes of a LEASED job's task
+  rows, but a mixed fleet makes LEASED jobs stall whenever a v0.1 replica leads
+  them.
+- **Exclusive side effects need fencing tokens.** A lease bounds when a task
+  _believes_ it owns a key; it cannot stop a process paused (GC, VM freeze)
+  between checking `Handle.Continuous()` and writing from acting after its lease
+  ended. Pass `Handle.Token()` to the storage you write and have it reject lower
+  tokens ([sdk-go](docs/sdk-go.md#fencing-tokens)). Without it the guarantee is
+  about ownership as Ranger sees it, not about your external side effects.
+- **A LEASED job fails closed.** If the control plane is unreachable its
+  servers stop serving when their leases run out. That is availability traded
+  for safety; a denial of service against the control plane (or an admin key
+  that deletes the job) therefore also silences the job's servers.
+
+### Envoy integration (`ranger extproc`, `ranger sidecar`)
+
+- **The ext_proc listener authenticates nobody by default.** Anyone who can
+  reach port 9002 can open ext_proc streams (and learn which endpoint owns a
+  key). Restrict it: the Helm chart's `extproc.networkPolicy` admits only the
+  Envoy pods you list, and `--tls-cert`/`--tls-key`/`--tls-client-ca` (Helm
+  `extproc.tls`) make it mutual TLS, so only Envoys holding a client
+  certificate from your CA can connect. Each connection may hold at most
+  `--max-concurrent-streams` (default 1024) streams.
+- **The admin port serves probes and metrics; pprof is off** unless
+  `--admin-pprof` is set, because profiles reveal memory contents and the
+  admin port is reachable on the pod IP. Keep it inside the pod network.
+- **A client cannot choose its backend.** `ranger extproc` overwrites or
+  removes any client-sent `x-gateway-destination-endpoint`, and the
+  documented Envoy configuration makes OverrideHost read only the `envoy.lb`
+  dynamic metadata, which clients cannot set, and strips the header in the
+  route configuration. A client therefore cannot pin a backend even when
+  ext_proc is disabled on a route, down or timed out (`failure_mode_allow:
+true`). Do not add the header as an OverrideHost source.
+- **Router load reports are bounded and only kept where they are read.**
+  `ReportLoad` stores reports only for jobs whose `load_source` is `router`;
+  for any other job the report is validated and acknowledged but not stored
+  (counted as `source="ignored"`). Each reporter incarnation keeps at most
+  its newest 300 windows; windows shorter than 100ms and a `window_end` more
+  than 5 minutes ahead of the server's clock are refused (the same rules
+  apply to task heartbeats: `task_load_reports` also keeps at most its newest
+  300 windows per task, sized from `load_report_max_age`).
+- **`ranger sidecar` never registers for a LEASED job or one it cannot
+  read.** An app behind the sidecar does not check `Owns`, so it cannot
+  provide the exclusive ownership a LEASED job promises; the sidecar checks
+  the job's consistency with `GetJobStatus` (its `dataplane` key may) and
+  exits on LEASED, or at once on a 401/403, so a misconfigured sidecar cannot
+  claim ownership it cannot honor.
+- **`ranger sidecar`'s `/drain` only answers loopback or the pod's own IP** by default
+  (`--drain-allow-remote` opens it, e.g. for a kubelet `httpGet` hook; then
+  restrict the port with a NetworkPolicy), since anyone who can call it can
+  drain the task.
 
 ## Scope
 

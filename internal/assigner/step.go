@@ -30,6 +30,10 @@ const (
 	// trigPoll: the periodic membership backstop. Like trigMembership, plus
 	// a check that the store's history has not regressed under this leader.
 	trigPoll
+	// trigHandoff: LEASED jobs only. A task acknowledged its lease fence, or
+	// a lease fact the in-flight handoff waits on may have turned true by
+	// time (the handoff timer). Reconcile runs whatever the fingerprint says.
+	trigHandoff
 )
 
 // membershipTrigger reports whether trig is one of the membership-driven
@@ -146,13 +150,16 @@ func fingerprint(eligible []store.Task) string {
 	return strings.Join(parts, "\x01")
 }
 
-// keyspaceTasks converts store tasks to the balancer's.
-func keyspaceTasks(tasks []store.Task) []keyspace.Task {
+// keyspaceTasks converts store tasks to the balancer's. The incarnation an
+// assignment carries is its digest (keyspace.IncarnationDigest): real
+// incarnations stay with the task and admins.
+func keyspaceTasks(jobID string, tasks []store.Task) []keyspace.Task {
 	out := make([]keyspace.Task, 0, len(tasks))
 	for _, t := range tasks {
 		out = append(out, keyspace.Task{
-			ID: keyspace.TaskID(t.TaskID), Incarnation: t.Incarnation,
-			Address: t.Address, Zone: t.Zone, Capacity: t.Capacity,
+			ID:          keyspace.TaskID(t.TaskID),
+			Incarnation: keyspace.IncarnationDigest(jobID, keyspace.TaskID(t.TaskID), t.Incarnation),
+			Address:     t.Address, Zone: t.Zone, Capacity: t.Capacity,
 		})
 	}
 	return out
@@ -174,6 +181,7 @@ func (r *runner) step(ctx context.Context, trig trigger) error {
 		log.WarnContext(ctx, "assigner: job spec is invalid; not balancing", "error", err)
 		return nil
 	}
+	wasRegressed := r.regressed
 	if !r.prevLoaded {
 		if err := r.loadPrevious(ctx); err != nil {
 			log.WarnContext(ctx, "assigner: load latest assignment failed", "error", err)
@@ -192,11 +200,28 @@ func (r *runner) step(ctx context.Context, trig trigger) error {
 		return nil
 	}
 	r.observeApplied(maxApplied(tasks), log)
-	eligible, live, nextExpiry := classify(r.withTakeoverGrace(tasks), st.TaskTTL)
+	if r.regressed && !wasRegressed {
+		// Rows may describe heartbeats older than grants tasks hold (a
+		// restored database): trust no lease fact for one lease.
+		r.quarantineFrom = r.s.now()
+	}
+	// A LEASED task silent for longer than a lease (plus slack) serves
+	// nothing any more, so its ranges move then rather than at task_ttl.
+	liveFor := st.TaskTTL
+	if st.Leased {
+		liveFor = min(liveFor, st.LeaseGap)
+	}
+	eligible, live, nextExpiry := classify(r.withTakeoverGrace(tasks), liveFor)
 	r.nextExpiry = nextExpiry
 	metrics.RecordLiveTasks(ctx, r.label, len(eligible))
 
 	fp := fingerprint(eligible)
+	if st.Leased {
+		return r.stepLeased(ctx, log, job, st, trig, membership{tasks: tasks, eligible: eligible, live: live, fp: fp})
+	}
+	if trig == trigHandoff {
+		return nil // only LEASED jobs have handoffs
+	}
 	if membershipTrigger(trig) && fp == r.lastFP && !r.regressed {
 		return nil
 	}
@@ -321,7 +346,7 @@ func (r *runner) balance(ctx context.Context, st jobspec.Settings, eligible []st
 	}
 	in := balancer.Input{
 		Previous:       r.prev,
-		Tasks:          keyspaceTasks(eligible),
+		Tasks:          keyspaceTasks(r.jobID, eligible),
 		Load:           load,
 		MinReplicas:    st.MinReplicas,
 		MaxReplicas:    st.MaxReplicas,

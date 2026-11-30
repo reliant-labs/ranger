@@ -34,7 +34,11 @@
 //
 // A Rangelet fails static: if Ranger is unreachable it keeps answering
 // ownership queries from the last assignment received, indefinitely, and keeps
-// retrying in the background. It is safe for concurrent use.
+// retrying in the background. The exception is a job created with
+// CONSISTENCY_MODE_LEASED, where at most max_replicas tasks may serve a key at
+// any instant: there a task serves only while it holds a lease its heartbeats
+// renew, and stops serving when the lease runs out (see lease.go and
+// docs/design/leased-consistency.md). It is safe for concurrent use.
 package rangelet
 
 import (
@@ -45,7 +49,6 @@ import (
 	"fmt"
 	"maps"
 	mrand "math/rand/v2"
-	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -54,8 +57,10 @@ import (
 
 	tasksv1 "github.com/reliant-labs/ranger/gen/services/tasks/v1"
 	sharedv1 "github.com/reliant-labs/ranger/gen/shared/v1"
+	"github.com/reliant-labs/ranger/pkg/internal/loadcount"
 	"github.com/reliant-labs/ranger/pkg/internal/rangerconn"
 	"github.com/reliant-labs/ranger/pkg/keyspace"
+	"github.com/reliant-labs/ranger/pkg/lease"
 	"github.com/reliant-labs/ranger/pkg/rangerclient"
 )
 
@@ -70,10 +75,6 @@ const DefaultHeartbeatInterval = 5 * time.Second
 // minHeartbeatTimeout floors the per-call heartbeat deadline, so a
 // pathologically short announced interval cannot make every call time out.
 const minHeartbeatTimeout = 200 * time.Millisecond
-
-// maxCarry bounds how long an unsent load window is kept for the next
-// heartbeat after failures; older load no longer describes the present.
-const maxCarry = 5 * time.Minute
 
 // Config configures a Rangelet. The embedded rangerclient.Config supplies the
 // connection settings; set Prehashed there if the job uses PREHASHED keys.
@@ -111,15 +112,28 @@ type Rangelet struct {
 	stopped    atomic.Bool  // set by Close; no heartbeat may be sent after it
 	superseded atomic.Bool  // a newer incarnation took over; serve nothing
 	hbTimeout  atomic.Int64 // per-call heartbeat deadline, nanoseconds
-	done       chan struct{}
-	doneOnce   sync.Once
-	subsDone   chan struct{} // closes the OnChange callbacks
 
-	loadMu      sync.Mutex // guards windowStart, pending, grace, carry
-	windowStart time.Time
-	pending     []keyspace.RangeLoad // load of replaced views, by range
-	grace       []graceView          // replaced views that may still see stragglers
-	carry       *carried
+	// LEASED jobs (lease.go). monoBase anchors mono(); grant is the held
+	// lease (nil: none); leaseEpoch counts lease gaps (a Handle is
+	// continuous only within one); grantMu serializes setGrant with Close
+	// and guards expiry, the timer that announces an unrenewed lease
+	// running out. ownMu serializes ownership pushes and guards ownChanged,
+	// closed at each one (WaitOwns). kick asks for an immediate heartbeat.
+	monoBase      time.Time
+	grant         atomic.Pointer[lease.Grant]
+	leaseEpoch    atomic.Uint64
+	leaseFailures atomic.Uint64
+	grantMu       sync.Mutex
+	expiry        *time.Timer
+	ownMu         sync.Mutex
+	ownChanged    chan struct{}
+	kick          chan struct{}
+
+	done     chan struct{}
+	doneOnce sync.Once
+	subsDone chan struct{} // closes the OnChange callbacks
+
+	load *loadcount.Tracker // load windows: replaced views, stragglers, an unsent window
 
 	lifecycle  sync.Mutex // guards the fields below
 	started    bool
@@ -130,11 +144,6 @@ type Rangelet struct {
 	registered chan struct{} // closed on the first successful heartbeat
 	regOnce    sync.Once
 	hbSem      chan struct{} // capacity 1: serializes heartbeats (loop, Flush, Drain, Close)
-}
-
-type carried struct {
-	loads []keyspace.RangeLoad
-	start time.Time
 }
 
 // New validates cfg and returns a Rangelet. It does not touch the network;
@@ -179,10 +188,13 @@ func New(cfg Config) (*Rangelet, error) {
 		startedAt:   now,
 		cfg:         cfg,
 		registered:  make(chan struct{}),
-		windowStart: now,
+		load:        loadcount.NewTracker(now),
 		hbSem:       make(chan struct{}, 1),
 		done:        make(chan struct{}),
 		subsDone:    make(chan struct{}),
+		monoBase:    now,
+		ownChanged:  make(chan struct{}),
+		kick:        make(chan struct{}, 1),
 	}
 	s.pushSub, s.subscribe = rangerconn.NewSubscribers(conn.Logger, s.subsDone)
 	s.hbTimeout.Store(int64(DefaultHeartbeatInterval))
@@ -227,6 +239,7 @@ func (s *Rangelet) supersede() {
 	// Stop following the assignment (waits out an install in flight), then
 	// replace the view with one that owns nothing and tell subscribers.
 	s.watcher.Close()
+	s.setGrant(nil)
 	s.dropOwnership()
 	s.doneOnce.Do(func() { close(s.done) })
 }
@@ -340,16 +353,22 @@ func (s *Rangelet) Assignment() *keyspace.Assignment {
 
 // OwnedRanges returns the key ranges this task serves in the newest
 // assignment, in order, with adjacent ranges merged.
+//
+// In a LEASED job only the ranges it serves now count (ACTIVE replicas of its
+// own incarnation, under a covering lease), so it is empty while the lease
+// is not held.
 func (s *Rangelet) OwnedRanges() []keyspace.Range {
 	if v := s.view.Load(); v != nil {
-		return v.ownedRanges()
+		return v.ownedRanges(s.serving)
 	}
 	return nil
 }
 
 // OnChange calls fn whenever the set of keys this task serves changes (the
 // paper's onChangedSlices): the ranges it gained and the ranges it lost, each
-// sorted and non-overlapping. The first call reports everything the task
+// sorted and non-overlapping. In a LEASED job a range is acquired only when
+// it becomes ACTIVE under a covering lease, and released when it stops being
+// ACTIVE or the lease runs out unrenewed (and acquired again on renewal). The first call reports everything the task
 // serves in the first assignment as acquired, and happens even if that is
 // nothing; later calls are made only when something changed. A range that was
 // lost and regained between two generations is reported as released and
@@ -418,8 +437,13 @@ func ownershipDelta(id keyspace.TaskID, old, cur *keyspace.Assignment) (acquired
 // by ctx and by the per-call heartbeat deadline, and by ctx while waiting for
 // a heartbeat already in flight, so it cannot hang behind a stalled one. It
 // returns ErrSuperseded once the Rangelet has been superseded.
+//
+// A load window shorter than the server accepts (loadcount.MinWindow, 100ms:
+// a Flush right after a heartbeat) is not dropped or deferred to a later
+// heartbeat: Flush waits out the rest of it, so everything recorded before
+// the call is reported when it returns.
 func (s *Rangelet) Flush(ctx context.Context) error {
-	_, err := s.heartbeat(ctx)
+	_, err := s.heartbeatFlush(ctx, true)
 	return err
 }
 
@@ -428,14 +452,23 @@ func (s *Rangelet) Flush(ctx context.Context) error {
 // at once and on every later heartbeat, and returns the error if the first
 // attempt fails (the state is still sent by later heartbeats). Call it, wait
 // for OnChange to report the ranges released, then Close.
+//
+// Unlike Flush, Drain does not wait out a short load window: DRAINING starts
+// the handoff of every range the task serves (in a LEASED job, a two-phase
+// move per range), so it must not sit out up to loadcount.MinWindow first. A
+// window too short to report is kept for the next heartbeat, not lost.
 func (s *Rangelet) Drain(ctx context.Context) error {
 	s.draining.Store(true)
-	return s.Flush(ctx)
+	_, err := s.heartbeatFlush(ctx, false)
+	return err
 }
 
 // Close stops the background loops, deregisters this incarnation from the job
 // so its ranges are reassigned without waiting for the task TTL, and releases
-// resources. Ownership queries keep answering from the last assignment.
+// resources. Ownership queries keep answering from the last assignment,
+// except in a LEASED job: there the lease is dropped first (Owns turns
+// false) and only then is the task deregistered, since deregistering tells
+// Ranger this process serves nothing.
 // Deregistration failure is returned, but the Rangelet is closed regardless;
 // Ranger will drop the task when its heartbeats stop. Deregistration is
 // bounded (5s) when ctx has no deadline, and skipped for a superseded
@@ -452,6 +485,7 @@ func (s *Rangelet) Close(ctx context.Context) error {
 
 	var err error
 	s.stopped.Store(true)
+	s.setGrant(nil)
 	if started {
 		cancel()
 		<-done
@@ -522,6 +556,9 @@ func (s *Rangelet) heartbeatLoop(ctx context.Context) {
 		case errors.Is(err, ErrSuperseded):
 			return
 		case err != nil:
+			if s.grant.Load() != nil {
+				s.leaseFailures.Add(1)
+			}
 			// Fail static: keep serving the last assignment, retry soon, and
 			// never retry slower than the normal cadence.
 			wait = min(s.conn.Backoff(failures), jitter(interval))
@@ -552,6 +589,10 @@ func (s *Rangelet) heartbeatLoop(ctx context.Context) {
 			t.Stop()
 			return
 		case <-t.C:
+		case <-s.kick:
+			// A LEASED assignment changed this task's replicas:
+			// acknowledge it now (see kickHeartbeat).
+			t.Stop()
 		}
 	}
 }
@@ -582,6 +623,32 @@ func heartbeatTimeout(interval, ttl time.Duration) time.Duration {
 // runs under a deadline (see heartbeatTimeout) and ctx; it returns
 // ErrSuperseded once Ranger reports a newer incarnation of this task.
 func (s *Rangelet) heartbeat(ctx context.Context) (*tasksv1.HeartbeatResponse, error) {
+	return s.heartbeatFlush(ctx, false)
+}
+
+// heartbeatFlush is heartbeat; with flush, a load window still shorter than
+// loadcount.MinWindow is waited out (bounded by ctx) instead of being kept
+// for the next heartbeat.
+//
+// The wait happens BEFORE the heartbeat slot is taken, never while holding
+// it: a LEASED task's acknowledgement heartbeat (kickHeartbeat) must not
+// queue behind a Flush sleeping out the window, since a handoff waits on
+// that acknowledgement. Load stays in the counters meanwhile. If another
+// heartbeat runs during the wait and reports, it carried everything
+// recorded before the Flush, and the window this one then sees is short and
+// is kept, which still satisfies Flush's promise.
+func (s *Rangelet) heartbeatFlush(ctx context.Context, flush bool) (*tasksv1.HeartbeatResponse, error) {
+	if flush && s.view.Load() != nil {
+		if wait := loadcount.MinWindow - time.Since(s.load.WindowStart(time.Now())); wait > 0 {
+			t := time.NewTimer(wait)
+			select {
+			case <-t.C:
+			case <-ctx.Done():
+				t.Stop()
+				return nil, ctx.Err()
+			}
+		}
+	}
 	if err := s.acquire(ctx); err != nil {
 		return nil, err
 	}
@@ -594,19 +661,19 @@ func (s *Rangelet) heartbeat(ctx context.Context) (*tasksv1.HeartbeatResponse, e
 	}
 
 	now := time.Now()
-	gen, loads, start, haveLoad := s.harvest(now)
+	gen, loads, start, haveLoad := s.load.Harvest(now, s.prevView)
 	var report *sharedv1.LoadReport
 	if haveLoad {
-		s.loadMu.Lock()
-		if c := s.carry; c != nil {
-			s.carry = nil
-			if now.Sub(c.start) <= maxCarry {
-				loads = mergeLoads(c.loads, loads)
-				start = c.start
-			}
+		loads, start = s.load.Resume(now, loads, start)
+		switch {
+		case now.Sub(start) < loadcount.MinWindow:
+			// Too short for the server to accept: the heartbeat goes
+			// without a report and the window joins the next one.
+			s.load.Keep(loads, start)
+			haveLoad = false
+		default:
+			report = loadcount.Report(gen, loads, start, now)
 		}
-		s.loadMu.Unlock()
-		report = loadReport(gen, loads, start, now)
 	}
 
 	state := tasksv1.TaskState_TASK_STATE_ACTIVE
@@ -615,6 +682,15 @@ func (s *Rangelet) heartbeat(ctx context.Context) (*tasksv1.HeartbeatResponse, e
 	}
 	callCtx, cancel := context.WithTimeout(ctx, time.Duration(s.hbTimeout.Load()))
 	defer cancel()
+	// A lease runs from when the request was SENT (read just before it), so
+	// it ends before the control plane's record of it in real time.
+	sentAt := s.mono()
+	// The generation and publish_id of the held assignment, from one view.
+	var appliedGen uint64
+	var appliedID string
+	if v := s.view.Load(); v != nil {
+		appliedGen, appliedID = v.gen, v.assign.PublishID
+	}
 	resp, err := s.conn.Tasks.Heartbeat(callCtx, &tasksv1.HeartbeatRequest{
 		Job:               s.conn.Ref,
 		TaskId:            s.cfg.TaskID,
@@ -624,15 +700,15 @@ func (s *Rangelet) heartbeat(ctx context.Context) (*tasksv1.HeartbeatResponse, e
 		Zone:              s.cfg.Zone,
 		Labels:            s.cfg.Labels,
 		State:             state,
-		AppliedGeneration: s.Generation(),
+		AppliedGeneration: appliedGen,
+		AppliedPublishId:  appliedID,
 		Load:              report,
 		StartedAt:         timestamppb.New(s.startedAt),
+		LeaseAware:        true,
 	})
 	if err != nil {
 		if haveLoad {
-			s.loadMu.Lock()
-			s.carry = &carried{loads: loads, start: start}
-			s.loadMu.Unlock()
+			s.load.Keep(loads, start)
 		}
 		return nil, err
 	}
@@ -641,11 +717,16 @@ func (s *Rangelet) heartbeat(ctx context.Context) (*tasksv1.HeartbeatResponse, e
 		return nil, ErrSuperseded
 	}
 	s.hbTimeout.Store(int64(heartbeatTimeout(resp.GetHeartbeatInterval().AsDuration(), resp.GetTaskTtl().AsDuration())))
+	switch l := resp.GetLease(); {
+	case l != nil:
+		g := lease.NewGrant(sentAt, l.GetValidFor().AsDuration(), l.GetMinGeneration(), l.GetJobId())
+		s.setGrant(&g)
+	case s.grant.Load() != nil:
+		// No lease: the job is not LEASED, or the control plane refuses this
+		// task one (it reported a generation above the stored history after
+		// a database restore). Either way stop serving under the old one.
+		s.setGrant(nil)
+	}
 	s.regOnce.Do(func() { close(s.registered) })
 	return resp, nil
-}
-
-// mergeLoads combines two sets of range loads into one disjoint set.
-func mergeLoads(a, b []keyspace.RangeLoad) []keyspace.RangeLoad {
-	return disjoint(append(slices.Clone(a), b...))
 }

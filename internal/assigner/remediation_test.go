@@ -268,8 +268,8 @@ func TestStepFlappingIncarnationIsRateLimited(t *testing.T) {
 	if err := r.step(t.Context(), trigMembership); err != nil {
 		t.Fatal(err)
 	}
-	if got := decodeLast(t, w).Tasks["a"].Incarnation; got != w.tasks[0].Incarnation {
-		t.Errorf("published incarnation %q, want the latest %q", got, w.tasks[0].Incarnation)
+	if got, want := decodeLast(t, w).Tasks["a"].Incarnation, keyspace.IncarnationDigest("job-1", "a", w.tasks[0].Incarnation); got != want {
+		t.Errorf("published incarnation %q, want the latest's digest %q", got, want)
 	}
 }
 

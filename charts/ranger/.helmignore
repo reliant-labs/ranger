@@ -1,0 +1,3 @@
+# The chart's Go render tests are not part of the packaged chart.
+tests/
+*.go

@@ -39,3 +39,61 @@ resources:
   requests:
     cpu: 100m
     memory: 128Mi
+
+# `ranger extproc`: the Envoy ext_proc endpoint picker (docs/envoy.md). Envoy
+# sends each request's headers here and routes to the task owning its key.
+# Off by default. It needs no database: only a proxy-role API key and a route
+# table.
+extproc:
+  enabled: false
+  replicaCount: 2
+  # Secret (in the release namespace) holding a proxy-role key scoped to the
+  # routed jobs: `ranger apikey create --role proxy --job <ns/name>`.
+  # A routing-role key works too when no route records load.
+  apiKey:
+    existingSecret: "" # Required when extproc.enabled.
+    secretKey: RANGER_API_KEY
+  # Control plane URL; empty means this release's own server Service.
+  rangerURL: ""
+  # The route table, rendered as routes.yaml into a ConfigMap. Required when
+  # extproc.enabled. A map (in a values file, or --set-json), or the file's
+  # text (--set-file extproc.routes=routes.yaml, used verbatim). Example:
+  #   jobs: [{name: default/kvcache}]
+  #   routes:
+  #     - name: kv
+  #       job: default/kvcache
+  #       key: [{header: x-session-id}, {path_segment: 1}]
+  routes: null
+  service:
+    # Envoy's ext_proc cluster targets this port with HTTP/2 (h2c).
+    port: 9002
+  logLevel: info
+  # Most ext_proc streams (in-flight requests) per Envoy connection.
+  maxConcurrentStreams: 1024
+  # TLS for the ext_proc listener. existingSecret: a kubernetes.io/tls Secret
+  # (tls.crt, tls.key) for the server certificate. clientCASecret: a Secret
+  # holding the CA (key clientCAKey) that signs the Envoy client certificates;
+  # with it the listener requires mutual TLS. Configure Envoy's ext_proc
+  # cluster with a matching UpstreamTlsContext.
+  tls:
+    existingSecret: ""
+    clientCASecret: ""
+    clientCAKey: ca.crt
+  # A NetworkPolicy admitting only grpcFrom to the ext_proc port (and adminFrom
+  # to the admin port). Recommended: the ext_proc listener authenticates no
+  # one unless tls.clientCASecret is set. Example:
+  #   grpcFrom:
+  #     - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: gateway}}
+  #       podSelector: {matchLabels: {app: envoy}}
+  networkPolicy:
+    enabled: false
+    grpcFrom: []
+    adminFrom: []
+  podDisruptionBudget:
+    enabled: true # Created only with two or more replicas.
+  # Additional environment variables (standard Kubernetes EnvVar objects).
+  extraEnv: []
+  resources:
+    requests:
+      cpu: 100m
+      memory: 64Mi

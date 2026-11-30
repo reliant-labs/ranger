@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"io"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -85,6 +87,7 @@ type Watcher struct {
 	quiet     atomic.Bool                               // suppress the cancelled-context warning
 	closing   atomic.Bool                               // set by Close, to tell it from a cancelled Start ctx
 	changed   chan struct{}                             // closed and replaced each time an assignment is applied
+	left      []string                                  // job ids this watcher moved away from, newest last (bounded)
 	cancel    context.CancelFunc
 	redial    context.CancelFunc // cancels the current stream only
 	done      chan struct{}      // closed when the run loop exits
@@ -416,8 +419,30 @@ func (w *Watcher) watchOnce(ctx context.Context) (progressed bool, err error) {
 	}
 }
 
+// maxLeftJobs bounds how many abandoned job ids a watcher remembers.
+const maxLeftJobs = 16
+
+// olderJobID reports whether job id a was created before b, when both are
+// ULIDs (as the control plane mints them: 26 Crockford base32 characters,
+// lexically time-ordered). Ids it cannot order are not older.
+func olderJobID(a, b string) bool {
+	return isULID(a) && isULID(b) && a < b
+}
+
+func isULID(s string) bool {
+	if len(s) != 26 {
+		return false
+	}
+	for _, c := range s {
+		if !strings.ContainsRune("0123456789ABCDEFGHJKMNPQRSTVWXYZ", c) {
+			return false
+		}
+	}
+	return true
+}
+
 // apply decodes p and installs it if it is newer than the held assignment,
-// or belongs to a different job.
+// or belongs to a different job that is not one it left or an older one.
 func (w *Watcher) apply(p *sharedv1.Assignment) {
 	a, err := keyspace.FromProto(p)
 	if err != nil {
@@ -429,9 +454,20 @@ func (w *Watcher) apply(p *sharedv1.Assignment) {
 	old := w.cur.Load()
 	switch {
 	case old == nil:
+	case a.JobID != old.JobID && (slices.Contains(w.left, a.JobID) || olderJobID(a.JobID, old.JobID)):
+		// A lagging distributor replaying the job this watcher already left,
+		// or one older than it holds: a deleted job never comes back, so its
+		// assignment must never be installed again.
+		w.conn.Logger.Warn("ignoring an assignment of a job this watcher has moved past (deleted and recreated)",
+			"held_job_id", old.JobID, "job_id", a.JobID, "generation", a.Generation)
+		return
 	case a.JobID != old.JobID:
 		w.conn.Logger.Warn("assignment is for a different job (recreated under the same name?); adopting it",
 			"old_job_id", old.JobID, "new_job_id", a.JobID, "old_generation", old.Generation, "new_generation", a.Generation)
+		w.left = append(w.left, old.JobID)
+		if len(w.left) > maxLeftJobs {
+			w.left = w.left[1:]
+		}
 	case a.Generation <= old.Generation:
 		w.conn.Logger.Debug("ignoring stale assignment", "generation", a.Generation, "held", old.Generation)
 		return

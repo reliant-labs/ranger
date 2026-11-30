@@ -7,6 +7,7 @@ import (
 	"time"
 
 	sharedv1 "github.com/reliant-labs/ranger/gen/shared/v1"
+	"github.com/reliant-labs/ranger/internal/loadsource"
 	"github.com/reliant-labs/ranger/internal/store"
 )
 
@@ -14,16 +15,33 @@ import (
 // list, leadership leases, membership, load reports, the assignment history
 // and the job-event wake-ups.
 type Store interface {
+	Publisher
+	TaskKeeper
+
 	ListJobs(ctx context.Context) ([]store.Job, error)
 	LeaseCandidates(ctx context.Context, holder string) ([]string, error)
-	LatestGeneration(ctx context.Context, jobID string) (uint64, error)
+	LatestAssignmentMeta(ctx context.Context, jobID string) (store.AssignmentMeta, error)
 	MaxAppliedGeneration(ctx context.Context, jobID string) (uint64, error)
 	AcquireLease(ctx context.Context, jobID, holder string, ttl time.Duration) (store.Lease, bool, error)
 	ReleaseLease(ctx context.Context, lease store.Lease) (bool, error)
 	LatestAssignment(ctx context.Context, jobID string) (*sharedv1.Assignment, store.AssignmentMeta, error)
-	PublishAssignment(ctx context.Context, lease store.Lease, a *sharedv1.Assignment, historyLimit int) (store.AssignmentMeta, error)
 	ListTasks(ctx context.Context, jobID string) ([]store.Task, error)
-	DeleteStaleTasks(ctx context.Context, jobID string, before time.Time) (int, error)
-	ListLoadReports(ctx context.Context, jobID string, within time.Duration) ([]store.LoadReport, error)
+	// The load reports the job's load source reads (rangelet and router).
+	loadsource.Store
 	ListenJobEvents(ctx context.Context, fn func(jobID string, event store.JobEvent)) error
+}
+
+// TaskKeeper is the upkeep of a led job's task rows and its predecessors:
+// garbage collection under the job lease, and the tombstone a deleted LEASED
+// job of the same name left.
+type TaskKeeper interface {
+	DeleteStaleTasks(ctx context.Context, lease store.Lease, olderThan time.Duration) (int, error)
+	LeaseTombstone(ctx context.Context, namespace, name string) (time.Duration, error)
+}
+
+// Publisher writes a job's next generation under its leadership lease;
+// PublishLeasedAssignment also fences the job's task rows (LEASED jobs).
+type Publisher interface {
+	PublishAssignment(ctx context.Context, lease store.Lease, a *sharedv1.Assignment, historyLimit int) (store.AssignmentMeta, error)
+	PublishLeasedAssignment(ctx context.Context, lease store.Lease, a *sharedv1.Assignment, historyLimit int, f store.Fencing) (store.AssignmentMeta, error)
 }

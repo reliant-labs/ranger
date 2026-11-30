@@ -85,6 +85,10 @@ type HeartbeatInput struct {
 	// job's task_ttl); <= 0 means never. A replacement whose clock is behind
 	// its dead predecessor's is therefore admitted once the row is stale.
 	StaleAfter time.Duration
+	// LeaseGap is the job's lease_duration plus lease.Slack for a LEASED
+	// job, 0 for an EVENTUAL one. When set the heartbeat keeps the row's
+	// lease fence: see Service.Heartbeat.
+	LeaseGap time.Duration
 }
 
 // HeartbeatResult says what a heartbeat changed.
@@ -108,8 +112,14 @@ type HeartbeatResult struct {
 	// treats a task silent past the job's task_ttl as gone uses it to see a
 	// task coming back from the dead.
 	PreviousHeartbeatAge time.Duration
-	// Task is the row as stored after the heartbeat.
+	// Task is the row as stored after the heartbeat. For a LEASED job its
+	// LeaseFence is the min_generation of the lease the heartbeat grants.
 	Task Task
+	// FenceReached is true when, for a LEASED job, this heartbeat moved the
+	// task's applied generation from below its lease fence to at or above
+	// it: the task acknowledged a revocation, so the job's leader may be
+	// able to complete a handoff now.
+	FenceReached bool
 }
 
 // Task is one registered server process of a job.
@@ -132,11 +142,92 @@ type Task struct {
 	// HeartbeatAge is now() - LastHeartbeatAt by the database's clock, so
 	// liveness (HeartbeatAge < task_ttl) never depends on a Go clock.
 	HeartbeatAge time.Duration
+
+	// LeaseFence, FenceHeartbeatAge and PredecessorHeartbeatAge are the
+	// LEASED-mode lease state (docs/design/leased-consistency.md): the fence
+	// the next grant carries, and the ages by the database's clock of the
+	// heartbeat snapshotted when the fence was last raised and of the
+	// previous incarnation's last heartbeat. An age is negative when the
+	// column is NULL.
+	LeaseFence              uint64
+	FenceHeartbeatAge       time.Duration
+	PredecessorHeartbeatAge time.Duration
+	// ActiveIncarnation is the latest incarnation a published LEASED
+	// assignment listed with an ACTIVE replica, or that a LEASED insert
+	// registered ("" when none).
+	ActiveIncarnation string
+	// IncarnationSeq changes (from a database sequence) on every insert and
+	// incarnation change, so A -> B -> A is told apart from A.
+	IncarnationSeq int64
+}
+
+// ActiveIncarnation names one process of a task as a LEASED publish makes
+// it ACTIVE: the incarnation and the row's IncarnationSeq the leader read.
+type ActiveIncarnation struct {
+	Incarnation string
+	Seq         int64
+}
+
+// Fencing is what a LEASED publish does to the job's task rows in the same
+// transaction as the insert (see Service.PublishLeasedAssignment).
+type Fencing struct {
+	// ExpectLatest is the generation the assignment was reconciled against:
+	// the publish is ErrConflict unless it is still the latest stored one.
+	// 0 skips the check (the job's first publish, or a resync after the
+	// history regressed, which reconciles against what tasks may hold).
+	ExpectLatest uint64
+	// Revoke lists tasks with a newly revoking replica: their lease fence
+	// rises to the new generation, snapshotting fence_heartbeat_at.
+	Revoke []string
+	// DroppedDead lists tasks the generation drops from an active replica
+	// because they were judged dead. Each is locked and re-checked: the
+	// publish is ErrStale unless every one is still gone or silent for more
+	// than Gap.
+	DroppedDead []string
+	// FenceAll raises every task's fence (a history regression).
+	FenceAll bool
+	// Active maps every task with an ACTIVE replica in the assignment to the
+	// process the assignment lists for it. Each row must still have that
+	// incarnation and IncarnationSeq (else ErrStale: the task restarted since
+	// the rows were read, possibly back to the same incarnation) and records
+	// it as its active_incarnation.
+	Active map[string]ActiveIncarnation
+	// ExpectPublishID, with ExpectLatest, is the publish_id of the
+	// generation the assignment was reconciled against: after a restore the
+	// stored latest can carry the same number with other content
+	// (ErrConflict). Empty skips it.
+	ExpectPublishID string
+	// Gap is the job's lease_duration plus lease.Slack.
+	Gap time.Duration
 }
 
 // LoadReport is the latest load report of one task.
 type LoadReport struct {
 	TaskID string
+	// Generation is the assignment generation the report's ranges follow.
+	Generation  uint64
+	WindowStart time.Time
+	WindowEnd   time.Time
+	Report      *sharedv1.LoadReport
+	ReportedAt  time.Time
+	// Age is now() - ReportedAt by the database's clock.
+	Age time.Duration
+}
+
+// RouterLoadInput names the router process a load report came from.
+type RouterLoadInput struct {
+	// ReporterID is the stable name of the reporting process, e.g. its pod
+	// name.
+	ReporterID string
+	// Incarnation is random per process start; one reporter's reports are
+	// kept per incarnation, so a restart does not replace its predecessor's.
+	Incarnation string
+}
+
+// RouterLoadReport is one stored window of load a router reported.
+type RouterLoadReport struct {
+	ReporterID  string
+	Incarnation string
 	// Generation is the assignment generation the report's ranges follow.
 	Generation  uint64
 	WindowStart time.Time
@@ -162,6 +253,8 @@ type AssignmentMeta struct {
 	TaskCount  int
 	Balancer   string
 	Reason     string
+	// PublishID is the LEASED publish's random id ("" for EVENTUAL).
+	PublishID string
 }
 
 // Lease is a job's leadership lease. Epoch fences writes: it changes whenever
@@ -192,19 +285,26 @@ const (
 	// job (or every job) and read job status without incarnations. A routing
 	// key cannot register, impersonate or evict a task.
 	RoleRouter Role = "routing"
+	// RoleProxy is for routers that measure load (ranger extproc, an SDK
+	// client): it may do everything a routing key can and report the load it
+	// routed (LoadService.ReportLoad), and nothing a dataplane key does: it
+	// cannot register, heartbeat or evict a task.
+	RoleProxy Role = "proxy"
 )
 
 // Roles lists every API key role, for messages and flag help.
-var Roles = []Role{RoleAdmin, RoleDataplane, RoleRouter}
+var Roles = []Role{RoleAdmin, RoleDataplane, RoleRouter, RoleProxy}
 
-func (r Role) valid() bool { return r == RoleAdmin || r == RoleDataplane || r == RoleRouter }
+func (r Role) valid() bool {
+	return r == RoleAdmin || r == RoleDataplane || r == RoleRouter || r == RoleProxy
+}
 
 // Principal is who a validated API key (or admin token) is.
 type Principal struct {
 	// Name is the key's label (the user id for a token principal).
 	Name string
 	Role Role
-	// JobID scopes a dataplane or routing key to one job (jobs.id); empty
+	// JobID scopes a dataplane, routing or proxy key to one job (jobs.id); empty
 	// means every job.
 	JobID string
 	// KeyPrefix is the key's lookup prefix; empty for a token principal.
@@ -212,13 +312,13 @@ type Principal struct {
 }
 
 // CanAccessJob reports whether p may READ the job with the given id: its
-// assignments and status. Admins may read every job; dataplane and routing
-// keys the job they are scoped to, or every job when unscoped.
+// assignments and status. Admins may read every job; dataplane, routing and
+// proxy keys the job they are scoped to, or every job when unscoped.
 func (p Principal) CanAccessJob(jobID string) bool {
 	switch p.Role {
 	case RoleAdmin:
 		return true
-	case RoleDataplane, RoleRouter:
+	case RoleDataplane, RoleRouter, RoleProxy:
 		return p.JobID == "" || p.JobID == jobID
 	}
 	return false
@@ -229,6 +329,14 @@ func (p Principal) CanAccessJob(jobID string) bool {
 // the job. Router keys may not.
 func (p Principal) CanActAsTask(jobID string) bool {
 	return p.Role == RoleAdmin || (p.Role == RoleDataplane && p.CanAccessJob(jobID))
+}
+
+// CanReportLoad reports whether p may report router load for the job with the
+// given id (LoadService.ReportLoad): an admin, or a proxy key valid for the
+// job. Dataplane and routing keys may not: a routing key is read-only, and a
+// task reports its own load with its heartbeat.
+func (p Principal) CanReportLoad(jobID string) bool {
+	return p.Role == RoleAdmin || (p.Role == RoleProxy && p.CanAccessJob(jobID))
 }
 
 // SeesIncarnations reports whether p may read task incarnations (in
@@ -270,7 +378,7 @@ type APIKey struct {
 type CreateAPIKeyInput struct {
 	Name string
 	Role Role
-	// JobID scopes a dataplane or routing key to one job; empty means every
+	// JobID scopes a dataplane, routing or proxy key to one job; empty means every
 	// job. An admin key cannot be scoped.
 	JobID string
 	// ExpiresAt is zero for a key that never expires.

@@ -346,3 +346,35 @@ func TestWaitGeneration(t *testing.T) {
 		t.Fatalf("got %v, want ErrClosed", err)
 	}
 }
+
+func TestRouteLeasedStates(t *testing.T) {
+	srv := rangertest.New(t)
+	a := rangertest.Assignment(5,
+		rangertest.RangeAssignment(0, rangertest.RepState("new", 5, keyspace.StatePending), rangertest.RepState("old", 5, keyspace.StateRevoking)),
+		rangertest.RangeAssignment(keyspace.Size/2, rangertest.RepState("p", 5, keyspace.StatePending), rangertest.Rep("x", 3)))
+	a.Leased = true
+	srv.Publish(a)
+	ck, err := routing.New(routing.Config{Config: srv.Config()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ck.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(ck.Close)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := ck.Ready(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 50; i++ {
+		r, _ := ck.RouteKey(1)
+		if r.TaskID != "new" || len(r.Replicas) != 1 || r.Replicas[0].State != keyspace.StatePending {
+			t.Fatalf("a range with no active replica routes to its pending one, never the revoking one: %+v", r)
+		}
+		r, _ = ck.RouteKey(keyspace.Key(keyspace.Size/2 + 1))
+		if r.TaskID != "x" || len(r.Replicas) != 1 {
+			t.Fatalf("a range with an active replica routes only to active ones: %+v", r)
+		}
+	}
+}

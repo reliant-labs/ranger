@@ -23,9 +23,15 @@ const (
 	JobEventMembership JobEvent = "membership"
 	// JobEventRebalance asks for a full, load-driven rebalance now.
 	JobEventRebalance JobEvent = "rebalance"
+	// JobEventHandoff means a task of a LEASED job acknowledged its lease
+	// fence (it installed a generation at or past a revocation), so a
+	// handoff waiting on it may complete now.
+	JobEventHandoff JobEvent = "handoff"
 )
 
-func (e JobEvent) valid() bool { return e == JobEventMembership || e == JobEventRebalance }
+func (e JobEvent) valid() bool {
+	return e == JobEventMembership || e == JobEventRebalance || e == JobEventHandoff
+}
 
 // NotifyJob tells every control-plane replica, through Postgres NOTIFY on
 // JobEventChannel, that event happened to job jobID. It is a wake-up hint,

@@ -1,0 +1,7 @@
+{
+  "version": "forge.dashboard-parts/v2",
+  "alert": {
+    "name": "load",
+    "rpc_service": "services.load.v1.LoadService"
+  }
+}

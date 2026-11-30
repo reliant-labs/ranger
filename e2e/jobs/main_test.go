@@ -20,6 +20,9 @@ var (
 	serviceCmd *exec.Cmd
 )
 
+// e2eDatabaseURL is the postgres docker-compose.e2e.yml publishes.
+const e2eDatabaseURL = "postgres://test:test@localhost:15432/ranger_test?sslmode=disable"
+
 func TestMain(m *testing.M) {
 	ctx := context.Background()
 
@@ -69,8 +72,11 @@ func TestMain(m *testing.M) {
 	// app config, which is what the typed-config rule exists to prevent.
 	serviceCmd.Env = append(os.Environ(), //nolint:forbidigo // child-process env, not app config
 		fmt.Sprintf("PORT=%d", port),
-		"DATABASE_URL=postgres://test:test@localhost:15432/ranger_test?sslmode=disable",
+		"DATABASE_URL="+e2eDatabaseURL,
 		"AUTO_MIGRATE=true",
+		// Short timings so the LEASED-consistency test (leased_test.go) can
+		// use a 3s task_ttl and a 2s lease.
+		"RANGER_HEARTBEAT_INTERVAL=500ms",
 	)
 	serviceCmd.Stdout = os.Stdout
 	serviceCmd.Stderr = os.Stderr

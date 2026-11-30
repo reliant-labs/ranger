@@ -393,7 +393,7 @@ func TestRecordLoadAndReport(t *testing.T) {
 	}
 
 	before := time.Now()
-	if err := sl.Flush(testCtx(t)); err != nil {
+	if err := flushLoad(t, sl); err != nil {
 		t.Fatal(err)
 	}
 	r := lastReport(t, srv, base+1)
@@ -414,7 +414,7 @@ func TestRecordLoadAndReport(t *testing.T) {
 		t.Fatalf("range samples %v, want 100 and 2", gs)
 	}
 	// The next report starts from zero: window reset.
-	if err := sl.Flush(testCtx(t)); err != nil {
+	if err := flushLoad(t, sl); err != nil {
 		t.Fatal(err)
 	}
 	for k, l := range rangeLoads(lastReport(t, srv, base+2)) {
@@ -454,7 +454,7 @@ func TestLoadAcrossGenerationChange(t *testing.T) {
 		rangertest.RangeAssignment(half, rangertest.Rep("b", 1))))
 	sl.RecordLoadKey(keyIn(0, q), 5) // under gen 2
 
-	if err := sl.Flush(testCtx(t)); err != nil {
+	if err := flushLoad(t, sl); err != nil {
 		t.Fatal(err)
 	}
 	r := lastReport(t, srv, base+1)
@@ -530,7 +530,7 @@ func TestRecordLoadConcurrentExact(t *testing.T) {
 	wg.Wait()
 	close(stop)
 	<-flushed
-	if err := sl.Flush(context.Background()); err != nil {
+	if err := flushLoad(t, sl); err != nil {
 		t.Fatal(err)
 	}
 	hbs := srv.Heartbeats()
@@ -634,12 +634,12 @@ func TestFailedHeartbeatCarriesLoadForward(t *testing.T) {
 
 	sl.RecordLoadKey(k, 4)
 	srv.FailHeartbeats(connect.NewError(connect.CodeUnavailable, "down"))
-	if err := sl.Flush(testCtx(t)); err == nil {
+	if err := flushLoad(t, sl); err == nil {
 		t.Fatal("want heartbeat error")
 	}
 	sl.RecordLoadKey(k, 6)
 	srv.FailHeartbeats(nil)
-	if err := sl.Flush(testCtx(t)); err != nil {
+	if err := flushLoad(t, sl); err != nil {
 		t.Fatal(err)
 	}
 	r := lastReport(t, srv, base+2)
@@ -931,3 +931,11 @@ func TestCancelledStartContextWarnsOnce(t *testing.T) {
 type writerFunc func([]byte) (int, error)
 
 func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
+
+// flushLoad flushes at once: Flush itself waits out a window shorter than
+// the server's 100ms floor, so the load recorded so far is always in the
+// report it sends (no sleep here: that is what these tests prove).
+func flushLoad(t *testing.T, sl *rangelet.Rangelet) error {
+	t.Helper()
+	return sl.Flush(testCtx(t))
+}

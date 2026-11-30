@@ -16,6 +16,7 @@
         "Distributor",
         "HTTPClient",
         "Jobs",
+        "Load",
         "ORM",
         "Pprof",
         "Sessions",
@@ -36,6 +37,13 @@
         {
           "component": "Jobs",
           "service": "services.jobs.v1.JobsService",
+          "route_set": "UserRoutes",
+          "audience": "user",
+          "resolution": "declared_route_set"
+        },
+        {
+          "component": "Load",
+          "service": "services.load.v1.LoadService",
           "route_set": "UserRoutes",
           "audience": "user",
           "resolution": "declared_route_set"
@@ -433,6 +441,10 @@
               "name": "ranges",
               "kind": "message",
               "type_name": "shared.v1.RangeTable"
+            },
+            {
+              "name": "publish_id",
+              "kind": "string"
             }
           ],
           "shared.v1.AssignmentStats": [
@@ -526,7 +538,8 @@
             "REPLICA_STATE_UNSPECIFIED",
             "REPLICA_STATE_ACTIVE",
             "REPLICA_STATE_PENDING",
-            "REPLICA_STATE_REVOKING"
+            "REPLICA_STATE_REVOKING",
+            "REPLICA_STATE_LEASED_ACTIVE"
           ]
         },
         "EnumNumbers": {
@@ -534,7 +547,8 @@
             0,
             1,
             2,
-            3
+            3,
+            4
           ]
         },
         "EnumGoRefs": {
@@ -1097,6 +1111,11 @@
             {
               "name": "history_limit",
               "kind": "uint32"
+            },
+            {
+              "name": "lease_duration",
+              "kind": "message",
+              "type_name": "google.protobuf.Duration"
             }
           ],
           "services.jobs.v1.ListJobsRequest": [
@@ -1297,6 +1316,181 @@
       }
     },
     {
+      "name": "services.load.v1.LoadService",
+      "proto_file": "services/load/v1/load.proto",
+      "methods": [
+        {
+          "id": "services.load.v1.LoadService/ReportLoad",
+          "name": "ReportLoad",
+          "input": "services.load.v1.ReportLoadRequest",
+          "output": "services.load.v1.ReportLoadResponse",
+          "client_streaming": false,
+          "server_streaming": false,
+          "idempotency": "UNKNOWN",
+          "auth_required": true
+        }
+      ],
+      "descriptor": {
+        "Name": "LoadService",
+        "Package": "services.load.v1",
+        "GoPackage": "github.com/reliant-labs/ranger/gen/services/load/v1",
+        "PkgName": "loadv1",
+        "Methods": [
+          {
+            "Name": "ReportLoad",
+            "InputType": "ReportLoadRequest",
+            "OutputType": "ReportLoadResponse",
+            "ClientStreaming": false,
+            "ServerStreaming": false,
+            "AuthRequired": true,
+            "Errors": null,
+            "Idempotency": "IDEMPOTENCY_UNKNOWN",
+            "InputTypeFQ": "services.load.v1.ReportLoadRequest",
+            "OutputTypeFQ": "services.load.v1.ReportLoadResponse",
+            "InputProtoFile": "services/load/v1/load.proto",
+            "OutputProtoFile": "services/load/v1/load.proto",
+            "Activity": {
+              "Mutating": true,
+              "Declared": true,
+              "None": "load telemetry sent every few seconds by every router; it changes nothing an operator manages"
+            }
+          }
+        ],
+        "ProtoFile": "services/load/v1/load.proto",
+        "ModulePath": "github.com/reliant-labs/ranger",
+        "Messages": {
+          "ReportLoadRequest": [
+            {
+              "Name": "job",
+              "ProtoType": "message",
+              "IsOptional": false,
+              "MessageType": "shared.v1.JobRef"
+            },
+            {
+              "Name": "reporter_id",
+              "ProtoType": "string",
+              "IsOptional": false
+            },
+            {
+              "Name": "incarnation",
+              "ProtoType": "string",
+              "IsOptional": false
+            },
+            {
+              "Name": "load",
+              "ProtoType": "message",
+              "IsOptional": false,
+              "MessageType": "shared.v1.LoadReport"
+            }
+          ],
+          "ReportLoadResponse": [
+            {
+              "Name": "report_interval",
+              "ProtoType": "message",
+              "IsOptional": false,
+              "MessageType": "google.protobuf.Duration"
+            },
+            {
+              "Name": "latest_generation",
+              "ProtoType": "uint64",
+              "IsOptional": false
+            }
+          ]
+        },
+        "Audience": "user",
+        "Schemas": {
+          "services.load.v1.ReportLoadRequest": [
+            {
+              "name": "job",
+              "kind": "message",
+              "type_name": "shared.v1.JobRef"
+            },
+            {
+              "name": "reporter_id",
+              "kind": "string"
+            },
+            {
+              "name": "incarnation",
+              "kind": "string"
+            },
+            {
+              "name": "load",
+              "kind": "message",
+              "type_name": "shared.v1.LoadReport"
+            }
+          ],
+          "services.load.v1.ReportLoadResponse": [
+            {
+              "name": "report_interval",
+              "kind": "message",
+              "type_name": "google.protobuf.Duration"
+            },
+            {
+              "name": "latest_generation",
+              "kind": "uint64"
+            }
+          ],
+          "shared.v1.JobRef": [
+            {
+              "name": "namespace",
+              "kind": "string"
+            },
+            {
+              "name": "name",
+              "kind": "string"
+            }
+          ],
+          "shared.v1.LoadReport": [
+            {
+              "name": "generation",
+              "kind": "uint64"
+            },
+            {
+              "name": "window_start",
+              "kind": "message",
+              "type_name": "google.protobuf.Timestamp"
+            },
+            {
+              "name": "window_end",
+              "kind": "message",
+              "type_name": "google.protobuf.Timestamp"
+            },
+            {
+              "name": "ranges",
+              "kind": "message",
+              "type_name": "shared.v1.Range",
+              "repeated": true
+            }
+          ],
+          "shared.v1.Range": [
+            {
+              "name": "start",
+              "kind": "uint64"
+            },
+            {
+              "name": "end",
+              "kind": "uint64"
+            },
+            {
+              "name": "load",
+              "kind": "double"
+            },
+            {
+              "name": "samples",
+              "kind": "uint64"
+            }
+          ]
+        },
+        "SchemaFiles": {
+          "services.load.v1.ReportLoadRequest": "services/load/v1/load.proto",
+          "services.load.v1.ReportLoadResponse": "services/load/v1/load.proto",
+          "shared.v1.JobRef": "shared/v1/types.proto",
+          "shared.v1.LoadReport": "shared/v1/types.proto",
+          "shared.v1.Range": "shared/v1/types.proto"
+        }
+      }
+    },
+    {
       "name": "services.tasks.v1.TasksService",
       "proto_file": "services/tasks/v1/tasks.proto",
       "methods": [
@@ -1446,6 +1640,16 @@
               "ProtoType": "message",
               "IsOptional": false,
               "MessageType": "google.protobuf.Timestamp"
+            },
+            {
+              "Name": "lease_aware",
+              "ProtoType": "bool",
+              "IsOptional": false
+            },
+            {
+              "Name": "applied_publish_id",
+              "ProtoType": "string",
+              "IsOptional": false
             }
           ],
           "HeartbeatResponse": [
@@ -1470,6 +1674,12 @@
               "Name": "superseded",
               "ProtoType": "bool",
               "IsOptional": false
+            },
+            {
+              "Name": "lease",
+              "ProtoType": "message",
+              "IsOptional": false,
+              "MessageType": "services.tasks.v1.Lease"
             }
           ]
         },
@@ -1541,6 +1751,14 @@
               "name": "started_at",
               "kind": "message",
               "type_name": "google.protobuf.Timestamp"
+            },
+            {
+              "name": "lease_aware",
+              "kind": "bool"
+            },
+            {
+              "name": "applied_publish_id",
+              "kind": "string"
             }
           ],
           "services.tasks.v1.HeartbeatResponse": [
@@ -1561,6 +1779,26 @@
             {
               "name": "superseded",
               "kind": "bool"
+            },
+            {
+              "name": "lease",
+              "kind": "message",
+              "type_name": "services.tasks.v1.Lease"
+            }
+          ],
+          "services.tasks.v1.Lease": [
+            {
+              "name": "valid_for",
+              "kind": "message",
+              "type_name": "google.protobuf.Duration"
+            },
+            {
+              "name": "min_generation",
+              "kind": "uint64"
+            },
+            {
+              "name": "job_id",
+              "kind": "string"
             }
           ],
           "shared.v1.JobRef": [
@@ -1619,6 +1857,7 @@
           "services.tasks.v1.DeregisterResponse": "services/tasks/v1/tasks.proto",
           "services.tasks.v1.HeartbeatRequest": "services/tasks/v1/tasks.proto",
           "services.tasks.v1.HeartbeatResponse": "services/tasks/v1/tasks.proto",
+          "services.tasks.v1.Lease": "services/tasks/v1/tasks.proto",
           "shared.v1.JobRef": "shared/v1/types.proto",
           "shared.v1.LoadReport": "shared/v1/types.proto",
           "shared.v1.Range": "shared/v1/types.proto"
@@ -1776,6 +2015,18 @@
       "type": "*github.com/reliant-labs/ranger/internal/handlers/jobs.Service",
       "source": {
         "path": "internal/handlers/jobs/service.go",
+        "symbol": "New"
+      },
+      "methods": [],
+      "implementation_candidates": []
+    },
+    {
+      "id": "Load",
+      "name": "Load",
+      "kind": "component",
+      "type": "*github.com/reliant-labs/ranger/internal/handlers/load.Service",
+      "source": {
+        "path": "internal/handlers/load/service.go",
         "symbol": "New"
       },
       "methods": [],
@@ -1980,6 +2231,19 @@
     },
     {
       "consumer": "Jobs",
+      "field": "Store",
+      "interface": "github.com/reliant-labs/ranger/internal/store.Service",
+      "methods": [],
+      "candidates": [
+        "Store"
+      ],
+      "providers": [
+        "Store"
+      ],
+      "resolution": "composition_expression"
+    },
+    {
+      "consumer": "Load",
       "field": "Store",
       "interface": "github.com/reliant-labs/ranger/internal/store.Service",
       "methods": [],

@@ -15,8 +15,8 @@ import (
 const maxPrefixAttempts = 5
 
 // CreateAPIKey mints a key. The plaintext is returned once and never stored:
-// only its SHA-256 hash and an indexed lookup prefix are. A dataplane or
-// routing key may be scoped to one job by JobID (an unknown job is
+// only its SHA-256 hash and an indexed lookup prefix are. A dataplane,
+// routing or proxy key may be scoped to one job by JobID (an unknown job is
 // ErrNotFound); admin keys are never scoped. A scoped key outlives its job:
 // deleting the job leaves the key authorizing nothing until it is revoked.
 func (s *service) CreateAPIKey(ctx context.Context, in CreateAPIKeyInput) (CreatedAPIKey, error) {

@@ -79,7 +79,8 @@ func newLeaderWorld() *leaderWorld {
 		}
 		return lw.currentTasks(), nil
 	}
-	m.DeleteStaleTasksFunc = func(context.Context, string, time.Time) (int, error) { return 0, nil }
+	m.DeleteStaleTasksFunc = func(context.Context, store.Lease, time.Duration) (int, error) { return 0, nil }
+	m.LeaseTombstoneFunc = func(context.Context, string, string) (time.Duration, error) { return 0, nil }
 	m.ListenJobEventsFunc = func(ctx context.Context, fn func(string, store.JobEvent)) error {
 		lw.events <- fn
 		<-ctx.Done()

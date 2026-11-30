@@ -21,7 +21,7 @@ const (
 
 // movesNoKeys reports whether next differs from prev only in the task table
 // (incarnations, addresses, since stamps): the same range starts, each served
-// by the same tasks. Such a generation re-routes nobody's keys, so the
+// by the same tasks in the same replica states. Such a generation re-routes nobody's keys, so the
 // publish rate limit applies to it.
 func movesNoKeys(prev, next *keyspace.Assignment) bool {
 	if prev == nil || len(prev.Ranges) != len(next.Ranges) {
@@ -33,7 +33,7 @@ func movesNoKeys(prev, next *keyspace.Assignment) bool {
 			return false
 		}
 		for j := range a.Replicas {
-			if a.Replicas[j].Task != b.Replicas[j].Task {
+			if a.Replicas[j].Task != b.Replicas[j].Task || a.Replicas[j].State != b.Replicas[j].State {
 				return false
 			}
 		}

@@ -64,7 +64,7 @@ func (m *MockService) LedJobs() []string {
 var _ Service = (*MockService)(nil)
 
 // forge:section MockStore
-// forge:hash=f3df6b953fd6595456b21605da18d4fa22394e057d00a14ada9abca721999357
+// forge:hash=10b5d8a270c266cd01c351139915c0919c6e7af7806830b865d4b5b975b0d887
 
 // MockStore is a test mock for the Store interface.
 //
@@ -74,18 +74,21 @@ var _ Service = (*MockService)(nil)
 // "MockStore.<Method>Func not set" error.
 type MockStore struct {
 	contractkit.Recorder
-	ListJobsFunc             func(context.Context) ([]store.Job, error)
-	LeaseCandidatesFunc      func(context.Context, string) ([]string, error)
-	LatestGenerationFunc     func(context.Context, string) (uint64, error)
-	MaxAppliedGenerationFunc func(context.Context, string) (uint64, error)
-	AcquireLeaseFunc         func(context.Context, string, string, time.Duration) (store.Lease, bool, error)
-	ReleaseLeaseFunc         func(context.Context, store.Lease) (bool, error)
-	LatestAssignmentFunc     func(context.Context, string) (*sharedv1.Assignment, store.AssignmentMeta, error)
-	PublishAssignmentFunc    func(context.Context, store.Lease, *sharedv1.Assignment, int) (store.AssignmentMeta, error)
-	ListTasksFunc            func(context.Context, string) ([]store.Task, error)
-	DeleteStaleTasksFunc     func(context.Context, string, time.Time) (int, error)
-	ListLoadReportsFunc      func(context.Context, string, time.Duration) ([]store.LoadReport, error)
-	ListenJobEventsFunc      func(context.Context, func(jobID string, event store.JobEvent)) error
+	ListJobsFunc                func(context.Context) ([]store.Job, error)
+	LeaseCandidatesFunc         func(context.Context, string) ([]string, error)
+	LatestAssignmentMetaFunc    func(context.Context, string) (store.AssignmentMeta, error)
+	MaxAppliedGenerationFunc    func(context.Context, string) (uint64, error)
+	AcquireLeaseFunc            func(context.Context, string, string, time.Duration) (store.Lease, bool, error)
+	ReleaseLeaseFunc            func(context.Context, store.Lease) (bool, error)
+	LatestAssignmentFunc        func(context.Context, string) (*sharedv1.Assignment, store.AssignmentMeta, error)
+	ListTasksFunc               func(context.Context, string) ([]store.Task, error)
+	ListLoadReportsFunc         func(context.Context, string, time.Duration) ([]store.LoadReport, error)
+	ListRouterLoadReportsFunc   func(context.Context, string, time.Duration) ([]store.RouterLoadReport, error)
+	ListenJobEventsFunc         func(context.Context, func(jobID string, event store.JobEvent)) error
+	PublishAssignmentFunc       func(context.Context, store.Lease, *sharedv1.Assignment, int) (store.AssignmentMeta, error)
+	PublishLeasedAssignmentFunc func(context.Context, store.Lease, *sharedv1.Assignment, int, store.Fencing) (store.AssignmentMeta, error)
+	DeleteStaleTasksFunc        func(context.Context, store.Lease, time.Duration) (int, error)
+	LeaseTombstoneFunc          func(context.Context, string, string) (time.Duration, error)
 }
 
 // ListJobs records the call and delegates to ListJobsFunc when set.
@@ -106,13 +109,13 @@ func (m *MockStore) LeaseCandidates(ctx context.Context, holder string) ([]strin
 	return nil, contractkit.MockNotSet("MockStore", "LeaseCandidates")
 }
 
-// LatestGeneration records the call and delegates to LatestGenerationFunc when set.
-func (m *MockStore) LatestGeneration(ctx context.Context, jobID string) (uint64, error) {
-	m.Recorder.Record("LatestGeneration", ctx, jobID)
-	if m.LatestGenerationFunc != nil {
-		return m.LatestGenerationFunc(ctx, jobID)
+// LatestAssignmentMeta records the call and delegates to LatestAssignmentMetaFunc when set.
+func (m *MockStore) LatestAssignmentMeta(ctx context.Context, jobID string) (store.AssignmentMeta, error) {
+	m.Recorder.Record("LatestAssignmentMeta", ctx, jobID)
+	if m.LatestAssignmentMetaFunc != nil {
+		return m.LatestAssignmentMetaFunc(ctx, jobID)
 	}
-	return 0, contractkit.MockNotSet("MockStore", "LatestGeneration")
+	return *new(store.AssignmentMeta), contractkit.MockNotSet("MockStore", "LatestAssignmentMeta")
 }
 
 // MaxAppliedGeneration records the call and delegates to MaxAppliedGenerationFunc when set.
@@ -151,15 +154,6 @@ func (m *MockStore) LatestAssignment(ctx context.Context, jobID string) (*shared
 	return nil, *new(store.AssignmentMeta), contractkit.MockNotSet("MockStore", "LatestAssignment")
 }
 
-// PublishAssignment records the call and delegates to PublishAssignmentFunc when set.
-func (m *MockStore) PublishAssignment(ctx context.Context, lease store.Lease, a *sharedv1.Assignment, historyLimit int) (store.AssignmentMeta, error) {
-	m.Recorder.Record("PublishAssignment", ctx, lease, a, historyLimit)
-	if m.PublishAssignmentFunc != nil {
-		return m.PublishAssignmentFunc(ctx, lease, a, historyLimit)
-	}
-	return *new(store.AssignmentMeta), contractkit.MockNotSet("MockStore", "PublishAssignment")
-}
-
 // ListTasks records the call and delegates to ListTasksFunc when set.
 func (m *MockStore) ListTasks(ctx context.Context, jobID string) ([]store.Task, error) {
 	m.Recorder.Record("ListTasks", ctx, jobID)
@@ -167,15 +161,6 @@ func (m *MockStore) ListTasks(ctx context.Context, jobID string) ([]store.Task, 
 		return m.ListTasksFunc(ctx, jobID)
 	}
 	return nil, contractkit.MockNotSet("MockStore", "ListTasks")
-}
-
-// DeleteStaleTasks records the call and delegates to DeleteStaleTasksFunc when set.
-func (m *MockStore) DeleteStaleTasks(ctx context.Context, jobID string, before time.Time) (int, error) {
-	m.Recorder.Record("DeleteStaleTasks", ctx, jobID, before)
-	if m.DeleteStaleTasksFunc != nil {
-		return m.DeleteStaleTasksFunc(ctx, jobID, before)
-	}
-	return 0, contractkit.MockNotSet("MockStore", "DeleteStaleTasks")
 }
 
 // ListLoadReports records the call and delegates to ListLoadReportsFunc when set.
@@ -187,6 +172,15 @@ func (m *MockStore) ListLoadReports(ctx context.Context, jobID string, within ti
 	return nil, contractkit.MockNotSet("MockStore", "ListLoadReports")
 }
 
+// ListRouterLoadReports records the call and delegates to ListRouterLoadReportsFunc when set.
+func (m *MockStore) ListRouterLoadReports(ctx context.Context, jobID string, within time.Duration) ([]store.RouterLoadReport, error) {
+	m.Recorder.Record("ListRouterLoadReports", ctx, jobID, within)
+	if m.ListRouterLoadReportsFunc != nil {
+		return m.ListRouterLoadReportsFunc(ctx, jobID, within)
+	}
+	return nil, contractkit.MockNotSet("MockStore", "ListRouterLoadReports")
+}
+
 // ListenJobEvents records the call and delegates to ListenJobEventsFunc when set.
 func (m *MockStore) ListenJobEvents(ctx context.Context, fn func(jobID string, event store.JobEvent)) error {
 	m.Recorder.Record("ListenJobEvents", ctx, fn)
@@ -196,5 +190,113 @@ func (m *MockStore) ListenJobEvents(ctx context.Context, fn func(jobID string, e
 	return contractkit.MockNotSet("MockStore", "ListenJobEvents")
 }
 
+// PublishAssignment records the call and delegates to PublishAssignmentFunc when set.
+func (m *MockStore) PublishAssignment(ctx context.Context, lease store.Lease, a *sharedv1.Assignment, historyLimit int) (store.AssignmentMeta, error) {
+	m.Recorder.Record("PublishAssignment", ctx, lease, a, historyLimit)
+	if m.PublishAssignmentFunc != nil {
+		return m.PublishAssignmentFunc(ctx, lease, a, historyLimit)
+	}
+	return *new(store.AssignmentMeta), contractkit.MockNotSet("MockStore", "PublishAssignment")
+}
+
+// PublishLeasedAssignment records the call and delegates to PublishLeasedAssignmentFunc when set.
+func (m *MockStore) PublishLeasedAssignment(ctx context.Context, lease store.Lease, a *sharedv1.Assignment, historyLimit int, f store.Fencing) (store.AssignmentMeta, error) {
+	m.Recorder.Record("PublishLeasedAssignment", ctx, lease, a, historyLimit, f)
+	if m.PublishLeasedAssignmentFunc != nil {
+		return m.PublishLeasedAssignmentFunc(ctx, lease, a, historyLimit, f)
+	}
+	return *new(store.AssignmentMeta), contractkit.MockNotSet("MockStore", "PublishLeasedAssignment")
+}
+
+// DeleteStaleTasks records the call and delegates to DeleteStaleTasksFunc when set.
+func (m *MockStore) DeleteStaleTasks(ctx context.Context, lease store.Lease, olderThan time.Duration) (int, error) {
+	m.Recorder.Record("DeleteStaleTasks", ctx, lease, olderThan)
+	if m.DeleteStaleTasksFunc != nil {
+		return m.DeleteStaleTasksFunc(ctx, lease, olderThan)
+	}
+	return 0, contractkit.MockNotSet("MockStore", "DeleteStaleTasks")
+}
+
+// LeaseTombstone records the call and delegates to LeaseTombstoneFunc when set.
+func (m *MockStore) LeaseTombstone(ctx context.Context, namespace string, name string) (time.Duration, error) {
+	m.Recorder.Record("LeaseTombstone", ctx, namespace, name)
+	if m.LeaseTombstoneFunc != nil {
+		return m.LeaseTombstoneFunc(ctx, namespace, name)
+	}
+	return *new(time.Duration), contractkit.MockNotSet("MockStore", "LeaseTombstone")
+}
+
 // Compile-time check.
 var _ Store = (*MockStore)(nil)
+
+// forge:section MockTaskKeeper
+// forge:hash=79eab6be51db060a14e9d2463b018044079d43836c55709a9e97a20ba90a6764
+
+// MockTaskKeeper is a test mock for the TaskKeeper interface.
+//
+// The embedded contractkit.Recorder records every call so tests can
+// assert call counts and captured arguments. Set XxxFunc fields to
+// override per-method behaviour; unset methods return the canonical
+// "MockTaskKeeper.<Method>Func not set" error.
+type MockTaskKeeper struct {
+	contractkit.Recorder
+	DeleteStaleTasksFunc func(context.Context, store.Lease, time.Duration) (int, error)
+	LeaseTombstoneFunc   func(context.Context, string, string) (time.Duration, error)
+}
+
+// DeleteStaleTasks records the call and delegates to DeleteStaleTasksFunc when set.
+func (m *MockTaskKeeper) DeleteStaleTasks(ctx context.Context, lease store.Lease, olderThan time.Duration) (int, error) {
+	m.Recorder.Record("DeleteStaleTasks", ctx, lease, olderThan)
+	if m.DeleteStaleTasksFunc != nil {
+		return m.DeleteStaleTasksFunc(ctx, lease, olderThan)
+	}
+	return 0, contractkit.MockNotSet("MockTaskKeeper", "DeleteStaleTasks")
+}
+
+// LeaseTombstone records the call and delegates to LeaseTombstoneFunc when set.
+func (m *MockTaskKeeper) LeaseTombstone(ctx context.Context, namespace string, name string) (time.Duration, error) {
+	m.Recorder.Record("LeaseTombstone", ctx, namespace, name)
+	if m.LeaseTombstoneFunc != nil {
+		return m.LeaseTombstoneFunc(ctx, namespace, name)
+	}
+	return *new(time.Duration), contractkit.MockNotSet("MockTaskKeeper", "LeaseTombstone")
+}
+
+// Compile-time check.
+var _ TaskKeeper = (*MockTaskKeeper)(nil)
+
+// forge:section MockPublisher
+// forge:hash=e53988ec72dbf834c50653f496699f05dff1a0c8fe6badae4bafe063111a649b
+
+// MockPublisher is a test mock for the Publisher interface.
+//
+// The embedded contractkit.Recorder records every call so tests can
+// assert call counts and captured arguments. Set XxxFunc fields to
+// override per-method behaviour; unset methods return the canonical
+// "MockPublisher.<Method>Func not set" error.
+type MockPublisher struct {
+	contractkit.Recorder
+	PublishAssignmentFunc       func(context.Context, store.Lease, *sharedv1.Assignment, int) (store.AssignmentMeta, error)
+	PublishLeasedAssignmentFunc func(context.Context, store.Lease, *sharedv1.Assignment, int, store.Fencing) (store.AssignmentMeta, error)
+}
+
+// PublishAssignment records the call and delegates to PublishAssignmentFunc when set.
+func (m *MockPublisher) PublishAssignment(ctx context.Context, lease store.Lease, a *sharedv1.Assignment, historyLimit int) (store.AssignmentMeta, error) {
+	m.Recorder.Record("PublishAssignment", ctx, lease, a, historyLimit)
+	if m.PublishAssignmentFunc != nil {
+		return m.PublishAssignmentFunc(ctx, lease, a, historyLimit)
+	}
+	return *new(store.AssignmentMeta), contractkit.MockNotSet("MockPublisher", "PublishAssignment")
+}
+
+// PublishLeasedAssignment records the call and delegates to PublishLeasedAssignmentFunc when set.
+func (m *MockPublisher) PublishLeasedAssignment(ctx context.Context, lease store.Lease, a *sharedv1.Assignment, historyLimit int, f store.Fencing) (store.AssignmentMeta, error) {
+	m.Recorder.Record("PublishLeasedAssignment", ctx, lease, a, historyLimit, f)
+	if m.PublishLeasedAssignmentFunc != nil {
+		return m.PublishLeasedAssignmentFunc(ctx, lease, a, historyLimit, f)
+	}
+	return *new(store.AssignmentMeta), contractkit.MockNotSet("MockPublisher", "PublishLeasedAssignment")
+}
+
+// Compile-time check.
+var _ Publisher = (*MockPublisher)(nil)

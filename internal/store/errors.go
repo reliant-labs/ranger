@@ -37,9 +37,19 @@ var (
 	// published is not latest+1 (svcerr: Aborted).
 	ErrConflict error = &sentinel{"generation conflict", svcerr.ErrAborted}
 
+	// ErrStale means a LEASED publish was refused because a fact it relied
+	// on no longer holds: a task it dropped as dead has heartbeated since.
+	// The caller recomputes from fresh rows (svcerr: Aborted).
+	ErrStale error = &sentinel{"lease facts are stale", svcerr.ErrAborted}
+
 	// ErrInvalid means the input cannot be stored as given (svcerr:
 	// InvalidArgument).
 	ErrInvalid error = &sentinel{"invalid input", svcerr.ErrInvalidArgument}
+
+	// ErrResourceExhausted means a bound was hit: a job already has as many
+	// router incarnations reporting load as ranger.max_load_reporters allows
+	// (svcerr: ResourceExhausted).
+	ErrResourceExhausted error = &sentinel{"resource exhausted", svcerr.ErrResourceExhausted}
 
 	// ErrInvalidAPIKey means a presented API key is malformed, unknown,
 	// revoked, expired or wrong. The cause is never narrowed, so a caller

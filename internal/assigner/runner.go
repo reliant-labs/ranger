@@ -12,6 +12,7 @@ import (
 	"github.com/reliant-labs/ranger/internal/jobspec"
 	"github.com/reliant-labs/ranger/internal/store"
 	"github.com/reliant-labs/ranger/pkg/keyspace"
+	"github.com/reliant-labs/ranger/pkg/lease"
 )
 
 // stopReason is why a runner stopped leading its job.
@@ -43,6 +44,7 @@ type runner struct {
 	sigMu             sync.Mutex
 	pendingMembership bool
 	pendingRebalance  bool
+	pendingHandoff    bool
 	wake              chan struct{}
 	// takeover: the lease goroutine saw the lease come back under another
 	// epoch, so someone else led in between. reconf: the job's
@@ -94,6 +96,24 @@ type runner struct {
 	// idle until the next rebalance_interval.
 	followUp bool
 	lastGC   time.Time
+
+	// LEASED jobs. quarantineFrom starts the leader quarantine (when the
+	// runner took the job, or detected a history regression). handoffIn asks
+	// the loop for a handoff check after that long (a lease fact may turn
+	// true by time, or the quarantine ends); 0 for none. handoffStart is
+	// when the in-flight two-phase move began, for its duration metric.
+	quarantineFrom time.Time
+	handoffIn      time.Duration
+	handoffStart   time.Time
+	// tombstoneUntil is when, on this runner's clock, every lease a deleted
+	// LEASED job of the same name granted has certainly ended (zero: no
+	// tombstone); tombstoneRead says it was read since the last reload.
+	tombstoneUntil time.Time
+	tombstoneRead  bool
+	// flaps tracks restarts of the job's tasks (flapping tasks are not
+	// eligible); flapBase anchors its clock.
+	flaps    lease.Flaps
+	flapBase time.Time
 }
 
 func newRunner(s *service, job store.Job, lease store.Lease, cancel context.CancelFunc) *runner {
@@ -110,6 +130,9 @@ func newRunner(s *service, job store.Job, lease store.Lease, cancel context.Canc
 		lastRenew: s.now(),
 		leadSince: s.now(),
 		lastGC:    s.now(),
+
+		quarantineFrom: s.now(),
+		flapBase:       s.now(),
 	}
 }
 
@@ -148,6 +171,8 @@ func (r *runner) signal(ev store.JobEvent) {
 	switch ev {
 	case store.JobEventRebalance:
 		r.pendingRebalance = true
+	case store.JobEventHandoff:
+		r.pendingHandoff = true
 	default:
 		r.pendingMembership = true
 	}
@@ -158,12 +183,12 @@ func (r *runner) signal(ev store.JobEvent) {
 	}
 }
 
-func (r *runner) takeSignals() (membership, rebalance bool) {
+func (r *runner) takeSignals() (membership, rebalance, handoff bool) {
 	r.sigMu.Lock()
 	defer r.sigMu.Unlock()
-	membership, rebalance = r.pendingMembership, r.pendingRebalance
-	r.pendingMembership, r.pendingRebalance = false, false
-	return membership, rebalance
+	membership, rebalance, handoff = r.pendingMembership, r.pendingRebalance, r.pendingHandoff
+	r.pendingMembership, r.pendingRebalance, r.pendingHandoff = false, false, false
+	return membership, rebalance, handoff
 }
 
 // run leads the job until ctx is done, the lease is lost or a publish is
@@ -279,6 +304,9 @@ func (r *runner) loop(ctx context.Context) stopReason {
 	deferred := time.NewTimer(time.Hour)
 	deferred.Stop()
 	defer deferred.Stop()
+	handoff := time.NewTimer(time.Hour)
+	handoff.Stop()
+	defer handoff.Stop()
 
 	// check runs one step and re-arms the timers from what it saw.
 	check := func(trig trigger) bool {
@@ -297,6 +325,11 @@ func (r *runner) loop(ctx context.Context) stopReason {
 			deferred.Stop()
 			deferred.Reset(r.recheckIn)
 			r.recheckIn = 0
+		}
+		if r.handoffIn > 0 {
+			handoff.Stop()
+			handoff.Reset(r.handoffIn)
+			r.handoffIn = 0
 		}
 		return !errors.Is(err, errFenced)
 	}
@@ -330,8 +363,12 @@ func (r *runner) loop(ctx context.Context) stopReason {
 			}
 			rebalance.Reset(max(rebalanceEvery-r.s.now().Sub(lastRebalance), 0))
 		case <-r.wake:
-			membership, rb := r.takeSignals()
+			membership, rb, ho := r.takeSignals()
 			if rb && !check(trigRequested) {
+				return stopLeaseLost
+			}
+			// An acknowledged fence completes a handoff now: no debounce.
+			if ho && !check(trigHandoff) {
 				return stopLeaseLost
 			}
 			if membership && !debouncing {
@@ -350,6 +387,10 @@ func (r *runner) loop(ctx context.Context) stopReason {
 			}
 		case <-deferred.C:
 			if !check(trigMembership) {
+				return stopLeaseLost
+			}
+		case <-handoff.C:
+			if !check(trigHandoff) {
 				return stopLeaseLost
 			}
 		case <-poll.C:
@@ -402,7 +443,9 @@ func (r *runner) collectGarbage(ctx context.Context) {
 		return
 	}
 	age := max(r.s.knobs.taskGCAfter, taskGCMinTTLMultiplier*st.TaskTTL)
-	n, err := r.s.deps.Store.DeleteStaleTasks(ctx, r.jobID, now.Add(-age))
+	// The age is judged by the database's clock, under this runner's lease:
+	// a deleted row reads as dead to a LEASED job's reconcile.
+	n, err := r.s.deps.Store.DeleteStaleTasks(ctx, r.currentLease(), age)
 	switch {
 	case err != nil:
 		r.s.deps.Logger.WarnContext(ctx, "assigner: task garbage collection failed", "job_id", r.jobID, "error", err)

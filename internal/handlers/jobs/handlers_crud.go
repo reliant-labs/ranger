@@ -20,14 +20,18 @@ package jobs
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
+
+	"google.golang.org/protobuf/types/known/durationpb"
 
 	"github.com/reliant-labs/forge/pkg/crud"
 	"github.com/reliant-labs/forge/pkg/svcerr"
 
 	pb "github.com/reliant-labs/ranger/gen/services/jobs/v1"
+	sharedv1 "github.com/reliant-labs/ranger/gen/shared/v1"
 	"github.com/reliant-labs/ranger/internal/handlers/access"
 	"github.com/reliant-labs/ranger/internal/jobspec"
 	"github.com/reliant-labs/ranger/internal/loadsource"
@@ -36,14 +40,74 @@ import (
 )
 
 // validateSpec refuses a spec the assigner could not run, at write time.
-func (s *Service) validateSpec(spec *pb.JobSpec) error {
+func (s *Service) validateSpec(spec *pb.JobSpec) (jobspec.Settings, error) {
 	cfg := s.deps.Config.GetRanger()
-	_, err := jobspec.Validate(spec, cfg, loadsource.Env{
+	st, err := jobspec.Validate(spec, cfg, loadsource.Env{
 		PrometheusURL:          cfg.GetPrometheusUrl(),
 		PrometheusAllowedHosts: cfg.GetPrometheusAllowedHosts(),
 		MaxReportAge:           cfg.GetLoadReportMaxAge().AsDuration(),
 	})
-	return svcerr.Wrap(err)
+	return st, svcerr.Wrap(err)
+}
+
+// fixLease writes a LEASED spec's resolved lease_duration and task_ttl into
+// it, so the stored job keeps the lease length it was created with even if
+// the server's defaults change later (the control plane judges expiry by the
+// current value, and grants already handed out must not outlive it), and so
+// the stored spec resolves from itself alone (design fix 16).
+func fixLease(spec *pb.JobSpec, st jobspec.Settings) {
+	if !st.Leased {
+		return
+	}
+	if spec.GetLeaseDuration() == nil {
+		spec.LeaseDuration = durationpb.New(st.LeaseDuration)
+	}
+	if spec.GetTaskTtl() == nil {
+		spec.TaskTtl = durationpb.New(st.TaskTTL)
+	}
+}
+
+// checkFixedFields refuses an update that changes what v0.2 fixes at
+// creation: the consistency mode and, for a LEASED job, the lease duration
+// (a spec that omits it keeps the stored one). next is the new spec, already
+// validated as st.
+func (s *Service) checkFixedFields(ctx context.Context, id string, next *pb.JobSpec, st jobspec.Settings) error {
+	// Read through the same CRUD path the update writes through.
+	got, err := crud.Get(s.crudGetJobOp())(ctx, &pb.GetJobRequest{Id: id})
+	if errors.Is(err, svcerr.ErrNotFound) {
+		return nil // the update itself reports the missing job
+	}
+	if err != nil {
+		return err
+	}
+	cur := got.GetJob().GetSpec()
+	old, err := jobspec.Resolve(cur, s.deps.Config.GetRanger())
+	if err != nil {
+		// The stored spec no longer resolves (server defaults moved): judge
+		// by what it says, not what it resolves to.
+		old = jobspec.Settings{Leased: cur.GetConsistency() == sharedv1.ConsistencyMode_CONSISTENCY_MODE_LEASED,
+			LeaseDuration: cur.GetLeaseDuration().AsDuration()}
+	}
+	if old.Leased != st.Leased {
+		return svcerr.Wrap(svcerr.FailedPrecondition("consistency is fixed when a job is created; create a new job to change it"))
+	}
+	if !st.Leased {
+		return nil
+	}
+	if next.GetTaskTtl() == nil {
+		// task_ttl may change (it is not safety-relevant), but an update that
+		// omits it keeps the stored one rather than the server default.
+		next.TaskTtl = durationpb.New(old.TaskTTL)
+	}
+	if next.GetLeaseDuration() == nil {
+		next.LeaseDuration = durationpb.New(old.LeaseDuration)
+		return s.revalidate(next)
+	}
+	if st.LeaseDuration != old.LeaseDuration {
+		return svcerr.Wrap(svcerr.FailedPrecondition(fmt.Sprintf(
+			"lease_duration is fixed when a LEASED job is created (%s); shortening it would let leases already granted outlive what Ranger assumes", old.LeaseDuration)))
+	}
+	return s.revalidate(next)
 }
 
 // touchesSpec reports whether an update mask writes the spec (an empty mask
@@ -77,8 +141,15 @@ func (s *Service) CreateJob(
 		return nil, err
 	}
 	req.Namespace = store.NormalizeNamespace(req.Namespace)
-	if err := s.validateSpec(req.Spec); err != nil {
+	st, err := s.validateSpec(req.Spec)
+	if err != nil {
 		return nil, err
+	}
+	if st.Leased {
+		if req.Spec == nil {
+			req.Spec = &pb.JobSpec{}
+		}
+		fixLease(req.Spec, st)
 	}
 	resp, err := crud.Create(s.crudCreateJobOp())(ctx, req)
 	metrics.RecordCreated(ctx, "Job", err)
@@ -113,12 +184,34 @@ func (s *Service) UpdateJob(
 			return nil, err
 		}
 		if touchesSpec(req.GetUpdateMask().GetPaths()) {
-			if err := s.validateSpec(req.Job.Spec); err != nil {
+			if err := s.prepareSpecUpdate(ctx, req.Job); err != nil {
 				return nil, err
 			}
 		}
 	}
 	return crud.Update(s.crudUpdateJobOp())(ctx, req)
+}
+
+// revalidate re-checks a spec after checkFixedFields filled in stored
+// values, which may conflict with what the update set (a task_ttl too short
+// for the kept lease_duration).
+func (s *Service) revalidate(spec *pb.JobSpec) error {
+	_, err := s.validateSpec(spec)
+	return err
+}
+
+// prepareSpecUpdate validates the spec an update writes and refuses changes
+// to what is fixed at creation (checkFixedFields), filling a LEASED spec's
+// omitted lease_duration from the stored one.
+func (s *Service) prepareSpecUpdate(ctx context.Context, job *pb.Job) error {
+	st, err := s.validateSpec(job.Spec)
+	if err != nil {
+		return err
+	}
+	if job.Spec == nil && st.Leased {
+		job.Spec = &pb.JobSpec{}
+	}
+	return s.checkFixedFields(ctx, job.Id, job.Spec, st)
 }
 
 // DeleteJob delegates CRUD delete to pkg/crud.

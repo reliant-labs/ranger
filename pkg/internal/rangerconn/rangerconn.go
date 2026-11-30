@@ -16,6 +16,7 @@ import (
 	"connectrpc.com/connect/v2/connecthttp"
 
 	"github.com/reliant-labs/ranger/gen/services/assignments/v1/assignmentsv1connect"
+	"github.com/reliant-labs/ranger/gen/services/load/v1/loadv1connect"
 	"github.com/reliant-labs/ranger/gen/services/tasks/v1/tasksv1connect"
 	sharedv1 "github.com/reliant-labs/ranger/gen/shared/v1"
 	"github.com/reliant-labs/ranger/pkg/keyspace"
@@ -50,6 +51,7 @@ type Settings struct {
 type Conn struct {
 	Assignments assignmentsv1connect.AssignmentsServiceClient
 	Tasks       tasksv1connect.TasksServiceClient
+	Load        loadv1connect.LoadServiceClient
 
 	// Ref is the wire form of the job name. Do not modify.
 	Ref       *sharedv1.JobRef
@@ -85,6 +87,7 @@ func New(o Settings) *Conn {
 	return &Conn{
 		Assignments: assignmentsv1connect.NewAssignmentsServiceClient(client),
 		Tasks:       tasksv1connect.NewTasksServiceClient(client),
+		Load:        loadv1connect.NewLoadServiceClient(client),
 		Ref:         &sharedv1.JobRef{Namespace: o.Namespace, Name: o.Name},
 		Label:       label,
 		Logger:      log,

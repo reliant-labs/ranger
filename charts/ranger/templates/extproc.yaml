@@ -1,0 +1,197 @@
+{{- if .Values.extproc.enabled }}
+{{- if not .Values.extproc.routes }}
+{{- fail "extproc.routes is required when extproc.enabled (see docs/envoy.md)" }}
+{{- end }}
+{{- /* extproc.routes is a map (values file, --set-json) or a YAML string
+       (--set-file extproc.routes=routes.yaml). A string is used verbatim; a
+       map is rendered with toYaml. */ -}}
+{{- $routes := "" }}
+{{- if kindIs "string" .Values.extproc.routes }}
+{{- $routes = .Values.extproc.routes }}
+{{- else }}
+{{- $routes = toYaml .Values.extproc.routes }}
+{{- end }}
+{{- $tls := .Values.extproc.tls }}
+{{- if and $tls.clientCASecret (not $tls.existingSecret) }}
+{{- fail "extproc.tls.clientCASecret needs extproc.tls.existingSecret (the server certificate)" }}
+{{- end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "ranger.extproc.fullname" . }}
+  labels: {{- include "ranger.extproc.selectorLabels" . | nindent 4 }}
+data:
+  routes.yaml: |
+    {{- $routes | nindent 4 }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "ranger.extproc.fullname" . }}
+  labels: {{- include "ranger.extproc.selectorLabels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.extproc.replicaCount }}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels: {{- include "ranger.extproc.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "ranger.extproc.selectorLabels" . | nindent 8 }}
+      annotations:
+        # Roll the pods when the route table changes.
+        checksum/routes: {{ $routes | sha256sum }}
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 30
+      securityContext: {{- include "ranger.podSecurityContext" . | nindent 8 }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels: {{- include "ranger.extproc.selectorLabels" . | nindent 14 }}
+      containers:
+        - name: extproc
+          image: {{ include "ranger.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: [extproc]
+          securityContext: {{- include "ranger.securityContext" . | nindent 12 }}
+          ports:
+            - name: grpc
+              containerPort: 9002
+            - name: admin
+              containerPort: 9003
+          env:
+            - name: RANGER_URL
+              value: {{ default (printf "http://%s:%v" (include "ranger.fullname" .) .Values.service.port) .Values.extproc.rangerURL | quote }}
+            - name: RANGER_EXTPROC_ROUTES
+              value: /etc/ranger/routes.yaml
+            - name: RANGER_EXTPROC_LISTEN_ADDR
+              value: ":9002"
+            - name: RANGER_EXTPROC_ADMIN_ADDR
+              value: ":9003"
+            - name: RANGER_EXTPROC_LOG_LEVEL
+              value: {{ .Values.extproc.logLevel | quote }}
+            - name: RANGER_EXTPROC_MAX_CONCURRENT_STREAMS
+              value: {{ .Values.extproc.maxConcurrentStreams | quote }}
+            {{- if $tls.existingSecret }}
+            - name: RANGER_EXTPROC_TLS_CERT
+              value: /etc/ranger/tls/tls.crt
+            - name: RANGER_EXTPROC_TLS_KEY
+              value: /etc/ranger/tls/tls.key
+            {{- end }}
+            {{- if $tls.clientCASecret }}
+            - name: RANGER_EXTPROC_TLS_CLIENT_CA
+              value: /etc/ranger/client-ca/{{ $tls.clientCAKey }}
+            {{- end }}
+            - name: RANGER_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ required "extproc.apiKey.existingSecret is required when extproc.enabled" .Values.extproc.apiKey.existingSecret | quote }}
+                  key: {{ .Values.extproc.apiKey.secretKey | quote }}
+            {{- range .Values.extproc.extraEnv }}
+            {{- if has .name (list "RANGER_API_KEY" "RANGER_EXTPROC_ROUTES" "RANGER_EXTPROC_TLS_CERT" "RANGER_EXTPROC_TLS_KEY" "RANGER_EXTPROC_TLS_CLIENT_CA") }}
+            {{- fail (printf "extproc.extraEnv must not override %s" .name) }}
+            {{- end }}
+            - {{- toYaml . | nindent 14 }}
+            {{- end }}
+          volumeMounts:
+            - name: routes
+              mountPath: /etc/ranger/routes.yaml
+              subPath: routes.yaml
+              readOnly: true
+            {{- if $tls.existingSecret }}
+            - name: tls
+              mountPath: /etc/ranger/tls
+              readOnly: true
+            {{- end }}
+            {{- if $tls.clientCASecret }}
+            - name: client-ca
+              mountPath: /etc/ranger/client-ca
+              readOnly: true
+            {{- end }}
+          resources: {{- toYaml .Values.extproc.resources | nindent 12 }}
+          # Ready once every routed job has an assignment. Until then, Envoy
+          # (failure_mode_allow: true) falls back to its own balancer.
+          readinessProbe:
+            httpGet: { path: /readyz, port: admin }
+            periodSeconds: 2
+          livenessProbe:
+            httpGet: { path: /healthz, port: admin }
+            periodSeconds: 10
+      volumes:
+        - name: routes
+          configMap:
+            name: {{ include "ranger.extproc.fullname" . }}
+        {{- if $tls.existingSecret }}
+        - name: tls
+          secret:
+            secretName: {{ $tls.existingSecret | quote }}
+        {{- end }}
+        {{- if $tls.clientCASecret }}
+        - name: client-ca
+          secret:
+            secretName: {{ $tls.clientCASecret | quote }}
+        {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "ranger.extproc.fullname" . }}
+  labels: {{- include "ranger.extproc.selectorLabels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector: {{- include "ranger.extproc.selectorLabels" . | nindent 4 }}
+  ports:
+    - name: grpc
+      port: {{ .Values.extproc.service.port }}
+      targetPort: grpc
+      appProtocol: {{ ternary "https" "kubernetes.io/h2c" (not (empty $tls.existingSecret)) }}
+{{- if and .Values.extproc.podDisruptionBudget.enabled (ge (int .Values.extproc.replicaCount) 2) }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "ranger.extproc.fullname" . }}
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels: {{- include "ranger.extproc.selectorLabels" . | nindent 6 }}
+{{- end }}
+{{- with .Values.extproc.networkPolicy }}
+{{- if .enabled }}
+{{- if not .grpcFrom }}
+{{- fail "extproc.networkPolicy.grpcFrom must list the peers (your Envoy pods) allowed to call ext_proc" }}
+{{- end }}
+---
+# Only the listed clients (your Envoy pods) may open ext_proc streams; the
+# admin port (probes, metrics) is reachable from the namespaces and pods in
+# adminFrom. The kubelet's probes are not subject to NetworkPolicy.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "ranger.extproc.fullname" $ }}
+  labels: {{- include "ranger.extproc.selectorLabels" $ | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {{- include "ranger.extproc.selectorLabels" $ | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    - from: {{- toYaml .grpcFrom | nindent 8 }}
+      ports:
+        - port: grpc
+    {{- with .adminFrom }}
+    - from: {{- toYaml . | nindent 8 }}
+      ports:
+        - port: admin
+    {{- end }}
+{{- end }}
+{{- end }}
+{{- end }}

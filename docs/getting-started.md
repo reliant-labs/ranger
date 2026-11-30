@@ -79,8 +79,9 @@ export ADMIN_KEY=$(reliant forge env exec dev -- go run ./cmd/ranger apikey crea
 
 An `admin` key administers jobs. A `dataplane` key is what servers (tasks)
 use: it may heartbeat and deregister tasks, and read. A `routing` key is
-read-only, for clients that only route: it may read and watch assignments.
-Either may be scoped to one job with `--job`, e.g. `--job default/kvcache`,
+read-only, for clients that only route: it may read and watch assignments. A
+`proxy` key is a `routing` key that may also report the load a router sent
+(for jobs on the `router` load source). Any of them may be scoped to one job with `--job`, e.g. `--job default/kvcache`,
 and given a lifetime with `--expires 720h`. The job must exist before a scoped
 key can be created, so make the job first; deleting the job later does not
 revoke its keys (they authorize nothing until you `ranger apikey revoke`

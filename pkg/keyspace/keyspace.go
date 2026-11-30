@@ -7,6 +7,8 @@
 package keyspace
 
 import (
+	"crypto/sha256"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"math"
@@ -83,6 +85,23 @@ type Task struct {
 	Capacity float64
 }
 
+// IncarnationDigest is what an assignment carries for a task's incarnation:
+// a truncated SHA-256 of (job id, task id, incarnation), base64url. Real
+// incarnations are 128-bit random and are what Deregister takes, which in a
+// LEASED job asserts the process stopped serving; publishing them would let
+// any reader of the job's assignment (a routing or dataplane key) evict a
+// live task and get another promoted at once. The digest still tells two
+// incarnations apart, and a task compares the digest of its own (design fix
+// 19).
+func IncarnationDigest(jobID string, id TaskID, incarnation string) string {
+	h := sha256.New()
+	for _, part := range []string{"ranger-incarnation/v1", jobID, string(id), incarnation} {
+		h.Write([]byte(part))
+		h.Write([]byte{0})
+	}
+	return base64.RawURLEncoding.EncodeToString(h.Sum(nil)[:16])
+}
+
 // Capacity bounds. A capacity outside [MinCapacity, MaxCapacity] is clamped
 // so load/capacity can neither overflow nor underflow to a non-finite or
 // zero utilization.
@@ -103,12 +122,47 @@ func (t Task) EffectiveCapacity() float64 {
 	return min(max(c, MinCapacity), MaxCapacity)
 }
 
+// ReplicaState is one replica's standing on its range. Only LEASED jobs use
+// a state other than StateActive; see docs/design/leased-consistency.md.
+// The zero value is StateActive, so an EVENTUAL replica needs no state.
+type ReplicaState uint8
+
+// Replica states.
+const (
+	// StateActive: the task serves the range (in a LEASED job, only while
+	// it holds a valid lease).
+	StateActive ReplicaState = iota
+	// StatePending: granted, not serving yet. The replica becomes active in
+	// a later generation, once every replica leaving the range released it.
+	// Routers send traffic to it only when the range has no active replica.
+	StatePending
+	// StateRevoking: being taken away. The task must not serve the range
+	// and routers must not send it traffic.
+	StateRevoking
+)
+
+func (s ReplicaState) String() string {
+	switch s {
+	case StateActive:
+		return "ACTIVE"
+	case StatePending:
+		return "PENDING"
+	case StateRevoking:
+		return "REVOKING"
+	}
+	return fmt.Sprintf("ReplicaState(%d)", uint8(s))
+}
+
 // Replica is one task serving one range.
 type Replica struct {
 	Task TaskID
 	// Since is the generation from which Task has continuously held this
-	// range's keys.
+	// range's keys. In a LEASED job it counts active time only: it is reset
+	// whenever the replica becomes active from another state. Meaningless
+	// for a replica that is not active.
 	Since uint64
+	// State is StateActive except in LEASED jobs.
+	State ReplicaState
 }
 
 // RangeAssignment binds the interval from Start to the next range's Start
@@ -151,6 +205,15 @@ type Assignment struct {
 	Namespace  string
 	JobName    string
 	Generation uint64
+	// Leased marks an assignment of a LEASED job. Its replicas may be
+	// pending or revoking, and a task serves an active replica only while
+	// it holds a lease. On the wire it is the presence of replica states,
+	// which a LEASED assignment always carries.
+	Leased bool
+	// PublishID is a random id a LEASED publish mints (empty otherwise): it
+	// tells apart two assignments that carry the same generation after a
+	// database restore.
+	PublishID string
 	// Tasks referenced by the ranges, by ID.
 	Tasks  map[TaskID]Task
 	Ranges []RangeAssignment
@@ -231,7 +294,9 @@ var ErrInvalid = errors.New("keyspace: invalid assignment")
 // the key space from 0, starts are strictly increasing and inside the space,
 // every range has at least one replica, no range names a task twice, every
 // replica refers to a task in Tasks, and every Tasks entry is keyed by its own
-// non-empty ID (Tasks[k].ID == k).
+// non-empty ID (Tasks[k].ID == k). Replica states must be known; a replica
+// that is not active appears only in a Leased assignment, and every range
+// keeps at least one replica that is not revoking (somewhere to route).
 func (a *Assignment) Validate() error {
 	if a == nil || len(a.Ranges) == 0 {
 		return fmt.Errorf("%w: no ranges", ErrInvalid)
@@ -260,6 +325,28 @@ func (a *Assignment) Validate() error {
 		if err := checkReplicas(i, s.Replicas, a.Tasks); err != nil {
 			return err
 		}
+		if err := checkStates(i, s.Replicas, a.Leased); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// checkStates verifies range i's replica states: known, active-only outside
+// a Leased assignment, and not all revoking.
+func checkStates(i int, reps []Replica, leased bool) error {
+	routable := false
+	for _, r := range reps {
+		switch {
+		case r.State > StateRevoking:
+			return fmt.Errorf("%w: range %d task %q has unknown state %d", ErrInvalid, i, r.Task, r.State)
+		case r.State != StateActive && !leased:
+			return fmt.Errorf("%w: range %d task %q is %v in an assignment that is not leased", ErrInvalid, i, r.Task, r.State)
+		}
+		routable = routable || r.State != StateRevoking
+	}
+	if !routable {
+		return fmt.Errorf("%w: range %d has only revoking replicas", ErrInvalid, i)
 	}
 	return nil
 }

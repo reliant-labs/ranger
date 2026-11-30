@@ -38,7 +38,8 @@ func invalidSpecs(t *testing.T) []struct {
 	}{
 		{"unknown balancer", &pb.JobSpec{Balancer: "no-such-balancer"}},
 		{"min replicas above max", &pb.JobSpec{MinReplicas: 3, MaxReplicas: 2}},
-		{"leased consistency", &pb.JobSpec{Consistency: sharedv1.ConsistencyMode_CONSISTENCY_MODE_LEASED}},
+		{"lease_duration on an eventual job", &pb.JobSpec{LeaseDuration: durationpb.New(5 * time.Second)}},
+		{"leased with a lease past the ttl", &pb.JobSpec{Consistency: sharedv1.ConsistencyMode_CONSISTENCY_MODE_LEASED, LeaseDuration: durationpb.New(15 * time.Second)}},
 		{"unknown load source", &pb.JobSpec{LoadSource: "no-such-source"}},
 		{"unknown balancer param", &pb.JobSpec{BalancerParams: mustStruct(t, map[string]any{"no_such_param": 1})}},
 		{"negative task ttl", &pb.JobSpec{TaskTtl: durationpb.New(-time.Second)}},

@@ -20,6 +20,7 @@ import (
 	"github.com/reliant-labs/ranger/internal/store"
 	"github.com/reliant-labs/ranger/pkg/balancer"
 	"github.com/reliant-labs/ranger/pkg/config"
+	"github.com/reliant-labs/ranger/pkg/lease"
 
 	// The built-in balancers, so every spec check (and every package that
 	// resolves specs: the jobs handler, the assigner) knows their names.
@@ -78,6 +79,16 @@ type Settings struct {
 	LoadSourceParams  loadsource.Params
 	// HistoryLimit is how many generations to keep.
 	HistoryLimit int
+	// Leased is true for a CONSISTENCY_MODE_LEASED job.
+	Leased bool
+	// LeaseDuration is how long one heartbeat lets a task of a Leased job
+	// serve (0 for an EVENTUAL job): the spec's lease_duration, by default
+	// DefaultLeaseNum/DefaultLeaseDen of TaskTTL.
+	LeaseDuration time.Duration
+	// LeaseGap is LeaseDuration + lease.Slack: how long after a task's last
+	// heartbeat every grant it holds has certainly ended. 0 for an EVENTUAL
+	// job.
+	LeaseGap time.Duration
 }
 
 // Resolve layers spec over the server defaults in cfg. It checks what can be
@@ -136,7 +147,11 @@ func Resolve(spec *jobsv1.JobSpec, cfg *config.RangerConfig) (Settings, error) {
 	}
 
 	hb := orDefault(cfg.GetHeartbeatInterval(), fallbackHeartbeat)
-	if ttlSet && s.TaskTTL <= 2*hb {
+	// A LEASED spec must keep resolving whatever the server's defaults later
+	// become (a failed Resolve fails every heartbeat of the job), so for it
+	// this server-dependent check is a write-time one (Validate), and the
+	// interval is clamped instead (resolveLease).
+	if ttlSet && s.TaskTTL <= 2*hb && !leasedSpec(spec) {
 		errs = append(errs, fmt.Errorf("task_ttl %s must exceed twice the server's heartbeat interval (%s)", s.TaskTTL, hb))
 	}
 	s.HeartbeatInterval = min(hb, s.TaskTTL/3)
@@ -160,8 +175,12 @@ func Resolve(spec *jobsv1.JobSpec, cfg *config.RangerConfig) (Settings, error) {
 	}
 	switch spec.GetConsistency() {
 	case sharedv1.ConsistencyMode_CONSISTENCY_MODE_UNSPECIFIED, sharedv1.ConsistencyMode_CONSISTENCY_MODE_EVENTUAL:
+		if spec.GetLeaseDuration() != nil {
+			errs = append(errs, errors.New("lease_duration applies only to consistency LEASED"))
+		}
 	case sharedv1.ConsistencyMode_CONSISTENCY_MODE_LEASED:
-		errs = append(errs, errors.New("consistency LEASED is not implemented yet"))
+		s.Leased = true
+		errs = append(errs, s.resolveLease(spec)...)
 	default:
 		errs = append(errs, fmt.Errorf("unknown consistency mode %d", spec.GetConsistency()))
 	}
@@ -177,6 +196,49 @@ func Resolve(spec *jobsv1.JobSpec, cfg *config.RangerConfig) (Settings, error) {
 	return s, nil
 }
 
+// DefaultLeaseNum / DefaultLeaseDen is the default lease_duration as a
+// fraction of task_ttl (2/3: 10s of the default 15s TTL).
+const (
+	DefaultLeaseNum = 2
+	DefaultLeaseDen = 3
+)
+
+// MinLeaseDuration bounds lease_duration from below: with heartbeats every
+// half lease, shorter would hammer the database.
+const MinLeaseDuration = time.Second
+
+func leasedSpec(spec *jobsv1.JobSpec) bool {
+	return spec.GetConsistency() == sharedv1.ConsistencyMode_CONSISTENCY_MODE_LEASED
+}
+
+// resolveLease sets s.LeaseDuration for a LEASED spec and checks what
+// depends on the spec alone: at least MinLeaseDuration, and at most task_ttl
+// - lease.Slack, so a task that missed its TTL has already lost its lease.
+// The heartbeat interval tasks are told is clamped to half the lease, so a
+// later change of the server's heartbeat_interval can never make a stored
+// LEASED spec stop resolving (design fix 16); "two renewals per lease"
+// against the server defaults of the day is Validate's write-time check.
+// Call it after TaskTTL and HeartbeatInterval are resolved.
+func (s *Settings) resolveLease(spec *jobsv1.JobSpec) []error {
+	d, set, err := duration(spec.GetLeaseDuration(), "lease_duration")
+	if err != nil {
+		return []error{err}
+	}
+	if !set {
+		d = s.TaskTTL * DefaultLeaseNum / DefaultLeaseDen
+	}
+	s.LeaseDuration, s.LeaseGap = d, lease.Gap(d)
+	s.HeartbeatInterval = min(s.HeartbeatInterval, d/2)
+	var errs []error
+	if d < MinLeaseDuration {
+		errs = append(errs, fmt.Errorf("lease_duration %s must be at least %s", d, MinLeaseDuration))
+	}
+	if d+lease.Slack > s.TaskTTL {
+		errs = append(errs, fmt.Errorf("lease_duration %s must be at most task_ttl %s minus %s, so a task past its TTL has lost its lease", d, s.TaskTTL, lease.Slack))
+	}
+	return errs
+}
+
 // Validate is Resolve plus building the job's balancer and load source with
 // their parameters, so an unknown name or a typo'd parameter is refused when
 // the spec is written rather than when the assigner first runs it. env is
@@ -185,6 +247,17 @@ func Validate(spec *jobsv1.JobSpec, cfg *config.RangerConfig, env loadsource.Env
 	s, err := Resolve(spec, cfg)
 	if err != nil {
 		return Settings{}, err
+	}
+	if s.Leased {
+		// Write-time only (see resolveLease): two renewals per lease at the
+		// heartbeat interval the server would tell tasks today.
+		hb := min(orDefault(cfg.GetHeartbeatInterval(), fallbackHeartbeat), s.TaskTTL/3)
+		if s.LeaseDuration < 2*hb {
+			return Settings{}, invalid(fmt.Errorf("lease_duration %s must be at least twice the heartbeat interval tasks are told (%s), so every lease gets two renewals", s.LeaseDuration, hb))
+		}
+		if s.TaskTTL <= 2*orDefault(cfg.GetHeartbeatInterval(), fallbackHeartbeat) && spec.GetTaskTtl() != nil {
+			return Settings{}, invalid(fmt.Errorf("task_ttl %s must exceed twice the server's heartbeat interval (%s)", s.TaskTTL, orDefault(cfg.GetHeartbeatInterval(), fallbackHeartbeat)))
+		}
 	}
 	if _, err := balancer.New(s.Balancer, s.BalancerParams); err != nil {
 		return Settings{}, invalid(err)

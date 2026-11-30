@@ -127,11 +127,22 @@ func TestProtoRoundTripEdges(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	t.Run("states ACTIVE and UNSPECIFIED accepted", func(t *testing.T) {
+	t.Run("states ACTIVE and UNSPECIFIED are an eventual assignment (v0.1)", func(t *testing.T) {
 		p, _ := asg(1, []uint64{0, half}, [][]TaskID{own("a"), own("b")}).ToProto()
 		p.Ranges.ReplicaStates = []sharedv1.ReplicaState{sharedv1.ReplicaState_REPLICA_STATE_ACTIVE, sharedv1.ReplicaState_REPLICA_STATE_UNSPECIFIED}
-		if _, err := FromProto(p); err != nil {
-			t.Error(err)
+		a, err := FromProto(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if a.Leased {
+			t.Error("only LEASED states (2-4) mark an assignment Leased")
+		}
+	})
+	t.Run("LEASED states mixed with ACTIVE are refused", func(t *testing.T) {
+		p, _ := asg(1, []uint64{0, half}, [][]TaskID{own("a"), own("b")}).ToProto()
+		p.Ranges.ReplicaStates = []sharedv1.ReplicaState{sharedv1.ReplicaState_REPLICA_STATE_ACTIVE, sharedv1.ReplicaState_REPLICA_STATE_LEASED_ACTIVE}
+		if _, err := FromProto(p); err == nil {
+			t.Error("a table mixing ACTIVE with LEASED states must be refused")
 		}
 	})
 }
@@ -213,10 +224,18 @@ func TestFromProtoRejects(t *testing.T) {
 			p.Ranges.ReplicaStates = []sharedv1.ReplicaState{sharedv1.ReplicaState_REPLICA_STATE_ACTIVE}
 			return p
 		}},
-		{"state pending", func() *sharedv1.Assignment {
+		{"state unknown", func() *sharedv1.Assignment {
 			p := good()
 			p.Ranges.ReplicaStates = make([]sharedv1.ReplicaState, 4)
-			p.Ranges.ReplicaStates[2] = sharedv1.ReplicaState_REPLICA_STATE_PENDING
+			p.Ranges.ReplicaStates[2] = sharedv1.ReplicaState(9)
+			return p
+		}},
+		{"range with only revoking replicas", func() *sharedv1.Assignment {
+			p := good()
+			p.Ranges.ReplicaStates = make([]sharedv1.ReplicaState, len(p.Ranges.ReplicaTasks))
+			for i := range p.Ranges.ReplicaStates {
+				p.Ranges.ReplicaStates[i] = sharedv1.ReplicaState_REPLICA_STATE_REVOKING
+			}
 			return p
 		}},
 		{"first delta not zero", func() *sharedv1.Assignment { p := good(); p.Ranges.StartDeltas[0] = 1; return p }},

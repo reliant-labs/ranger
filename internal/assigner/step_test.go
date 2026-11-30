@@ -50,15 +50,16 @@ func newWorld() *world {
 	}
 	w.m.ListTasksFunc = func(context.Context, string) ([]store.Task, error) { return w.currentTasks(), nil }
 	w.m.MaxAppliedGenerationFunc = func(context.Context, string) (uint64, error) { return maxApplied(w.currentTasks()), nil }
-	w.m.LatestGenerationFunc = func(context.Context, string) (uint64, error) {
+	w.m.LatestAssignmentMetaFunc = func(context.Context, string) (store.AssignmentMeta, error) {
 		w.mu.Lock()
 		defer w.mu.Unlock()
 		if w.latest == nil {
-			return 0, nil
+			return store.AssignmentMeta{}, store.ErrNotFound
 		}
-		return w.latest.Generation, nil
+		return store.AssignmentMeta{Generation: w.latest.Generation, PublishID: w.latest.PublishId}, nil
 	}
 	w.m.ListLoadReportsFunc = func(context.Context, string, time.Duration) ([]store.LoadReport, error) { return nil, w.loadErr }
+	w.m.LeaseTombstoneFunc = func(context.Context, string, string) (time.Duration, error) { return 0, nil }
 	w.m.PublishAssignmentFunc = func(_ context.Context, _ store.Lease, a *sharedv1.Assignment, _ int) (store.AssignmentMeta, error) {
 		w.mu.Lock()
 		defer w.mu.Unlock()
@@ -276,7 +277,7 @@ func TestStepRestartRefreshesIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	after := decodeLast(t, w)
-	if got := after.Tasks["a"]; got.Incarnation != "reborn" || got.Address != "a:81" {
+	if got := after.Tasks["a"]; got.Incarnation != keyspace.IncarnationDigest("job-1", "a", "reborn") || got.Address != "a:81" {
 		t.Errorf("task a = %+v", got)
 	}
 	if after.Stats.KeyChurn != 0 {

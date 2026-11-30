@@ -1,0 +1,158 @@
+package metrics
+
+import (
+	"context"
+	"errors"
+	"sync"
+
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric"
+
+	"github.com/reliant-labs/forge/pkg/observe/metrics"
+)
+
+// ── ranger extproc (Envoy endpoint picker) ──────────────────────────────
+//
+// These are recorded once per proxied request, so they are created on the
+// OpenTelemetry meter directly with attribute sets built once per (job,
+// outcome, reason) — the registry's per-call attribute guard costs more than
+// the rest of the request path — and Described into the registry so the
+// schema stays complete. Every attribute is bounded: job by the route table,
+// outcome and reason by the closed sets below.
+
+// Extproc outcomes: what the picker told Envoy.
+const (
+	// ExtprocRouted named a destination.
+	ExtprocRouted = "routed"
+	// ExtprocFallback named none; Envoy's fallback load balancer picked.
+	ExtprocFallback = "fallback"
+	// ExtprocRejected answered 503.
+	ExtprocRejected = "rejected"
+	// ExtprocPassthrough matched no route; Ranger left the request alone.
+	ExtprocPassthrough = "passthrough"
+)
+
+// ExtprocReasons is every reason a request was not simply routed.
+var ExtprocReasons = []string{"none", "missing_key", "no_assignment", "unresolvable", "subset", "empty_subset", "no_route", "unknown_route"}
+
+var (
+	extprocRequestsSpec = metrics.Spec{
+		Name:        "ranger_extproc_requests",
+		Type:        metrics.Counter,
+		Unit:        "{request}",
+		Description: "Requests the Envoy ext_proc picker decided, by job, outcome (routed, fallback, rejected, passthrough) and, when not routed, why.",
+		Attributes: []metrics.Attribute{jobAttr,
+			{Key: "outcome", Values: []string{ExtprocRouted, ExtprocFallback, ExtprocRejected, ExtprocPassthrough}},
+			{Key: "reason", Values: ExtprocReasons}},
+		Since: "v0.2.0",
+	}
+	extprocDurationSpec = metrics.Spec{
+		Name:        "ranger_extproc_decision_duration",
+		Type:        metrics.Histogram,
+		Unit:        "s",
+		Description: "Time the ext_proc picker spends deciding one request's destination, in process (excludes the gRPC hop from Envoy).",
+		Attributes:  []metrics.Attribute{jobAttr},
+		Buckets:     []float64{1e-6, 2.5e-6, 5e-6, 1e-5, 2.5e-5, 5e-5, 1e-4, 2.5e-4, 1e-3, 1e-2},
+		Since:       "v0.2.0",
+	}
+	extprocStreamsSpec = metrics.Spec{
+		Name:        "ranger_extproc_streams",
+		Type:        metrics.UpDownCounter,
+		Unit:        "{stream}",
+		Description: "Open ext_proc streams from Envoy (one per in-flight HTTP request).",
+		Since:       "v0.2.0",
+	}
+
+	extprocJobsWaitingSpec = metrics.Spec{
+		Name:        "ranger_extproc_jobs_waiting",
+		Type:        metrics.Gauge,
+		Unit:        "{job}",
+		Description: "1 for each configured job ranger extproc has no assignment for yet (its routes fall back); 0 once it has one. Alert on any job stuck at 1.",
+		Attributes:  []metrics.Attribute{jobAttr},
+		Since:       "v0.2.0",
+	}
+
+	extprocWaitingMu sync.Mutex
+	extprocWaiting   = map[string]bool{}
+
+	extprocRequests metric.Int64Counter
+	extprocDuration metric.Float64Histogram
+	extprocStreams  metric.Int64UpDownCounter
+)
+
+func init() {
+	for _, s := range []metrics.Spec{extprocRequestsSpec, extprocDurationSpec, extprocStreamsSpec, extprocJobsWaitingSpec} {
+		if err := metrics.Default().Describe(s); err != nil {
+			panic(err)
+		}
+	}
+	meter := otel.Meter("github.com/reliant-labs/ranger/internal/metrics")
+	var err1, err2, err3 error
+	extprocRequests, err1 = meter.Int64Counter(extprocRequestsSpec.Name,
+		metric.WithUnit(extprocRequestsSpec.Unit), metric.WithDescription(extprocRequestsSpec.Description))
+	extprocDuration, err2 = meter.Float64Histogram(extprocDurationSpec.Name,
+		metric.WithUnit(extprocDurationSpec.Unit), metric.WithDescription(extprocDurationSpec.Description),
+		metric.WithExplicitBucketBoundaries(extprocDurationSpec.Buckets...))
+	extprocStreams, err3 = meter.Int64UpDownCounter(extprocStreamsSpec.Name,
+		metric.WithUnit(extprocStreamsSpec.Unit), metric.WithDescription(extprocStreamsSpec.Description))
+	waiting, err4 := meter.Int64ObservableGauge(extprocJobsWaitingSpec.Name,
+		metric.WithUnit(extprocJobsWaitingSpec.Unit), metric.WithDescription(extprocJobsWaitingSpec.Description))
+	if err := errors.Join(err1, err2, err3, err4); err != nil {
+		panic(err)
+	}
+	if _, err := meter.RegisterCallback(func(_ context.Context, o metric.Observer) error {
+		extprocWaitingMu.Lock()
+		defer extprocWaitingMu.Unlock()
+		for job, w := range extprocWaiting {
+			v := int64(0)
+			if w {
+				v = 1
+			}
+			o.ObserveInt64(waiting, v, metric.WithAttributes(attribute.String("job", job)))
+		}
+		return nil
+	}, waiting); err != nil {
+		panic(err)
+	}
+}
+
+// SetExtprocJobWaiting records whether ranger extproc is still waiting for
+// job's first assignment.
+func SetExtprocJobWaiting(job string, waiting bool) {
+	extprocWaitingMu.Lock()
+	extprocWaiting[job] = waiting
+	extprocWaitingMu.Unlock()
+}
+
+// ExtprocOutcome is a precomputed (job, outcome, reason) attribute set.
+type ExtprocOutcome struct{ set metric.MeasurementOption }
+
+// NewExtprocOutcome builds the attributes of one outcome of one job. Build
+// them once (per route) and reuse them per request.
+func NewExtprocOutcome(job, outcome, reason string) ExtprocOutcome {
+	return ExtprocOutcome{set: metric.WithAttributeSet(attribute.NewSet(
+		attribute.String("job", job), attribute.String("outcome", outcome), attribute.String("reason", reason)))}
+}
+
+// ExtprocJob is a precomputed job attribute set for the decision histogram.
+type ExtprocJob struct{ set metric.MeasurementOption }
+
+// NewExtprocJob builds the job attribute set.
+func NewExtprocJob(job string) ExtprocJob {
+	return ExtprocJob{set: metric.WithAttributeSet(attribute.NewSet(attribute.String("job", job)))}
+}
+
+// RecordExtprocDecision counts one decided request and the in-process time
+// it took.
+func RecordExtprocDecision(ctx context.Context, o ExtprocOutcome, j ExtprocJob, seconds float64) {
+	if o.set != nil {
+		extprocRequests.Add(ctx, 1, o.set)
+	}
+	if j.set != nil {
+		extprocDuration.Record(ctx, seconds, j.set)
+	}
+}
+
+// AddExtprocStreams moves the open-streams gauge by delta.
+func AddExtprocStreams(ctx context.Context, delta int64) { extprocStreams.Add(ctx, delta) }

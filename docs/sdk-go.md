@@ -221,7 +221,9 @@ pattern.
 This gives "exactly-once-ish" externalization, not exactly-once. In the default
 eventual mode, `Continuous` judges against the assignments _this task_ has
 received, so it cannot rule out that another task also believes it owns the key
-during a move. It rules out the stale-state hazard of your own task. See
+during a move. It rules out the stale-state hazard of your own task. A
+[LEASED job](#leased-jobs) closes that window too, and adds a fencing token for
+the one hazard a lease cannot. See
 [consistency](concepts.md#consistency-mode).
 
 ### Lifecycle: Drain and Close
@@ -278,6 +280,211 @@ it on the misrouted path, not the per-request one.
 `Generation()`, `Assignment()`, `OwnedRanges()` (adjacent ranges merged),
 `Misrouted()`, `Incarnation()` and `TaskID()` are for logs, metrics and health
 endpoints.
+
+## LEASED jobs
+
+A job created with `CONSISTENCY_MODE_LEASED` guarantees that at most
+`max_replicas` tasks serve a key at any instant ([concepts](concepts.md#consistency-mode)
+has the model, the costs and `lease_duration`). The Rangelet API is the same;
+what changes is what `Owns` and `Handle` mean and a few additions. No code is
+needed to opt in: the Rangelet always sends `lease_aware`, and a LEASED job
+refuses heartbeats without it. **LEASED jobs need v0.2 SDKs for Routers as well
+as Rangelets:** a LEASED assignment encodes active replicas as
+`REPLICA_STATE_LEASED_ACTIVE` and so contains only replica states a v0.1 reader
+refuses. A v0.1 Rangelet can neither register nor decode a LEASED assignment
+(it fails static on whatever it held before), and a v0.1 Router cannot route
+the job at all.
+
+**The application must check `Owns`.** The guarantee holds only for code that
+asks the Rangelet before acting on a key (`Owns`, `Handle`, `WaitOwns`). There
+is no LEASED mode for an app that does not link the SDK: `ranger sidecar`
+refuses LEASED jobs ([Envoy](envoy.md#2-run-a-sidecar-beside-each-replica)),
+and an Envoy-only deployment gets EVENTUAL affinity.
+
+**`Owns` and `Handle` are true only while the task may actually serve.** In a
+LEASED job that means all of: the replica is `ACTIVE` (not `PENDING` or
+`REVOKING`); the assignment names _this process's own incarnation_ (a restarted
+process does not inherit its predecessor's ranges; assignments carry a digest of
+each incarnation, `keyspace.IncarnationDigest`, never the incarnation itself,
+which only the task and admins know); and a lease covers the
+assignment: same job id, assignment generation at least the lease's
+`min_generation`, not expired. The lease is `t_send + valid_for × 0.99` on the
+monotonic clock, where `t_send` is read immediately before the heartbeat was
+sent, so a slow heartbeat never lengthens it. They stay lock-free and
+allocation-free. `Rangelet.Leased()` reports whether the assignment held is a
+LEASED job's.
+
+**A task that cannot renew stops serving.** Unlike an eventual job, where
+`Owns` freezes on the last assignment indefinitely, a LEASED Rangelet's `Owns`
+turns false when its lease runs out, whatever the cause: control plane down,
+partition, heartbeats failing. It starts serving again as soon as a heartbeat
+succeeds (if the range is still its own). Plan the application's behavior for a
+task that owns nothing, and export the two accessors that show it coming:
+
+```go
+// Prometheus/OpenTelemetry gauges, however your service exports metrics.
+renewalFailures := func() float64 { return float64(sl.LeaseRenewalFailures()) } // heartbeats that failed while a lease was held
+secondsLeft := func() float64 {
+	exp := sl.LeaseExpiry() // zero time when no lease is held
+	if exp.IsZero() {
+		return 0
+	}
+	return time.Until(exp).Seconds()
+}
+```
+
+`LeaseExpiry()` is the local-clock time the current lease ends (it carries a
+monotonic reading); alert when it stays near now, or when
+`LeaseRenewalFailures` rises. The SDK has no metrics dependency, so exporting
+them is yours.
+
+### Continuity across lease lapses
+
+(One spurious `false` exists in both modes: when two adjacent ranges a task
+holds are merged, the merged range carries the later of their `Since`
+generations, so a handle taken on the older part reports non-continuous. It
+is never wrongly `true`.)
+
+`Handle.Continuous()` is additionally false if the lease **lapsed at any point
+since the handle was taken**, even if it was renewed and the range never left:
+the Rangelet counts lease epochs, and a handle remembers the one it was taken
+in. During a lapse another task may have been granted the range and written to
+it, so a handle that spans one must not externalize.
+
+### Fencing tokens
+
+A lease cannot stop a process paused (a long GC, a frozen VM, a debugger)
+between checking `Continuous()` and acting: it resumes after its lease ended and
+another task has taken over. Applications whose side effects must be exclusive
+pass a **fencing token** to the shared storage they write, and the storage
+rejects a token lower than one it has already accepted for the key.
+`Handle.Token()` returns `Token{JobID, Generation}`: the generation from which
+this task has continuously held the range. Within one job a later holder always
+has a larger `Generation` than every earlier holder had, so a stale holder's
+write carries a lower token. With `max_replicas > 1` concurrent replicas may
+share a token, and tokens compare only within one `JobID`. The zero `Token` is
+returned for a handle that did not own its key.
+
+```go
+h, err := sl.WaitOwnsString(ctx, key)
+if err != nil {
+	return err
+}
+tok := h.Token()
+value := compute(key)
+if !h.Continuous() {
+	return errMovedAway
+}
+// UPDATE kv SET value=$1, fence=$2 WHERE key=$3 AND fence <= $2
+// (a stale holder's lower fence matches no row). Tokens compare only within
+// one job id: keep tok.JobID beside the fence if a job can be recreated.
+res, err := db.ExecContext(ctx,
+	`UPDATE kv SET value = $1, fence = $2 WHERE key = $3 AND fence <= $2`,
+	value, tok.Generation, key)
+if err != nil {
+	return err
+}
+if n, _ := res.RowsAffected(); n == 0 {
+	return errFenced // a later owner has written; stop acting on this key
+}
+```
+
+### WaitOwns: waiting out a handoff
+
+A router sends requests for a range with no `ACTIVE` replica to its `PENDING`
+one, because that task will own the key within one handoff. If the server then
+calls `Owns`, it bounces a request it is about to be able to serve.
+`WaitOwns(ctx, key)` (with `WaitOwnsString` and `WaitOwnsKey`) returns
+`(Handle, error)` and instead waits, bounded by `ctx`, while the range is
+`PENDING` for this task, its lease is being renewed, or no assignment has
+arrived yet. It returns `ErrNotOwner` (with a non-owning handle) when the task
+neither serves the key nor is about to, `ctx.Err()` when the context ends first,
+and `rangerclient.ErrClosed` after `Close`. It wakes on ownership changes
+instead of polling.
+
+```go
+// Router side: send to the route the Router chose (ACTIVE, else PENDING).
+route, ok := router.RouteString(key)
+if !ok { /* no assignment yet */ }
+resp, err := call(route.Address, key)
+
+// Server side: wait out a handoff instead of answering 421 at once.
+func handler(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second) // a handoff is sub-second when healthy
+	defer cancel()
+	h, err := sl.WaitOwnsString(ctx, key(r))
+	switch {
+	case errors.Is(err, rangelet.ErrNotOwner):
+		http.Error(w, "not the owner", http.StatusMisdirectedRequest) // route moved on: redirect via OwnerOfString
+		return
+	case err != nil: // deadline or shutdown
+		http.Error(w, "range moving", http.StatusServiceUnavailable)
+		return
+	}
+	serve(w, r, h)
+}
+```
+
+Bound the wait: after an owner dies, a range can be unavailable for up to
+`lease_duration + 500ms`, and a new job's ranges are `PENDING` for about one
+lease (quarantine).
+
+**Router in a LEASED job.** `Replica.State` carries the replica's state, and
+`Route.Replicas` holds the range's `ACTIVE` replicas, or its `PENDING` ones when
+none is `ACTIVE`; it never contains a `REVOKING` replica. The Picker chooses
+among those. EVENTUAL routing is unchanged. Routers stay fail static: with
+Ranger down they keep routing from the last assignment, and a request sent to a
+task that has stopped serving is that task's to bounce or wait on.
+`OwnerOf` returns the replica `State` in each `Owner`.
+
+### OnChange, Close and OwnedRanges in LEASED jobs
+
+`OnChange` reports a range **acquired** when it becomes `ACTIVE` under a
+covering lease, **released** when it leaves `ACTIVE` or the lease lapses, and
+acquired again when the lease is renewed (so a cache drops state at every
+lapse, as it must: another task may have written the range meanwhile).
+`OwnedRanges()` lists `ACTIVE`, covered ranges only.
+
+After installing an assignment that changed its own replicas, the Rangelet
+heartbeats at once: that acknowledgement is what lets the control plane finish a
+handoff in about a round trip rather than a heartbeat interval.
+
+`Close` drops the lease (`Owns` turns false) **before** it sends `Deregister`:
+the deregistration says "this task has stopped serving", and ordering it after
+the drop is what makes that true. The control plane deletes a deregistered
+task's row only when no predecessor process could still hold a lease; otherwise
+it keeps it `DRAINING` until the lease expires. For a planned exit, `Drain`,
+`WaitReleased` and then `Close` still move the ranges with the usual
+[drain](#lifecycle-drain-and-close) before the lease is dropped.
+
+### Testing LEASED jobs with rangertest
+
+`rangertest.New(t, rangertest.WithLeases(d))` makes the fake grant a lease valid
+for `d` (measured from the heartbeat's send) with every heartbeat, and refuse
+heartbeats that are not `lease_aware`. Publish assignments marked LEASED with
+`rangertest.Leased(a, map[string]keyspace.ReplicaState{"b": keyspace.StatePending})`
+(it sets the LEASED flag and the state of the named tasks' replicas) or build
+replicas with `rangertest.RepState(id, since, state)`. `SetLeaseFence(minGen,
+jobID)` sets the `min_generation` (and job id) of the leases granted from now
+on, and `WithholdLeases(true)` makes heartbeats succeed without a lease, so a
+held lease runs out on schedule while everything else works: the way to test
+what your service does when it stops serving. `WithholdLeases(false)` resumes.
+
+```go
+fake := rangertest.New(t, rangertest.WithLeases(300*time.Millisecond))
+fake.Publish(rangertest.Leased(rangertest.Even(1, 1, "a"), nil))
+// ... start a Rangelet "a", wait for Owns to be true ...
+fake.WithholdLeases(true)
+// within ~300ms sl.OwnsString(key) turns false and OnChange reports the range released
+```
+
+`pkg/lease` is a public package of the pure rules (`Gap`, `Slack`, `Drift`,
+`Quarantine`, `Grant`, `Serves` — the reference ownership rule the Rangelet
+implements — and the reconcile `Plan`); import it to check your own reasoning
+or build a simulation. The control plane's safety is tested by a deterministic
+safety simulation in `internal/leasesim`, against real Postgres in
+`internal/store`, and end to end in `e2e/jobs` (SIGKILL of an owner, SIGSTOP
+past its lease, a rolling restart).
 
 ## Testing your app with rangertest
 

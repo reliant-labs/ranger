@@ -91,12 +91,19 @@ message JobSpec {
   // How tasks report liveness: "heartbeat" (default).
   string membership_source = 8;
   google.protobuf.Struct membership_source_params = 9;
-  // Where load comes from: "rangelet" (default), "prometheus", "none".
+  // Where load comes from: "rangelet" (default), "router", "prometheus", "none".
   string load_source = 10;
   google.protobuf.Struct load_source_params = 11;
+  // EVENTUAL (default) or LEASED. Fixed when the job is created.
   shared.v1.ConsistencyMode consistency = 12;
   // How many past generations to keep.
   uint32 history_limit = 13;
+  // LEASED only: how long one heartbeat lets a task serve. Default 2/3 of
+  // task_ttl. Must be at least twice the heartbeat interval tasks are told
+  // and at most task_ttl - 500ms. Fixed when the job is created (CreateJob
+  // stores the resolved default): shortening it would let grants already
+  // handed out outlive what the control plane assumes.
+  google.protobuf.Duration lease_duration = 14;
 }
 
 message GetJobStatusRequest {

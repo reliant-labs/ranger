@@ -13,12 +13,11 @@ import (
 	"github.com/reliant-labs/forge/pkg/svcerr"
 
 	pb "github.com/reliant-labs/ranger/gen/services/tasks/v1"
-	sharedv1 "github.com/reliant-labs/ranger/gen/shared/v1"
 	"github.com/reliant-labs/ranger/internal/handlers/access"
 	"github.com/reliant-labs/ranger/internal/jobspec"
+	"github.com/reliant-labs/ranger/internal/loadreport"
 	"github.com/reliant-labs/ranger/internal/metrics"
 	"github.com/reliant-labs/ranger/internal/store"
-	"github.com/reliant-labs/ranger/pkg/keyspace"
 )
 
 // Limits on what a task reports about itself.
@@ -35,11 +34,6 @@ const (
 	// started_at may be. started_at orders incarnations, so a task with a
 	// far-future clock would otherwise supersede every honest one.
 	maxStartedAtSkew = 5 * time.Minute
-
-	// minLoadRanges and maxLoadRanges bound how many range loads one report
-	// may carry: four times the job's current range count, within them.
-	minLoadRanges = 1024
-	maxLoadRanges = 100_000
 )
 
 // Heartbeat registers a task on its first call and keeps it in the job. A
@@ -50,6 +44,14 @@ const (
 // A heartbeat from an incarnation that a newer one has replaced is refused
 // with superseded=true and changes nothing: the caller is a zombie and must
 // stop serving.
+//
+// For a LEASED job the response carries the task's lease (valid for the
+// job's lease_duration from when the task sent the request, covering
+// generations at or above the row's lease fence), and a heartbeat that is
+// not lease_aware is refused with FailedPrecondition: an SDK that ignores
+// leases must never serve a LEASED job. A heartbeat whose applied generation
+// reaches the task's fence (an acknowledged revocation) wakes the leader to
+// complete the handoff.
 func (s *Service) Heartbeat(
 	ctx context.Context,
 	req *pb.HeartbeatRequest,
@@ -58,7 +60,8 @@ func (s *Service) Heartbeat(
 	if err != nil {
 		return nil, err
 	}
-	state, startedAt, err := validateHeartbeat(req, time.Now())
+	now := time.Now()
+	state, startedAt, err := validateHeartbeat(req, now)
 	if err != nil {
 		return nil, svcerr.Wrap(err)
 	}
@@ -66,11 +69,15 @@ func (s *Service) Heartbeat(
 	if err != nil {
 		return nil, svcerr.Wrap(err)
 	}
+	if settings.Leased && !req.GetLeaseAware() {
+		return nil, svcerr.FailedPrecondition("job " + job.Namespace + "/" + job.Name +
+			" uses consistency LEASED; this task's SDK does not honor leases (upgrade it to a version that sends lease_aware)")
+	}
 	meta, err := s.deps.Store.LatestAssignmentMeta(ctx, job.ID)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return nil, svcerr.Wrap(err)
 	}
-	if err := validateLoad(req.GetLoad(), meta.RangeCount); err != nil {
+	if err := loadreport.Validate(req.GetLoad(), meta.RangeCount, now); err != nil {
 		return nil, svcerr.Wrap(err)
 	}
 
@@ -85,9 +92,13 @@ func (s *Service) Heartbeat(
 		AppliedGeneration: req.GetAppliedGeneration(),
 		StartedAt:         startedAt,
 		StaleAfter:        settings.TaskTTL,
+		LeaseGap:          settings.LeaseGap,
 	}, req.GetLoad())
 	if err != nil {
 		return nil, svcerr.Wrap(err)
+	}
+	if req.GetLoad() != nil && !res.Superseded {
+		metrics.RecordLoadReport(ctx, "rangelet")
 	}
 	resp := &pb.HeartbeatResponse{
 		HeartbeatInterval: durationpb.New(settings.HeartbeatInterval),
@@ -108,16 +119,63 @@ func (s *Service) Heartbeat(
 	regressed := req.GetAppliedGeneration() > meta.Generation
 	if res.Changed || regressed || (!res.Joined && res.PreviousHeartbeatAge >= settings.TaskTTL) {
 		s.notifyMembership(ctx, job.ID)
+	} else if res.FenceReached {
+		s.notifyJob(ctx, job.ID, store.JobEventHandoff)
+	}
+	// A task gets a lease only for an assignment that is in the stored
+	// history: one above it (a restored database, fix 14), or one whose
+	// publish_id the store does not have at that generation (a generation
+	// number reused after a restore, fix 25), gets none, and the Rangelet
+	// drops the lease it holds at a lease-less reply. Restored rows have
+	// forgotten fences raised after the snapshot, so a grant could otherwise
+	// cover a range another task was promoted on since.
+	if settings.Leased && !regressed && s.holdsStoredAssignment(ctx, job.ID, req, meta) {
+		resp.Lease = &pb.Lease{
+			ValidFor:      durationpb.New(settings.LeaseDuration),
+			MinGeneration: res.Task.LeaseFence,
+			JobId:         job.ID,
+		}
 	}
 	return resp, nil
+}
+
+// holdsStoredAssignment reports whether the assignment a heartbeat says it
+// holds is the stored one of that generation: same publish_id. A task that
+// holds none yet (applied generation 0) passes: it serves nothing until it
+// installs one, and its lease is fenced at the latest generation. latest is
+// the job's newest stored generation, read already; an older generation
+// costs one indexed read. A read error refuses the lease (fail closed: the
+// task retries at its next heartbeat).
+func (s *Service) holdsStoredAssignment(ctx context.Context, jobID string, req *pb.HeartbeatRequest, latest store.AssignmentMeta) bool {
+	gen := req.GetAppliedGeneration()
+	switch {
+	case gen == 0:
+		return true
+	case gen == latest.Generation:
+		return req.GetAppliedPublishId() == latest.PublishID
+	}
+	m, err := s.deps.Store.AssignmentMetaAt(ctx, jobID, gen)
+	if err != nil {
+		if !errors.Is(err, store.ErrNotFound) {
+			s.deps.Logger.WarnContext(ctx, "reading the held generation failed; no lease this heartbeat", "job_id", jobID, "generation", gen, "error", err)
+		}
+		return false
+	}
+	return req.GetAppliedPublishId() == m.PublishID
 }
 
 // notifyMembership wakes the job's leader. A failure is logged, not returned:
 // the heartbeat itself succeeded and the leader's membership poll is the
 // backstop.
 func (s *Service) notifyMembership(ctx context.Context, jobID string) {
-	if err := s.deps.Store.NotifyJob(ctx, jobID, store.JobEventMembership); err != nil {
-		s.deps.Logger.WarnContext(ctx, "notify job of membership change failed", "job_id", jobID, "error", err)
+	s.notifyJob(ctx, jobID, store.JobEventMembership)
+}
+
+// notifyJob sends ev to the job's leader, logging a failure: the leader's
+// poll and handoff timer are the backstop.
+func (s *Service) notifyJob(ctx context.Context, jobID string, ev store.JobEvent) {
+	if err := s.deps.Store.NotifyJob(ctx, jobID, ev); err != nil {
+		s.deps.Logger.WarnContext(ctx, "notify job leader failed", "job_id", jobID, "event", string(ev), "error", err)
 	}
 }
 
@@ -188,46 +246,6 @@ func validateLabels(labels map[string]string) error {
 		}
 		if len(v) > maxLabelValueLen {
 			return svcerr.InvalidArgument(fmt.Sprintf("value of label %q is longer than %d bytes", k, maxLabelValueLen))
-		}
-	}
-	return nil
-}
-
-// validateLoad checks a task's load report at the RPC boundary, before it is
-// stored and fed to the balancer: a hostile or buggy task must not be able to
-// poison the job's total load (non-finite or negative loads), bloat the
-// stored report (too many ranges) or hand the balancer a nonsense window.
-// rangeCount is the job's current range count, which sizes the range cap.
-func validateLoad(load *sharedv1.LoadReport, rangeCount int) error {
-	if load == nil {
-		return nil
-	}
-	for _, w := range []struct {
-		name string
-		ts   *timestamppb.Timestamp
-	}{{"window_start", load.GetWindowStart()}, {"window_end", load.GetWindowEnd()}} {
-		if w.ts == nil {
-			return svcerr.InvalidArgument("load: " + w.name + " is required")
-		}
-		if err := w.ts.CheckValid(); err != nil {
-			return svcerr.InvalidArgument(fmt.Sprintf("load: %s is invalid: %v", w.name, err))
-		}
-	}
-	if !load.GetWindowEnd().AsTime().After(load.GetWindowStart().AsTime()) {
-		return svcerr.InvalidArgument("load: window_end must be after window_start")
-	}
-	limit := min(maxLoadRanges, max(minLoadRanges, 4*rangeCount))
-	if n := len(load.GetRanges()); n > limit {
-		return svcerr.InvalidArgument(fmt.Sprintf("load: %d ranges exceeds the limit of %d", n, limit))
-	}
-	for i, sl := range load.GetRanges() {
-		switch {
-		case math.IsNaN(sl.GetLoad()) || math.IsInf(sl.GetLoad(), 0) || sl.GetLoad() < 0:
-			return svcerr.InvalidArgument(fmt.Sprintf("load: range %d: load must be a finite number >= 0", i))
-		case sl.GetStart() >= sl.GetEnd():
-			return svcerr.InvalidArgument(fmt.Sprintf("load: range %d: start must be below end", i))
-		case sl.GetEnd() > keyspace.Size:
-			return svcerr.InvalidArgument(fmt.Sprintf("load: range %d: end is beyond the key space (2^63)", i))
 		}
 	}
 	return nil
