@@ -645,3 +645,28 @@ implementing it; the sections above are corrected:
     one replays one, the task holding it gets no lease, because its
     `publish_id` matches nothing stored. Cost: one indexed read per
     heartbeat of a task lagging behind the latest generation.
+26. **(simulation, liveness) Restart history forgotten on deletion.**
+    `lease.Flaps.Forget` dropped a task's restart history when its row
+    vanished, and a graceful close deletes the row, so a crash loop of
+    gracefully closing processes never became flapping. History of an absent
+    task is now kept until its last change is two windows old.
+27. **(simulation, safety) A re-inserted row had no active incarnation.**
+    A zombie whose row was deleted (its replacement closed) re-registered
+    under an incarnation the latest assignment still listed `ACTIVE`; with
+    `active_incarnation` NULL its next replacement waited out nothing. An
+    insert now records its own incarnation as `active_incarnation`
+    (conservative: a successor of a freshly registered process waits one
+    gap even if it was never promoted).
+28. **(simulation, safety) A → B → A within the leader's window.** The
+    publish compared the row's incarnation *string* with the one the
+    leader read; a zombie returning (it may supersede a replacement silent
+    for `task_ttl`) restores the same string with a fresh lease the leader
+    never judged. Rows now carry `incarnation_seq`, drawn from a database
+    sequence on every insert and incarnation change, and the publish's
+    active check compares it too (`ErrStale` on mismatch).
+29. **(simulation, safety) Number-only CAS after a restore.** A leader
+    holding a pre-restore assignment with the same generation number as the
+    restored latest passed the CAS and missed the regression. The publish
+    CAS (`Fencing.ExpectPublishID`) and the leader's regression checks
+    (reload, poll) now compare the stored latest's `publish_id` as well:
+    same number, different id is a conflict and a regression.
