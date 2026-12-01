@@ -17,7 +17,7 @@ import (
 	"github.com/reliant-labs/forge/pkg/migratekit"
 
 	forgedb "github.com/reliant-labs/ranger/db"
-	"github.com/reliant-labs/ranger/pkg/config"
+	"github.com/reliant-labs/ranger/internal/config"
 )
 
 // This file is scaffolded only for a project configured for migrations, so it

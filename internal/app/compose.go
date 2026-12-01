@@ -26,13 +26,13 @@ import (
 	"github.com/reliant-labs/forge/pkg/serverkit"
 
 	"github.com/reliant-labs/ranger/internal/assigner"
+	"github.com/reliant-labs/ranger/internal/config"
 	"github.com/reliant-labs/ranger/internal/distributor"
 	"github.com/reliant-labs/ranger/internal/handlers/assignments"
 	"github.com/reliant-labs/ranger/internal/handlers/jobs"
 	"github.com/reliant-labs/ranger/internal/handlers/load"
 	"github.com/reliant-labs/ranger/internal/handlers/tasks"
 	"github.com/reliant-labs/ranger/internal/store"
-	"github.com/reliant-labs/ranger/pkg/config"
 )
 
 // Defaults for the assignments service's payload settings when the config

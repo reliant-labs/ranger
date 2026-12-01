@@ -14,8 +14,8 @@ import (
 
 	"github.com/reliant-labs/forge/pkg/cmdkit"
 
+	"github.com/reliant-labs/ranger/internal/config"
 	"github.com/reliant-labs/ranger/internal/sidecar"
-	"github.com/reliant-labs/ranger/pkg/config"
 )
 
 // resolveSidecar turns the loaded typed config (and the repeated --label

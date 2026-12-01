@@ -11,8 +11,8 @@ import (
 
 	"github.com/reliant-labs/forge/pkg/testkit"
 
+	"github.com/reliant-labs/ranger/internal/config"
 	"github.com/reliant-labs/ranger/internal/store"
-	"github.com/reliant-labs/ranger/pkg/config"
 )
 
 // leaderWorld scripts the store for whole-assigner tests: one job, leases

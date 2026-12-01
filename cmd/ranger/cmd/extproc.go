@@ -16,8 +16,8 @@ import (
 	"github.com/reliant-labs/forge/pkg/cmdkit"
 	"github.com/reliant-labs/forge/pkg/observe"
 
+	"github.com/reliant-labs/ranger/internal/config"
 	"github.com/reliant-labs/ranger/internal/extproc"
-	"github.com/reliant-labs/ranger/pkg/config"
 	"github.com/reliant-labs/ranger/pkg/rangerclient"
 )
 

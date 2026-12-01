@@ -9,9 +9,9 @@ import (
 
 	pb "github.com/reliant-labs/ranger/gen/services/assignments/v1"
 	assignmentsv1connect "github.com/reliant-labs/ranger/gen/services/assignments/v1/assignmentsv1connect"
+	"github.com/reliant-labs/ranger/internal/config"
 	"github.com/reliant-labs/ranger/internal/distributor"
 	"github.com/reliant-labs/ranger/internal/store"
-	"github.com/reliant-labs/ranger/pkg/config"
 )
 
 // Deps holds dependencies for the assignments service. Composition

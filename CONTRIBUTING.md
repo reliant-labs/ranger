@@ -49,6 +49,7 @@ only means you'll find out about issues a bit later.
 | ---------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
 | `pkg/keyspace`, `pkg/balancer`, `pkg/routing`, `pkg/rangelet`, `pkg/rangerclient`  | The public library: data model, balancers, SDK. No database, no server.                |
 | `internal/assigner`, `internal/distributor`, `internal/handlers`, `internal/store` | The control plane (`ranger server`).                                                   |
+| `internal/config`, `internal/middleware`                                           | Forge's generated config loader and server middleware. Not public API.                 |
 | `proto/`, `gen/`                                                                   | The wire API, and the code generated from it. **Never edit `gen/` or any `*_gen.go`.** |
 | `db/migrations/`                                                                   | The schema.                                                                            |
 | `examples/`                                                                        | Runnable examples, built and tested with everything else.                              |

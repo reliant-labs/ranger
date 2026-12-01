@@ -12,8 +12,8 @@ import (
 
 	sharedv1 "github.com/reliant-labs/ranger/gen/shared/v1"
 	"github.com/reliant-labs/ranger/internal/handlers/access"
+	"github.com/reliant-labs/ranger/internal/middleware"
 	"github.com/reliant-labs/ranger/internal/store"
-	"github.com/reliant-labs/ranger/pkg/middleware"
 )
 
 const jobID = "job-1"

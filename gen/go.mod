@@ -14,6 +14,6 @@ require (
 	// module requires. (Maintainers building against unpublished forge/pkg
 	// bridge both modules with a gitignored go.work — never a committed
 	// replace.)
-	github.com/reliant-labs/forge v1.18.1
+	github.com/reliant-labs/forge v1.21.0
 	google.golang.org/protobuf v1.36.12
 )

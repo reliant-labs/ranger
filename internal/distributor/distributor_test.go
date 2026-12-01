@@ -15,8 +15,8 @@ import (
 	"github.com/reliant-labs/forge/pkg/testkit"
 
 	sharedv1 "github.com/reliant-labs/ranger/gen/shared/v1"
+	"github.com/reliant-labs/ranger/internal/config"
 	"github.com/reliant-labs/ranger/internal/store"
-	"github.com/reliant-labs/ranger/pkg/config"
 )
 
 const wait = 5 * time.Second

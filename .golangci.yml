@@ -193,7 +193,7 @@ linters:
       # Typed-config guardrail (forge.yaml: config.enforce_typed_access).
       # Steers humans and LLMs away from reading the environment directly and
       # toward forge's generated, dependency-injected typed config object.
-      # The allowlisted loader package (pkg/config) is excluded under
+      # The allowlisted loader package (internal/config) is excluded under
       # `exclusions.rules` below.
       # ADVISORY mode. forbidigo is deliberately ABSENT from `linters.enable`
       # above, so a plain `golangci-lint run` — the command CI invokes
@@ -212,7 +212,7 @@ linters:
             Read configuration from the injected forge config object, not the
             environment directly. Declare new settings in
             proto/<project>/config/v1/*.proto with the (forge.v1.config) annotation, then
-            run `forge generate` — forge produces a typed loader (pkg/config),
+            run `forge generate` — forge produces a typed loader (internal/config),
             fails fast when a required value is missing, and wires secrets
             automatically. To opt out: add //nolint:forbidigo on this line, or
             set config.enforce_typed_access to warn/off in forge.yaml.
@@ -221,7 +221,7 @@ linters:
             Read configuration from the injected forge config object, not the
             environment directly. Declare new settings in
             proto/<project>/config/v1/*.proto with the (forge.v1.config) annotation, then
-            run `forge generate` — forge produces a typed loader (pkg/config),
+            run `forge generate` — forge produces a typed loader (internal/config),
             fails fast when a required value is missing, and wires secrets
             automatically. To opt out: add //nolint:forbidigo on this line, or
             set config.enforce_typed_access to warn/off in forge.yaml.
@@ -230,7 +230,7 @@ linters:
             Read configuration from the injected forge config object, not the
             environment directly. Declare new settings in
             proto/<project>/config/v1/*.proto with the (forge.v1.config) annotation, then
-            run `forge generate` — forge produces a typed loader (pkg/config),
+            run `forge generate` — forge produces a typed loader (internal/config),
             fails fast when a required value is missing, and wires secrets
             automatically. To opt out: add //nolint:forbidigo on this line, or
             set config.enforce_typed_access to warn/off in forge.yaml.
@@ -274,7 +274,7 @@ linters:
       # The generated config loader is the ONE package allowed to read the
       # environment directly (os.Getenv / os.LookupEnv); the typed-access
       # guardrail allowlists it so the loader itself is not flagged.
-      - path: ^pkg/config/
+      - path: ^internal/config/
         linters:
           - forbidigo
 

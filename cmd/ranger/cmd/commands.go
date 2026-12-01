@@ -17,8 +17,8 @@ import (
 	"github.com/reliant-labs/forge/pkg/cmdkit"
 	"github.com/reliant-labs/forge/pkg/orm"
 
+	"github.com/reliant-labs/ranger/internal/config"
 	"github.com/reliant-labs/ranger/internal/store"
-	"github.com/reliant-labs/ranger/pkg/config"
 )
 
 // userCommands returns the top-level subcommands besides the server roots

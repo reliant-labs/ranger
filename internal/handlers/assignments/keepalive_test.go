@@ -6,7 +6,7 @@ import (
 
 	"google.golang.org/protobuf/types/known/durationpb"
 
-	"github.com/reliant-labs/ranger/pkg/config"
+	"github.com/reliant-labs/ranger/internal/config"
 )
 
 func TestKeepaliveInterval(t *testing.T) {

@@ -2,7 +2,7 @@
 //
 //   - SetupAuth — admin bearer tokens (JWTs) from the issuer the jwt_*
 //     config fields name. The UserAuth provider (providers.go) threads the
-//     authenticator it returns into the auth interceptor (pkg/middleware
+//     authenticator it returns into the auth interceptor (internal/middleware
 //     AuthDeps.Validate), so a server that cannot authenticate refuses to
 //     start.
 //   - APIKeyValidator — API keys (`ranger apikey create`). The UserAuth
@@ -18,8 +18,8 @@ import (
 	"github.com/reliant-labs/forge/pkg/auth"
 	"github.com/reliant-labs/forge/pkg/oauth2"
 
+	"github.com/reliant-labs/ranger/internal/config"
 	"github.com/reliant-labs/ranger/internal/store"
-	"github.com/reliant-labs/ranger/pkg/config"
 )
 
 // discoveryTimeout bounds the one OIDC discovery request SetupAuth makes at

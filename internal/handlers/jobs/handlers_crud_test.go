@@ -14,7 +14,7 @@ import (
 
 	pb "github.com/reliant-labs/ranger/gen/services/jobs/v1"
 	jobs "github.com/reliant-labs/ranger/internal/handlers/jobs"
-	"github.com/reliant-labs/ranger/pkg/middleware"
+	"github.com/reliant-labs/ranger/internal/middleware"
 )
 
 // crudTestDB returns a fresh database cloned from the template the project's
