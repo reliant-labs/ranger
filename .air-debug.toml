@@ -20,8 +20,7 @@ tmp_dir = "tmp"
   exclude_regex = ["_test\\.go$"]
   exclude_unchanged = false
   follow_symlink = false
-  # ENVIRONMENT=development: see .air.toml. A debug session hits the same wall
-  # — the server refuses its own frontend's preflight without it.
+  # ENVIRONMENT=development: see .air.toml.
   # dlv listens on loopback only (its API runs arbitrary code in the server)
   # and --continue lets the server serve at once instead of sitting halted at
   # its entry point. Drive it with `forge debug connect 127.0.0.1:2345`.

@@ -110,16 +110,12 @@ const (
 // Selection is by ANNOTATION, never by message name — renaming AdminConfig
 // does not re-point it at a different binary.
 type AppConfig struct {
-	state                protoimpl.MessageState `protogen:"open.v1"`
-	Port                 int32                  `protobuf:"varint,1,opt,name=port,proto3" json:"port,omitempty"`
-	LogLevel             string                 `protobuf:"bytes,2,opt,name=log_level,json=logLevel,proto3" json:"log_level,omitempty"`
-	DatabaseUrl          string                 `protobuf:"bytes,3,opt,name=database_url,json=databaseUrl,proto3" json:"database_url,omitempty"`
-	CorsOrigins          string                 `protobuf:"bytes,4,opt,name=cors_origins,json=corsOrigins,proto3" json:"cors_origins,omitempty"`
-	CorsAllowCredentials bool                   `protobuf:"varint,15,opt,name=cors_allow_credentials,json=corsAllowCredentials,proto3" json:"cors_allow_credentials,omitempty"`
-	CorsAllowHeaders     string                 `protobuf:"bytes,38,opt,name=cors_allow_headers,json=corsAllowHeaders,proto3" json:"cors_allow_headers,omitempty"`
-	CorsExposeHeaders    string                 `protobuf:"bytes,39,opt,name=cors_expose_headers,json=corsExposeHeaders,proto3" json:"cors_expose_headers,omitempty"`
-	TlsCertPath          string                 `protobuf:"bytes,16,opt,name=tls_cert_path,json=tlsCertPath,proto3" json:"tls_cert_path,omitempty"`
-	TlsKeyPath           string                 `protobuf:"bytes,17,opt,name=tls_key_path,json=tlsKeyPath,proto3" json:"tls_key_path,omitempty"`
+	state       protoimpl.MessageState `protogen:"open.v1"`
+	Port        int32                  `protobuf:"varint,1,opt,name=port,proto3" json:"port,omitempty"`
+	LogLevel    string                 `protobuf:"bytes,2,opt,name=log_level,json=logLevel,proto3" json:"log_level,omitempty"`
+	DatabaseUrl string                 `protobuf:"bytes,3,opt,name=database_url,json=databaseUrl,proto3" json:"database_url,omitempty"`
+	TlsCertPath string                 `protobuf:"bytes,16,opt,name=tls_cert_path,json=tlsCertPath,proto3" json:"tls_cert_path,omitempty"`
+	TlsKeyPath  string                 `protobuf:"bytes,17,opt,name=tls_key_path,json=tlsKeyPath,proto3" json:"tls_key_path,omitempty"`
 	// Duration-shaped fields are declared as google.protobuf.Duration, so the
 	// config object IS the proto type with native *durationpb.Duration values
 	// (consume via .AsDuration()). The descriptor-driven loader parses a Go
@@ -191,18 +187,6 @@ type AppConfig struct {
 	JwtAudience           string               `protobuf:"bytes,27,opt,name=jwt_audience,json=jwtAudience,proto3" json:"jwt_audience,omitempty"`
 	JwtJwksUrl            string               `protobuf:"bytes,28,opt,name=jwt_jwks_url,json=jwtJwksUrl,proto3" json:"jwt_jwks_url,omitempty"`
 	JwtSecret             string               `protobuf:"bytes,29,opt,name=jwt_secret,json=jwtSecret,proto3" json:"jwt_secret,omitempty"`
-	OidcClientId          string               `protobuf:"bytes,30,opt,name=oidc_client_id,json=oidcClientId,proto3" json:"oidc_client_id,omitempty"`
-	OidcRedirectUri       string               `protobuf:"bytes,31,opt,name=oidc_redirect_uri,json=oidcRedirectUri,proto3" json:"oidc_redirect_uri,omitempty"`
-	OidcScopes            string               `protobuf:"bytes,32,opt,name=oidc_scopes,json=oidcScopes,proto3" json:"oidc_scopes,omitempty"`
-	IdpLoginUri           string               `protobuf:"bytes,33,opt,name=idp_login_uri,json=idpLoginUri,proto3" json:"idp_login_uri,omitempty"`
-	IdpBase               string               `protobuf:"bytes,34,opt,name=idp_base,json=idpBase,proto3" json:"idp_base,omitempty"`
-	IdpHost               string               `protobuf:"bytes,35,opt,name=idp_host,json=idpHost,proto3" json:"idp_host,omitempty"`
-	IdpBrokerToken        string               `protobuf:"bytes,36,opt,name=idp_broker_token,json=idpBrokerToken,proto3" json:"idp_broker_token,omitempty"`
-	IdpBrokerTokenFile    string               `protobuf:"bytes,41,opt,name=idp_broker_token_file,json=idpBrokerTokenFile,proto3" json:"idp_broker_token_file,omitempty"`
-	IdpLoginPolicy        string               `protobuf:"bytes,49,opt,name=idp_login_policy,json=idpLoginPolicy,proto3" json:"idp_login_policy,omitempty"`
-	TrustedProxyHops      int32                `protobuf:"varint,50,opt,name=trusted_proxy_hops,json=trustedProxyHops,proto3" json:"trusted_proxy_hops,omitempty"`
-	AuthSelfSignup        bool                 `protobuf:"varint,48,opt,name=auth_self_signup,json=authSelfSignup,proto3" json:"auth_self_signup,omitempty"`
-	HandoffRedirects      string               `protobuf:"bytes,51,opt,name=handoff_redirects,json=handoffRedirects,proto3" json:"handoff_redirects,omitempty"`
 	JwtRolesClaim         string               `protobuf:"bytes,42,opt,name=jwt_roles_claim,json=jwtRolesClaim,proto3" json:"jwt_roles_claim,omitempty"`
 	JwtJwksSnapshotFile   string               `protobuf:"bytes,43,opt,name=jwt_jwks_snapshot_file,json=jwtJwksSnapshotFile,proto3" json:"jwt_jwks_snapshot_file,omitempty"`
 	JwtJwksSnapshot       string               `protobuf:"bytes,44,opt,name=jwt_jwks_snapshot,json=jwtJwksSnapshot,proto3" json:"jwt_jwks_snapshot,omitempty"`
@@ -263,34 +247,6 @@ func (x *AppConfig) GetLogLevel() string {
 func (x *AppConfig) GetDatabaseUrl() string {
 	if x != nil {
 		return x.DatabaseUrl
-	}
-	return ""
-}
-
-func (x *AppConfig) GetCorsOrigins() string {
-	if x != nil {
-		return x.CorsOrigins
-	}
-	return ""
-}
-
-func (x *AppConfig) GetCorsAllowCredentials() bool {
-	if x != nil {
-		return x.CorsAllowCredentials
-	}
-	return false
-}
-
-func (x *AppConfig) GetCorsAllowHeaders() string {
-	if x != nil {
-		return x.CorsAllowHeaders
-	}
-	return ""
-}
-
-func (x *AppConfig) GetCorsExposeHeaders() string {
-	if x != nil {
-		return x.CorsExposeHeaders
 	}
 	return ""
 }
@@ -480,90 +436,6 @@ func (x *AppConfig) GetJwtJwksUrl() string {
 func (x *AppConfig) GetJwtSecret() string {
 	if x != nil {
 		return x.JwtSecret
-	}
-	return ""
-}
-
-func (x *AppConfig) GetOidcClientId() string {
-	if x != nil {
-		return x.OidcClientId
-	}
-	return ""
-}
-
-func (x *AppConfig) GetOidcRedirectUri() string {
-	if x != nil {
-		return x.OidcRedirectUri
-	}
-	return ""
-}
-
-func (x *AppConfig) GetOidcScopes() string {
-	if x != nil {
-		return x.OidcScopes
-	}
-	return ""
-}
-
-func (x *AppConfig) GetIdpLoginUri() string {
-	if x != nil {
-		return x.IdpLoginUri
-	}
-	return ""
-}
-
-func (x *AppConfig) GetIdpBase() string {
-	if x != nil {
-		return x.IdpBase
-	}
-	return ""
-}
-
-func (x *AppConfig) GetIdpHost() string {
-	if x != nil {
-		return x.IdpHost
-	}
-	return ""
-}
-
-func (x *AppConfig) GetIdpBrokerToken() string {
-	if x != nil {
-		return x.IdpBrokerToken
-	}
-	return ""
-}
-
-func (x *AppConfig) GetIdpBrokerTokenFile() string {
-	if x != nil {
-		return x.IdpBrokerTokenFile
-	}
-	return ""
-}
-
-func (x *AppConfig) GetIdpLoginPolicy() string {
-	if x != nil {
-		return x.IdpLoginPolicy
-	}
-	return ""
-}
-
-func (x *AppConfig) GetTrustedProxyHops() int32 {
-	if x != nil {
-		return x.TrustedProxyHops
-	}
-	return 0
-}
-
-func (x *AppConfig) GetAuthSelfSignup() bool {
-	if x != nil {
-		return x.AuthSelfSignup
-	}
-	return false
-}
-
-func (x *AppConfig) GetHandoffRedirects() string {
-	if x != nil {
-		return x.HandoffRedirects
 	}
 	return ""
 }
@@ -1149,22 +1021,14 @@ var File_ranger_config_v1_config_proto protoreflect.FileDescriptor
 
 const file_ranger_config_v1_config_proto_rawDesc = "" +
 	"\n" +
-	"\x1dranger/config/v1/config.proto\x12\x10ranger.config.v1\x1a\x14forge/v1/forge.proto\x1a\x1egoogle/protobuf/duration.proto\"\x86\xb1\x01\n" +
+	"\x1dranger/config/v1/config.proto\x12\x10ranger.config.v1\x1a\x14forge/v1/forge.proto\x1a\x1egoogle/protobuf/duration.proto\"\x96c\n" +
 	"\tAppConfig\x12<\n" +
 	"\x04port\x18\x01 \x01(\x05B(\x82\xce\x18$\n" +
 	"\x04PORT\x12\x04port\x1a\x048080*\x10HTTP server portR\x04port\x12c\n" +
 	"\tlog_level\x18\x02 \x01(\tBF\x82\xce\x18B\n" +
 	"\tLOG_LEVEL\x12\tlog-level\x1a\x04info*$Log level (debug, info, warn, error)R\blogLevel\x12\xf4\x04\n" +
 	"\fdatabase_url\x18\x03 \x01(\tB\xd0\x04\x82\xce\x18\xcb\x04\n" +
-	"\fDATABASE_URL\x12\fdatabase-url \x01*\xa8\x04PostgreSQL connection string. SENSITIVE — it embeds the database password, so it is NEVER an inline value in a rendered manifest: the deploy projection binds it to valueFrom.secretKeyRef (the project's <name>-secrets Secret, key database_url) in every environment. Values come from the env's secret provider (dev: the gitignored secrets/dev/ store, from which forge renders the Secret for local clusters; staging/prod: an out-of-band Secret forge never sees). Required: the server refuses to start without it (config.checkRequired fires before bind).0\x01R\vdatabaseUrl\x12\x9a\x04\n" +
-	"\fcors_origins\x18\x04 \x01(\tB\xf6\x03\x82\xce\x18\xf1\x03\n" +
-	"\fCORS_ORIGINS\x12\fcors-origins*\xd0\x03Comma-separated list of allowed CORS origins, applied in every DEPLOYED environment — empty there means no CORS layer at all. Leave it empty for local development: ENVIRONMENT=development already runs an origin-reflecting dev policy that ignores this list, so a scaffolded frontend needs nothing set here. The CONFIG_FIELD_ROLE_CORS_ORIGINS annotation — not this field's name — is what makes config.Validate reject a wildcard ('*') combined with credentials.@\x04R\vcorsOrigins\x12\xe8\x02\n" +
-	"\x16cors_allow_credentials\x18\x0f \x01(\bB\xb1\x02\x82\xce\x18\xac\x02\n" +
-	"\x16CORS_ALLOW_CREDENTIALS\x12\x16cors-allow-credentials\x1a\x05false*\xf0\x01Set Access-Control-Allow-Credentials: true on CORS responses. MUST NOT be combined with a wildcard origin ('*') — that combination is spec-invalid and config.Validate rejects it at startup (via the CORS role annotations, not field names).@\x05R\x14corsAllowCredentials\x12\xab\x04\n" +
-	"\x12cors_allow_headers\x18& \x01(\tB\xfc\x03\x82\xce\x18\xf7\x03\n" +
-	"\x12CORS_ALLOW_HEADERS\x12\x12cors-allow-headers*\xcc\x03Comma-separated request headers a browser client may send cross-origin, ADDED to forge's defaults (Content-Type, Connect-Protocol-Version, Connect-Timeout-Ms, Authorization, Traceparent, Tracestate, Baggage, X-Request-Id, Forge-Via). The CORS preflight is answered before any other middleware runs, so a header the web client attaches that is not listed here makes the browser refuse every RPC. Applies in development too, so dev refuses what production would.R\x10corsAllowHeaders\x12\xed\x02\n" +
-	"\x13cors_expose_headers\x18' \x01(\tB\xbc\x02\x82\xce\x18\xb7\x02\n" +
-	"\x13CORS_EXPOSE_HEADERS\x12\x13cors-expose-headers*\x8a\x02Comma-separated response headers a browser client may READ cross-origin, ADDED to forge's defaults (Connect-Protocol-Version, x-forge-error-reason). A header the client reads that is not exposed is hidden by the browser, and the code keyed on it silently never runs.R\x11corsExposeHeaders\x12\xca\x02\n" +
+	"\fDATABASE_URL\x12\fdatabase-url \x01*\xa8\x04PostgreSQL connection string. SENSITIVE — it embeds the database password, so it is NEVER an inline value in a rendered manifest: the deploy projection binds it to valueFrom.secretKeyRef (the project's <name>-secrets Secret, key database_url) in every environment. Values come from the env's secret provider (dev: the gitignored secrets/dev/ store, from which forge renders the Secret for local clusters; staging/prod: an out-of-band Secret forge never sees). Required: the server refuses to start without it (config.checkRequired fires before bind).0\x01R\vdatabaseUrl\x12\xca\x02\n" +
 	"\rtls_cert_path\x18\x10 \x01(\tB\xa5\x02\x82\xce\x18\xa0\x02\n" +
 	"\rTLS_CERT_PATH\x12\rtls-cert-path*\xfd\x01Path to the TLS certificate (PEM). When both this and TLS_KEY_PATH are set, the server listens over HTTPS; otherwise it serves plaintext. config.Validate enforces both-or-neither (via the TLS role annotations); setting only one is a configuration error.@\x02R\vtlsCertPath\x12{\n" +
 	"\ftls_key_path\x18\x11 \x01(\tBY\x82\xce\x18U\n" +
@@ -1182,10 +1046,10 @@ const file_ranger_config_v1_config_proto_rawDesc = "" +
 	"\x19log_success_sample_window\x18% \x01(\v2\x19.google.protobuf.DurationB\x83\x04\x82\xce\x18\xfe\x03\n" +
 	"\x19LOG_SUCCESS_SAMPLE_WINDOW\x12\x19log-success-sample-window\x1a\x020s*\xc1\x03Success-log sampling window for RPCs (Go duration). 0s, the default, logs every successful RPC. A positive window logs at most one success per RPC procedure per window — the first, then one carrying suppressed=<n>, the successes it stands for — so volume is bounded by the number of procedures, not by traffic. Failures and successes slower than 1s are always logged. serve.go passes it to the logging interceptor as observe.WithSuccessSampling.R\x16logSuccessSampleWindow\x12n\n" +
 	"\fauto_migrate\x18\x05 \x01(\bBK\x82\xce\x18G\n" +
-	"\fAUTO_MIGRATE\x12\fauto-migrate\x1a\x05false*\"Run database migrations on startupR\vautoMigrate\x12\xab\x05\n" +
-	"\venvironment\x18\x06 \x01(\tB\x88\x05\x82\xce\x18\x83\x05\n" +
+	"\fAUTO_MIGRATE\x12\fauto-migrate\x1a\x05false*\"Run database migrations on startupR\vautoMigrate\x12\xc3\x05\n" +
+	"\venvironment\x18\x06 \x01(\tB\xa0\x05\x82\xce\x18\x9b\x05\n" +
 	"\vENVIRONMENT\x12\venvironment\x1a\n" +
-	"production*\xd8\x04Runtime environment (production, development). Exactly \"development\" (not \"dev\", not \"Development\") relaxes two things, and nothing else: CORS runs with an origin-reflecting allow-all policy even when CORS_ORIGINS is empty, so this app's own browser frontend reaches its API with no manual step; and HSTS is not emitted. Every other value — including unset — is a deployed environment and stays closed. NEVER use development in production. The CONFIG_FIELD_ROLE_MODE annotation — NOT this field's name — is what makes config.Mode() read it; rename freely, the behavior follows the annotation.@\x01R\venvironment\x12\xa9\x01\n" +
+	"production*\xf0\x04Runtime environment (production, development). Exactly \"development\" (not \"dev\", not \"Development\") relaxes two things, and nothing else: HSTS is not emitted, and an undeclared metric attribute panics instead of being dropped, so the mistake surfaces in development. (Ranger sends no CORS headers in any environment: it has no browser clients.) Every other value — including unset — is a deployed environment and stays closed. NEVER use development in production. The CONFIG_FIELD_ROLE_MODE annotation — NOT this field's name — is what makes config.Mode() read it; rename freely, the behavior follows the annotation.@\x01R\venvironment\x12\xa9\x01\n" +
 	"\x0erate_limit_rps\x18\a \x01(\x05B\x82\x01\x82\xce\x18~\n" +
 	"\x0eRATE_LIMIT_RPS\x12\x0erate-limit-rps\x1a\x03100*WPer-key request rate limit (requests per second). 0 or negative disables rate limiting.R\frateLimitRps\x12\x92\x01\n" +
 	"\x10rate_limit_burst\x18\b \x01(\x05Bh\x82\xce\x18d\n" +
@@ -1234,32 +1098,7 @@ const file_ranger_config_v1_config_proto_rawDesc = "" +
 	"jwt_secret\x18\x1d \x01(\tB\xb5\x04\x82\xce\x18\xb0\x04\n" +
 	"\n" +
 	"JWT_SECRET\x12\n" +
-	"jwt-secret*\x93\x04The static signing key: an HS* SHARED SECRET, or a PEM-encoded RS*/ES* PUBLIC key. SENSITIVE — an HS* value verifies AND mints, so it is never an inline manifest value: the deploy projection binds it to valueFrom.secretKeyRef in every environment (dev: the gitignored secrets/dev/ store; staging/prod: an out-of-band Secret forge never sees). Leave it empty when jwt_jwks_url is set. Empty in both means the service can verify nothing and every credential it is shown is rejected — which is the correct closed state, not a bug.0\x01R\tjwtSecret\x12\xfa\x04\n" +
-	"\x0eoidc_client_id\x18\x1e \x01(\tB\xd3\x04\x82\xce\x18\xce\x04\n" +
-	"\x0eOIDC_CLIENT_ID\x12\x0eoidc-client-id*\xab\x04The OIDC client (application) ID of the browser client, as registered with the issuer. NOT a secret and deliberately NOT `sensitive`: it ships inside the JS bundle and travels in the query string of every authorization request, so it is public by construction. Binding it to a secretKeyRef would claim a confidentiality it does not have and demand a Secret entry to boot. It is an IDENTIFIER, not a credential — a caller who knows it still cannot obtain a token, because PKCE requires the code verifier and the issuer requires a registered redirect URI.R\foidcClientId\x12\xce\x06\n" +
-	"\x11oidc_redirect_uri\x18\x1f \x01(\tB\xa1\x06\x82\xce\x18\x9c\x06\n" +
-	"\x11OIDC_REDIRECT_URI\x12\x11oidc-redirect-uri*\xf3\x05Where the issuer sends the user agent back with the authorization code (e.g. http://localhost:8081/callback in dev). It must match a redirect URI registered with the issuer EXACTLY — the comparison is literal, so a trailing slash or an unexpected port is a login rejected after the user has already typed a password. This is a security control, not a routing detail: the registered-URI allow-list is what stops an attacker redirecting a code to a host they own. The scaffolded DEV IdP is the one exception, and only because it is local: its app runs in dev mode, where the registered URI is matched as a glob, so forge registers http://localhost:*/auth/callback and a dev frontend keeps its kernel-assigned port. Never carry a wildcard to a real issuer.R\x0foidcRedirectUri\x12\xd8\a\n" +
-	"\voidc_scopes\x18  \x01(\tB\xb6\a\x82\xce\x18\xb1\a\n" +
-	"\vOIDC_SCOPES\x12\voidc-scopes\x1a#openid,profile,email,offline_access*\xef\x06Comma-separated scopes to request in the authorization request. `openid` is what makes the request OIDC rather than bare OAuth 2.0 and must be present. `offline_access` is what earns a refresh token, and without it the access token simply dies after its hour and signs the user out mid-session — so it is a default, not an add-on. Note that the scope ALONE is not enough: OIDC Core §11 requires `prompt=consent` alongside it, and a server that does not see the prompt drops the scope SILENTLY (no error, no refresh token). The frontend derives that prompt from these scopes, so the two cannot drift; see promptFor() in src/lib/auth/oidc-provider.ts. Drop `offline_access` if you want sessions to end hard at token expiry. Comma-separated here because that is how this config system carries lists; the flow joins them with SPACES, which is what RFC 6749 §3.3 puts on the wire.R\n" +
-	"oidcScopes\x12\xe1\x05\n" +
-	"\ridp_login_uri\x18! \x01(\tB\xbc\x05\x82\xce\x18\xb7\x05\n" +
-	"\rIDP_LOGIN_URI\x12\ridp-login-uri*\x96\x05The app's OWN sign-in route (e.g. http://localhost:3000/auth/login). Set it to run the API-only sign-in flow, where the issuer redirects the authorization request back into this app instead of rendering its own login pages; the managed identity converges the issuer's login-UI setting to this value. EMPTY (the default) keeps the issuer-hosted login pages, which is the standard OIDC redirect flow and needs no extra credential. Setting this ALSO changes the shape of the auth request the issuer mints (v2 rather than v1), which is what the finalize call requires — so it is not a cosmetic redirect target, it is the switch that makes the whole flow available.R\vidpLoginUri\x12\x85\x03\n" +
-	"\bidp_base\x18\" \x01(\tB\xe9\x02\x82\xce\x18\xe4\x02\n" +
-	"\bIDP_BASE\x12\bidp-base*\xcd\x02The issuer origin the SERVER dials for the session and finalize calls. Often differs from the browser-facing issuer URL: a server inside a cluster or compose network reaches the IdP by service DNS, while the browser reaches it by a published address. Only read by the login broker; the token validator uses jwt_issuer / jwt_jwks_url.R\aidpBase\x12\x88\x04\n" +
-	"\bidp_host\x18# \x01(\tB\xec\x03\x82\xce\x18\xe7\x03\n" +
-	"\bIDP_HOST\x12\bidp-host*\xd0\x03Host header to present when idp_base differs from the address the issuer instance is REGISTERED under. An issuer that hosts several instances resolves which one a request belongs to from this header, not from the socket it arrived on — so a server dialing an in-network address gets `Instance not found` on an otherwise valid, correctly authenticated request unless this names the browser-facing host. Leave empty when idp_base already names the registered host.R\aidpHost\x12\xdf\x05\n" +
-	"\x10idp_broker_token\x18$ \x01(\tB\xb4\x05\x82\xce\x18\xaf\x05\n" +
-	"\x10IDP_BROKER_TOKEN\x12\x10idp-broker-token*\x86\x05The login broker's service-account token. SENSITIVE and HIGHLY PRIVILEGED: it holds the issuer's login-client role, which can complete an authorization request for ANY user in the instance, so a leak is an impersonation capability rather than a data exposure. Provisioned by `auth idp-provision` as a DEDICATED account, separate from the provisioning credential, so the login path and the deploy path have independent blast radii and can be rotated separately. The deploy projection binds it to valueFrom.secretKeyRef in every environment; it must never appear in a frontend bundle or a build environment. Required only when idp_login_uri is set.0\x01R\x0eidpBrokerToken\x12\xce\x04\n" +
-	"\x15idp_broker_token_file\x18) \x01(\tB\x9a\x04\x82\xce\x18\x95\x04\n" +
-	"\x15IDP_BROKER_TOKEN_FILE\x12\x15idp-broker-token-file*\xe4\x03Path to a file holding the login broker's token, read on every use so the issuer-side credential can rotate WITHOUT a restart (a mounted Secret volume updates in place). Takes precedence over idp_broker_token while the file yields a token; idp_broker_token stays supported and is the fallback. A missing or empty file never stops the app: the last token read keeps being used and a warning is logged. The path is not a secret, so this field is not sensitive — the file's content is.R\x12idpBrokerTokenFile\x12\x87\a\n" +
-	"\x10idp_login_policy\x181 \x01(\tB\xdc\x06\x82\xce\x18\xd7\x06\n" +
-	"\x10IDP_LOGIN_POLICY\x12\x10idp-login-policy*\xae\x06The LOGIN_POLICY document (JSON, version 1) the login broker enforces: the signup mode (invite, open, domain) and its domains and role, the first-factor methods (password, passkey, magic_link), the passkey relying-party id, the social providers with their issuer ids, the mail state, whether a session requires a verified address, and the password complexity. Delivered by the identity converge from forge.ManagedIdentity; do not write it by hand. EMPTY keeps the legacy policy (password only; sign-up in development or with auth_self_signup). When PRESENT it is the only source, and auth_self_signup is ignored. Malformed or an unknown version also yields the legacy policy, logged at ERROR: the broker fails closed to what it served before. Marked sensitive because it names the instance's identity-provider ids.0\x01R\x0eidpLoginPolicy\x12\x94\x05\n" +
-	"\x12trusted_proxy_hops\x182 \x01(\x05B\xe5\x04\x82\xce\x18\xe0\x04\n" +
-	"\x12TRUSTED_PROXY_HOPS\x12\x12trusted-proxy-hops\x1a\x010*\xb2\x04How many trusted reverse proxies in front of this server each append the address they received a request from to X-Forwarded-For. The login broker's per-client rate limits key on the Nth address from the right (the client as the outermost trusted proxy saw it); entries left of it are the client's to forge and are ignored. 0 (the default) ignores the header and uses the connection's peer, which behind a proxy makes every per-client budget one shared budget. Set it to exactly the number of proxies that append: one too many lets a client pick its own address.R\x10trustedProxyHops\x12\xda\x05\n" +
-	"\x10auth_self_signup\x180 \x01(\bB\xaf\x05\x82\xce\x18\xaa\x05\n" +
-	"\x10AUTH_SELF_SIGNUP\x12\x10auth-self-signup\x1a\x05false*\xfc\x04Serve public sign-up (POST /auth/register) in a deployed environment; development always serves it. OFF by default, so a deployed app is invite-only until it opts in. A self-registered account's email is UNVERIFIED — the person typed it, and is signed in before proving it — so before setting this, make every invitation, membership or record the app binds to a user BY EMAIL require the address verified (devidp.User.EmailVerified via FindUserByID); otherwise registering someone else's address claims what was waiting for them. The sign-in screen offers \"Create an account\" only when this deployment serves it (GET /auth/options).R\x0eauthSelfSignup\x12\xce\x05\n" +
-	"\x11handoff_redirects\x183 \x01(\tB\xa0\x05\x82\xce\x18\x9b\x05\n" +
-	"\x11HANDOFF_REDIRECTS\x12\x11handoff-redirects*\xf2\x04Comma-separated allowlist of the redirect URIs a sign-in handoff may send a one-time code to (POST /auth/handoff/start). Each entry is EXACT: https://<sibling host>/<path> (redeems into a session cookie on that host), http://127.0.0.1/<path> or http://[::1]/<path> (a desktop app's loopback listener; any port matches, RFC 8252), or a private-use scheme with a dot (com.example.app:/cb). Wildcards, fragments, queries, http off loopback and 'localhost' are refused, and one bad entry turns the handoff off (logged at ERROR). EMPTY (the default) serves no handoff routes. Needs server-side sessions and the auth_handoffs table.R\x10handoffRedirects\x12\xe2\x05\n" +
+	"jwt-secret*\x93\x04The static signing key: an HS* SHARED SECRET, or a PEM-encoded RS*/ES* PUBLIC key. SENSITIVE — an HS* value verifies AND mints, so it is never an inline manifest value: the deploy projection binds it to valueFrom.secretKeyRef in every environment (dev: the gitignored secrets/dev/ store; staging/prod: an out-of-band Secret forge never sees). Leave it empty when jwt_jwks_url is set. Empty in both means the service can verify nothing and every credential it is shown is rejected — which is the correct closed state, not a bug.0\x01R\tjwtSecret\x12\xe2\x05\n" +
 	"\x0fjwt_roles_claim\x18* \x01(\tB\xb9\x05\x82\xce\x18\xb4\x05\n" +
 	"\x0fJWT_ROLES_CLAIM\x12\x0fjwt-roles-claim\x1a\x04auto*\x89\x05The token claim Claims.Roles is read from. `auto` (the default) reads the flat `roles` array that Clerk, Auth0, Firebase and most issuers emit, and, when a token has none, Zitadel's `urn:zitadel:iam:org:project:<jwt_audience>:roles` map (role -> {orgId: domain}; the map's keys become the roles). With jwt_audience unset, auto merges the roles of every Zitadel project in the token — set jwt_audience so a role in another project cannot pass as one in this one. Name a claim to read exactly that one: a flat array, a space or comma separated string, or a role map. When roles came from a map and there is exactly one, Claims.Role is set to it too.R\rjwtRolesClaim\x12\xd6\x06\n" +
 	"\x16jwt_jwks_snapshot_file\x18+ \x01(\tB\xa0\x06\x82\xce\x18\x9b\x06\n" +
@@ -1268,7 +1107,7 @@ const file_ranger_config_v1_config_proto_rawDesc = "" +
 	"\x11JWT_JWKS_SNAPSHOT\x12\x11jwt-jwks-snapshot*\x95\x03The same JWKS snapshot as jwt_jwks_snapshot_file, delivered inline as a config value — the shape the secret store (a ManagedSecret / ControlPlaneSecret) carries. Marked sensitive only so it rides the secret path instead of being inlined into a manifest; the keys in it are PUBLIC. It needs `delivered_at`, because an inline value has no file mtime to date it by. If both are set the newer snapshot wins.0\x01R\x0fjwtJwksSnapshot\x12\x84\x04\n" +
 	"\x19jwt_jwks_snapshot_max_age\x18- \x01(\v2\x19.google.protobuf.DurationB\xae\x03\x82\xce\x18\xa9\x03\n" +
 	"\x19JWT_JWKS_SNAPSHOT_MAX_AGE\x12\x19jwt-jwks-snapshot-max-age\x1a\x04168h*\xea\x02How old a JWKS snapshot's `delivered_at` may be and still be trusted (Go duration; default 7 days). JWKS keys carry no expiry of their own, so this is the bound on running with last-known keys. Past it the snapshot is ignored: while the issuer is down the server fails closed on every token and keeps retrying, and an unreachable issuer at boot refuses to start.R\x15jwtJwksSnapshotMaxAge\x126\n" +
-	"\x06ranger\x184 \x01(\v2\x1e.ranger.config.v1.RangerConfigR\x06rangerJ\x04\b\x16\x10\x17R\fservice_name\"\xe51\n" +
+	"\x06ranger\x184 \x01(\v2\x1e.ranger.config.v1.RangerConfigR\x06rangerJ\x04\b\x16\x10\x17J\x04\b\x04\x10\x05J\x04\b\x0f\x10\x10J\x04\b\x1e\x10%J\x04\b&\x10'J\x04\b'\x10(J\x04\b)\x10*J\x04\b0\x104R\fservice_nameR\fcors_originsR\x16cors_allow_credentialsR\x12cors_allow_headersR\x13cors_expose_headersR\x0eoidc_client_idR\x11oidc_redirect_uriR\voidc_scopesR\ridp_login_uriR\bidp_baseR\bidp_hostR\x10idp_broker_tokenR\x15idp_broker_token_fileR\x10idp_login_policyR\x12trusted_proxy_hopsR\x10auth_self_signupR\x11handoff_redirects\"\xe51\n" +
 	"\fRangerConfig\x12\xa8\x02\n" +
 	"\x12rebalance_interval\x18\x01 \x01(\v2\x19.google.protobuf.DurationB\xdd\x01\x82\xce\x18\xd8\x01\n" +
 	"\x19RANGER_REBALANCE_INTERVAL\x12\x19ranger-rebalance-interval\x1a\x0360s*\x9a\x01Default interval between load-driven rebalances of a job (JobSpec.rebalance_interval overrides it). Membership changes are handled immediately regardless.R\x11rebalanceInterval\x12\x89\x02\n" +

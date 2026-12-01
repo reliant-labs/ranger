@@ -1,5 +1,3 @@
-// yours: scaffolded once, never touched again — forge will not overwrite this file
-//
 // `ranger metrics schema` — print every metric this binary can emit.
 //
 // The schema is the declared metrics registry (github.com/reliant-labs/forge/

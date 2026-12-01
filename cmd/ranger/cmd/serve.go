@@ -1,5 +1,3 @@
-// yours: scaffolded once, never touched again — forge will not overwrite this file
-//
 // THE PROCESS POLICY — the one every root runs under, and nothing else.
 //
 // What a process RUNS is one root of the composition graph
@@ -25,7 +23,6 @@ import (
 	"fmt"
 	"log/slog"
 	"os/signal"
-	"strings"
 	"syscall"
 
 	_ "github.com/jackc/pgx/v5/stdlib" // registers the "pgx" sql driver for DATABASE_URL
@@ -58,7 +55,7 @@ func runRoot(ctx context.Context, deps Deps, root rootSpec) error {
 	logger := serverkit.NewLogger(skCfg)
 	slog.SetDefault(logger)
 	if skCfg.IsDevelopment() {
-		logger.Warn("running in development mode — permissive edge defaults are enabled (CORS reflects any origin, HSTS off). NEVER set ENVIRONMENT=development in production.")
+		logger.Warn("running in development mode — HSTS is off. NEVER set ENVIRONMENT=development in production.")
 	}
 
 	// SIGINT/SIGTERM begin the stop. The same context is the graph's boot
@@ -148,29 +145,20 @@ func serverkitConfig(cfg *config.Config) (serverkit.Config, error) {
 		// Override with PPROF_ADDR / --pprof-addr; --pprof-addr= turns it off
 		// (an empty PPROF_ADDR is unset, so it keeps the default). A failed
 		// bind is logged and skipped, never fatal.
-		PprofAddr:            cfg.PprofAddr,
-		TLSCertPath:          cfg.TlsCertPath,
-		TLSKeyPath:           cfg.TlsKeyPath,
-		LogFormat:            cfg.LogFormat,
-		Environment:          cfg.Environment,
-		AutoMigrate:          cfg.AutoMigrate,
-		DatabaseURL:          cfg.DatabaseUrl,
-		ReadMaxBytes:         int(cfg.ReadMaxBytes),
-		SendMaxBytes:         int(cfg.SendMaxBytes),
-		SecurityHeaders:      cfg.SecurityHeadersEnabled,
-		CORSAllowCredentials: cfg.CorsAllowCredentials,
+		PprofAddr:       cfg.PprofAddr,
+		TLSCertPath:     cfg.TlsCertPath,
+		TLSKeyPath:      cfg.TlsKeyPath,
+		LogFormat:       cfg.LogFormat,
+		Environment:     cfg.Environment,
+		AutoMigrate:     cfg.AutoMigrate,
+		DatabaseURL:     cfg.DatabaseUrl,
+		ReadMaxBytes:    int(cfg.ReadMaxBytes),
+		SendMaxBytes:    int(cfg.SendMaxBytes),
+		SecurityHeaders: cfg.SecurityHeadersEnabled,
 	}
 
 	if uerr := skCfg.LogLevel.UnmarshalText([]byte(cfg.LogLevel)); uerr != nil {
 		return serverkit.Config{}, fmt.Errorf("invalid log level %q: %w", cfg.LogLevel, uerr)
-	}
-
-	if cfg.CorsOrigins != "" {
-		for _, o := range strings.Split(cfg.CorsOrigins, ",") {
-			if o = strings.TrimSpace(o); o != "" {
-				skCfg.CORSOrigins = append(skCfg.CORSOrigins, o)
-			}
-		}
 	}
 
 	// The probe paths (empty is /healthz, /readyz). The KCL lowering reads

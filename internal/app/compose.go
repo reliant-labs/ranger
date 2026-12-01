@@ -119,22 +119,12 @@ func (g *Graph) newHTTPClient() (*http.Client, error) {
 	return NewHTTPClient(HTTPClientDeps{})
 }
 
-// newSessions constructs the Sessions provider (NewSessions, internal/app/providers.go).
-func (g *Graph) newSessions() (*Sessions, error) {
-	return NewSessions(SessionsDeps{
-		DB:     g.DB(),
-		Config: g.Cfg,
-		Logger: g.Log,
-	})
-}
-
 // newUserAuth constructs the UserAuth provider (NewUserAuth, internal/app/providers.go).
 func (g *Graph) newUserAuth() (*UserAuth, error) {
 	return NewUserAuth(UserAuthDeps{
-		Config:   g.Cfg,
-		DB:       g.DB(),
-		Enrich:   nil, // optional — no provider
-		Sessions: g.Sessions(),
+		Config: g.Cfg,
+		DB:     g.DB(),
+		Enrich: nil, // optional — no provider
 	})
 }
 
@@ -151,13 +141,11 @@ func (g *Graph) newUserChain() (*UserChain, error) {
 // newAPIListener constructs the APIListener provider (NewAPIListener, internal/app/providers.go).
 func (g *Graph) newAPIListener() (*APIListener, error) {
 	return NewAPIListener(APIListenerDeps{
-		Config:    g.Cfg,
 		ServerCfg: g.ServerCfg,
 		Logger:    g.Log,
 		Chain:     g.UserChain(),
 		Routes:    g.UserRoutes(),
 		Probes:    g.Probes,
-		Sessions:  g.Sessions(),
 	})
 }
 

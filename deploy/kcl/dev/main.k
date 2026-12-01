@@ -1,22 +1,20 @@
 """
 The `dev` environment of ranger: the local dev loop.
 
-YOURS. forge scaffolds this file once and never rewrites it.
-
 This file BINDS; it does not declare. `deploy/kcl/workloads.k` states what
 each workload is (build, subcommand, ports, credentials). This file says
 where each one runs HERE, and states the values only this environment
-knows: ports on this machine, the dev database, the dev identity provider.
+knows: ports on this machine and the dev database.
 
 Each workload is bound HERE, one line each, to where it runs in dev. The
 API and jobs run as HOST PROCESSES (`forge.OnHost`), so there is no docker
 build in the loop and no container runtime required. The API is ONE
-process — `_api`, the binary's `server`, every service on one Connect mux —
-because the frontend reaches it at one origin; air rebuilds and restarts it
-when a .go file changes. A job runs `go run ./cmd/ranger <args>`.
-An operator or cron runs in the local k3d cluster, which a host process
-cannot be. The Dockerfile is still there and still correct; the cluster
-envs ship the image built from it.
+process — `_api`, the binary's `server`, every service on one Connect mux;
+air rebuilds and restarts it when a .go file changes. A job runs
+`go run ./cmd/ranger <args>`.
+
+dev is the only forge environment. Ranger is deployed with its Helm chart
+(charts/ranger, docs/kubernetes.md), from the image the Dockerfile builds.
 
 RENDER THIS THROUGH FORGE (`forge env render dev`, `forge env up
 dev`), not a bare `kcl run`: the ports below are declared with forge
@@ -68,8 +66,7 @@ _postgres_port = plugin.resolve_port("ranger-dev-postgres", 5432)
 # worker's health endpoint). Host processes share this machine, so each one
 # gets its own availability-checked port instead of the container convention
 # (every pod owns :8080). The API (`_api`) holds the
-# `ranger-dev-api` key, which the frontend's dev config
-# (config.k) reads to find it.
+# `ranger-dev-api` key.
 _port_of = lambda name: str -> int {
     plugin.resolve_port("ranger-dev-api" if name == "api" else "ranger-dev-" + name, 8085)
 }
@@ -118,7 +115,7 @@ _secret_store = forge.FileSecrets {path = "secrets/dev.yaml"}
 #
 # NO DOCKER (a cloud sandbox, a CI container)? These services are declared
 # `optional = True`, so `forge env up` skips them with one warning and brings up
-# everything else (Postgres and the IdP run as host processes). Drop `optional`
+# everything else (Postgres runs as a host process). Drop `optional`
 # from a service to make it required: the run then fails, naming Docker.
 #
 # TO TURN IT OFF set `_observability = False`: no container starts and no
@@ -164,29 +161,6 @@ _observability_decl = forge.Observability {
     # become ClickStack's table TTL below. Sampling and signals live here too.
 } if _observability else None
 _ttl = forge.observability_ttl(_observability_decl) if _observability_decl else ""
-
-# ── OBJECT STORAGE — OFF UNTIL THE APP STORES FILES ─────────────────────────
-# Buckets the app uploads to and serves from (forge.Bucket), reached through
-# forge/pkg/blobstore, which speaks the S3 API. Here they live on MinIO,
-# docker-compose.yml's `minio`: `forge env up` starts it, creates every
-# bucket below, and hands each workload that references one the endpoint,
-# bucket and dev credentials. Turn it on and declare the buckets:
-#
-#     _object_storage = True
-#     _buckets = [forge.Bucket {name = "uploads", runtime = _minio}]
-#
-# then give a workload the connection in deploy/kcl/workloads.k:
-#
-#     env = forge.bucket_env("UPLOADS", "uploads")
-#
-# Every env a workload runs in must declare the buckets it references
-# (staging and prod on forge.BucketOnS3). `forge skill load storage/blobstore`
-# walks through it, from the declaration to an upload from the browser.
-_object_storage = False
-_minio = forge.BucketOnMinIO {
-    port = plugin.resolve_port("ranger-dev-minio", 9000)
-} if _object_storage else None
-_buckets: [forge.Bucket] = []
 
 # ---------------------------------------------------------------------------
 # Each workload's env here.
@@ -285,13 +259,8 @@ _build_only = lambda w: fw.Workload -> fw.Workload {
 
 # THE API, as ONE process: the binary's `server` command, which mounts every
 # service on one Connect mux and supervises every worker beside it — the same
-# workload staging and prod host.
-#
-# The frontend reaches the API at one origin: its Connect transport has one
-# base URL (a call is `/<package>.<Service>/<Method>`, so one origin serves
-# every service), and config.k resolves it at the
+# process the Helm chart (charts/ranger) deploys. It holds the
 # `ranger-dev-api` port, which `_port_of` gives `_api`.
-# A process per service would leave the frontend reaching one of them.
 #
 # `server` runs every service and worker, so `forge scaffold service|worker`
 # declares no workload and adds no line below for one, and `forge env up
@@ -394,9 +363,7 @@ _bundle = forge.Bundle {
     lifecycle = "local"
     # Where the env's support objects (Namespace, gateways, routes) land.
     cluster_target = _k3d
-    workloads = _workloads + _telemetry_workloads + ([forge.minio_workload(_minio, _buckets)] if _object_storage else [])
-    # The object-storage buckets declared above, on this env's MinIO.
-    buckets = _buckets
+    workloads = _workloads + _telemetry_workloads
     observability = _observability_decl
     # ── THIS ENVIRONMENT'S INFRASTRUCTURE ─────────────────────────────────
     #

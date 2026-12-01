@@ -24,13 +24,9 @@ tmp_dir = "tmp"
   exclude_regex = ["_test\\.go$"]
   exclude_unchanged = false
   follow_symlink = false
-  # The server must run with ENVIRONMENT=development: it is what makes the
-  # reloaded server usable from a browser — the only thing that turns the CORS
-  # layer on when CORS_ORIGINS is empty (serverkit.Config.CORSEnabled), and the
-  # frontend's dev port is not knowable to the server, so an allow-list cannot
-  # be pre-seeded. The config field defaults to `production` — a deployed
-  # posture — so a launcher that does not set this serves no CORS at all and
-  # every page in the scaffolded frontend fails with "Failed to fetch".
+  # The dev server runs with ENVIRONMENT=development (no HSTS; an undeclared
+  # metric attribute panics, so the mistake surfaces here). The config field
+  # defaults to `production`, a deployed posture.
   #
   # It is NOT set here: an inline `ENVIRONMENT=development ./tmp/x` prefix is
   # POSIX shell syntax, and air runs commands through PowerShell on Windows.

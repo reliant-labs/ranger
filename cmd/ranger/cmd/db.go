@@ -1,8 +1,8 @@
-// yours: scaffolded once, never touched again — forge will not overwrite this file
-// Migration POLICY, yours to change: `up` refuses a dirty schema (`force` is the way out, run from
-// this image), and there is deliberately no `down` — forge rolls forward with a new migration.
-// It applies the SQL embedded in this binary (db/source_gen.go), so the image migrates itself;
-// the mechanics live in forge/pkg/migratekit. Depth: `forge skill load db/deploy-migrations`.
+// `ranger db`: the migration policy. `up` refuses a dirty schema (`force` is
+// the way out, run from this image), and there is deliberately no `down` —
+// the schema rolls forward with a new migration. It applies the SQL embedded
+// in this binary (db/source_gen.go), so the image migrates itself; the Helm
+// chart's migration Job runs it.
 package cmd
 
 import (

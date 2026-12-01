@@ -6,10 +6,10 @@ version: "3"
 # │ CI cannot drift apart:                                  │
 # │                                                         │
 # │   task test:short        Inner loop: Go, -short, cached │
-# │   task test              Go unit + every frontend       │
+# │   task test              Go unit tests (race)           │
 # │   task test:integration  `integration`-tagged tests     │
 # │   task test:e2e          End-to-end tests               │
-# │   task test:all          Unit + frontend + integration  │
+# │   task test:all          Unit + integration             │
 # │   task ci                The whole PR gate, locally     │
 # │   task ci:checks         Static + build lane of it      │
 # │                                                         │
@@ -20,7 +20,6 @@ version: "3"
 # │   forge build            Build production binary        │
 # │   forge build --debug    Build with debug symbols       │
 # │   forge lint             Run linters                    │
-# │   forge env deploy       Deploy to k3d / cloud          │
 # │   forge debug start api  Run api under Delve            │
 # │   forge db migrate up    Run database migrations        │
 # │   forge generate         Codegen from proto files       │
@@ -108,19 +107,12 @@ tasks:
       - task --list
 
   deps:
-    desc: Install Go and frontend dependencies
+    desc: Install Go dependencies
     cmds:
       - go mod download
-      - task: deps:frontend
-
-  deps:frontend:
-    desc: Install every frontend's dependencies
-    cmds:
-      - task: frontends
-        vars: { SCRIPT: "$PM install" }
 
   build:
-    desc: Build Go binaries and every frontend's bundle
+    desc: Build the Go binaries
     cmds:
       # -trimpath strips local filesystem paths so builds are reproducible
       # across machines; -buildvcs=true embeds the commit/dirty flag for
@@ -128,29 +120,20 @@ tasks:
       # Dockerfile and CI workflow so locally-built, CI-built, and
       # Docker-built binaries all hash identically from the same source.
       - go build -trimpath -buildvcs=true ./...
-      - task: build:frontend
-
-  build:frontend:
-    desc: Build every frontend's bundle
-    cmds:
-      - task: frontends
-        vars: { SCRIPT: "$PM run build" }
 
   test:
     # Everything after `--` REPLACES the default `./...`, so it takes both
     # flags and package patterns:
     #
-    #   task test                                  whole module + frontends
-    #   task test -- ./internal/lifecycle/...       only those Go packages
+    #   task test                                  whole module
+    #   task test -- ./internal/store/...           only those packages
     #   task test -- -v ./...                       verbose
     #   task test -- -run TestFoo ./internal/...    one test
     #   task test GOTESTRACE=                       without the race detector
     #
-    # A scoped run skips the frontend lane — a Go package pattern says nothing
-    # about a frontend. An unmatched pattern fails in `go test` itself, so a
-    # scoped run can never quietly widen into a whole-module run that still
-    # reports success.
-    desc: Run Go unit tests and every frontend's tests (excludes integration + e2e)
+    # An unmatched pattern fails in `go test` itself, so a scoped run can
+    # never quietly widen into a whole-module run that still reports success.
+    desc: Run Go unit tests (excludes integration + e2e)
     cmds:
       # Integration and e2e tests are guarded by the `integration` and `e2e`
       # build tags respectively, so they are physically excluded from this
@@ -162,7 +145,6 @@ tasks:
       # postgres on first use: a cold boot alone can eat most of a 30s budget,
       # so the tighter bound failed the suite for being slow rather than wrong.
       - "{{.SLOT}} go test {{.GOTESTRACE}} -count=1 -timeout 120s {{if .CLI_ARGS}}{{.CLI_ARGS}}{{else}}./...{{end}}"
-      - task: test:frontend
 
   test:short:
     # The inner loop: run this after each edit, scoped to the packages you
@@ -188,65 +170,9 @@ tasks:
     #                 keep it on.
     #   -timeout 60s  a test that needs longer under -short wants a
     #                 testing.Short() gate, not a bigger budget.
-    #
-    # Go only — frontends run in `task test` / `task test:frontend`.
     desc: "Inner-loop Go tests: -short, cached, no race. Scope it: task test:short -- ./internal/foo/..."
     cmds:
       - go test -short -timeout 60s {{if .CLI_ARGS}}{{.CLI_ARGS}}{{else}}./...{{end}}
-
-  test:frontend:
-    desc: Run every frontend's tests
-    cmds:
-      # A scoped run (`task test -- ./some/pkg/...`) selected Go packages,
-      # which says nothing about any frontend — running the JS suites anyway
-      # is how a "just this package" run ends up executing tests in a
-      # frontend someone else is editing, and reporting on them.
-      - cmd: echo "Go package patterns given — skipping the frontend lane."
-        silent: true
-        if: '[ -n "{{.CLI_ARGS}}" ]'
-      - task: frontends
-        if: '[ -z "{{.CLI_ARGS}}" ]'
-        vars:
-          SCRIPT: '{{.SLOT}} $PM test $([ "$PM" != npm ] || printf %s --) --passWithNoTests'
-
-  frontends:
-    # Runs SCRIPT in every frontend of this project in turn, stopping at the
-    # first failure. Every frontend lane (deps, build, test, lint, fmt) goes
-    # through it.
-    #
-    # The frontends are DISCOVERED when it runs, by `forge project frontends`:
-    # the inventory `forge ci gate` and the CI workflows use — every in-repo
-    # frontend any env's KCL declares, at whatever path (`web/`,
-    # `apps/console`), plus frontends/<name> on disk. They are never baked in
-    # at scaffold time (this file is written once, so a second
-    # `forge scaffold frontend` would go untested while the suite stayed
-    # green) and never globbed from frontends/* (which skipped every frontend
-    # declared anywhere else). A backend-only project runs nothing.
-    #
-    # SCRIPT names the package manager as $PM, which is the one that owns
-    # each frontend. `project frontends --with-package-manager` uses forge's
-    # shared resolver, including the declared manager's own-lock tie-break
-    # during migrations. There is no second lockfile algorithm in this shell.
-    # An npm frontend beside a scaffolded one keeps its own manager.
-    internal: true
-    silent: true
-    vars:
-      FRONTENDS:
-        sh: "{{.FORGE}} project frontends --with-package-manager"
-    env:
-      FRONTENDS: "{{.FRONTENDS}}"
-    cmds:
-      - cmd: |
-          ran=0
-          for frontend in $FRONTENDS; do
-            PM="${frontend%%:*}"
-            dir="${frontend#*:}"
-            export PM
-            echo "==> {{.SCRIPT}} ($dir, $PM)"
-            (cd "$dir" && {{.SCRIPT}}) || exit 1
-            ran=$((ran + 1))
-          done
-          [ "$ran" -gt 0 ] || echo "This project has no frontends — nothing to run."
 
   test:integration:
     desc: Run integration tests (uses -tags=integration; may require docker compose)
@@ -284,7 +210,7 @@ tasks:
       - go test -tags=e2e -v -count=1 -timeout=20m {{if .CLI_ARGS}}{{.CLI_ARGS}}{{else}}./e2e/...{{end}}
 
   test:all:
-    # The full-suite gate. `task test` (unit + frontend) is what the CI test
+    # The full-suite gate. `task test` is what the CI test
     # job runs and what you run before finishing — the edit loop runs
     # `task test:short` — and this target adds the integration lane for a
     # pre-merge sweep.
@@ -293,7 +219,7 @@ tasks:
     # ingress, seeded database), so it has its own target and its own CI job.
     # Folding it in would make `task test:all` unrunnable on a fresh checkout,
     # which is exactly when people reach for it.
-    desc: Run the unit + frontend and integration suites (e2e has its own target)
+    desc: Run the unit and integration suites (e2e has its own target)
     cmds:
       - task: test
       - task: test:integration
@@ -334,39 +260,20 @@ tasks:
       - "{{.FORGE}} ci gate checks"
 
   lint:
-    desc: Run all linters via the pinned forge (Go + proto + every frontend)
+    desc: Run all linters via the pinned forge (Go + proto)
     cmds:
       # Delegate to `forge lint` so this task inherits forge's full linter
-      # suite (golangci-lint with skip-on-missing, buf lint, frontend lint
-      # & typecheck via the configured Next.js workspace, plus the
-      # contract / db / migration-safety / convention sub-linters when
-      # they're enabled in forge.yaml). Pre-fix this task hard-coded
-      # `golangci-lint run`, which exited 127 when the binary wasn't
-      # installed locally — losing the lint signal entirely instead of
-      # the warn-and-skip forge does.
+      # suite (golangci-lint with skip-on-missing, buf lint, plus the
+      # contract / db / migration-safety / convention sub-linters).
       - "{{.FORGE}} lint"
-
-  lint:frontend:
-    desc: Run every frontend's linter and TypeScript typecheck (sub-task; `task lint` already covers this)
-    cmds:
-      # Lint catches style and rule violations; typecheck verifies the
-      # program is well-typed. We run both because `next lint` (now
-      # deprecated) skipped typechecking, and CI has historically
-      # shipped type errors that only surfaced at build time. Kept as a
-      # standalone task for fast iteration on frontend-only lint runs;
-      # `task lint` above goes through `forge lint`, which already
-      # includes this step.
-      - task: frontends
-        vars: { SCRIPT: "$PM run lint && $PM run typecheck" }
 
   dev:
     desc: Run the app with hot-reload (Air)
     deps:
       - dev-up
-    # ENVIRONMENT=development turns the server's CORS layer on for the
-    # frontend's dev origin (see .air.toml). `forge env up` sets it on the
-    # air process; this is the same default for a bare `task dev`. Set here,
-    # not as a `VAR=val cmd` prefix, so it works on Windows too.
+    # ENVIRONMENT=development, as `forge env up` sets it on the air process
+    # (HSTS off, undeclared metric attributes panic). Set here, not as a
+    # `VAR=val cmd` prefix, so it works on Windows too.
     env:
       ENVIRONMENT: development
     cmds:
@@ -376,8 +283,9 @@ tasks:
     # Developers iterating on the app want Delve attached; launching the
     # plain `app` service runs a production-style binary that makes
     # breakpoints impossible. `docker-compose.yml` gates `app-debug`
-    # behind the `debug` profile, so we enable it here. Infra services
-    # (postgres, jaeger) have no profile and come up regardless.
+    # behind the `debug` profile, so we enable it here. The other services
+    # (postgres, the observability stack) have no profile and come up
+    # regardless.
     desc: Start local dev infrastructure with app-debug (Delve on :2345)
     cmds:
       - docker compose --profile debug up -d --wait
@@ -399,7 +307,7 @@ tasks:
       - docker compose --profile '*' down
 
   fmt:
-    desc: Format Go and every frontend's source
+    desc: Format Go source
     cmds:
       # goimports handles both gofmt and import ordering; fail loudly if the
       # binary is missing instead of silently skipping formatting.
@@ -410,21 +318,14 @@ tasks:
           fi
           goimports -w .
       - go mod tidy
-      - task: fmt:frontend
-
-  fmt:frontend:
-    desc: Format every frontend's source with prettier
-    cmds:
-      - task: frontends
-        vars: { SCRIPT: "npx --no-install prettier --write ." }
 
   generate:
     # The whole codegen, through the pinned forge: buf (at forge's pinned
     # version, with the pinned protoc plugins it installs into its own tool
-    # cache), the ORM and CRUD projections, every frontend's client, mocks and
-    # go mod tidy. Never a bare `buf generate`: that runs whichever buf and
-    # plugins PATH has and skips everything forge projects.
-    desc: Regenerate everything forge generates (protos, ORM, frontend clients, mocks), with the pinned forge
+    # cache), the ORM and CRUD projections, mocks and go mod tidy. Never a
+    # bare `buf generate`: that runs whichever buf and plugins PATH has and
+    # skips everything forge projects.
+    desc: Regenerate everything forge generates (protos, ORM, mocks), with the pinned forge
     cmds:
       - "{{.FORGE}} generate"
 
@@ -509,9 +410,8 @@ tasks:
           echo "==> Restore complete. Connect with: psql -h $PGHOST -U $PGUSER -d $DB"
 
   bench:
-    # Go microbenchmarks live under benchmarks/. Extra packages with
-    # Benchmark* functions are picked up automatically thanks to the
-    # `./...` scope.
+    # Go benchmarks sit beside the code they measure (pkg/rangelet,
+    # internal/extproc, ...); the `./...` scope finds every one.
     desc: Run Go benchmarks (go test -bench=. across the module)
     cmds:
       - go test -bench=. -benchmem -run=^$ ./...

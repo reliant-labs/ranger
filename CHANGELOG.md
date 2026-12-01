@@ -7,6 +7,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Removed
+
+Forge scaffolding Ranger never used. Ranger is backend-only (API keys and
+admin JWTs) and is deployed with its Helm chart.
+
+- **Browser sign-in.** The login broker (`/auth/*` routes), the server-side
+  session store and its cleanup loop. The server no longer reads a session
+  cookie as a credential: only the `Authorization` and `X-API-Key` headers.
+  JWT validation no longer looks up a token's email at the issuer's userinfo
+  endpoint (nothing read it).
+- **Config and flags** of `ranger server` that only sign-in used:
+  `--cors-origins`, `--cors-allow-credentials`, `--cors-allow-headers`,
+  `--cors-expose-headers`, `--oidc-client-id`, `--oidc-redirect-uri`,
+  `--oidc-scopes`, `--idp-login-uri`, `--idp-base`, `--idp-host`,
+  `--idp-broker-token-file`, `--trusted-proxy-hops`, `--auth-self-signup`,
+  `--handoff-redirects`, and the env-only `IDP_BROKER_TOKEN` and
+  `IDP_LOGIN_POLICY`. Their field numbers are reserved. Ranger sends no CORS
+  headers in any environment (it has no browser clients), including
+  `ENVIRONMENT=development`, which used to reflect any origin. Remove these
+  settings from your deployment: an unknown environment variable is ignored,
+  an unknown flag is an error.
+- **`auth_sessions` and `auth_handoffs` tables**, dropped by migration
+  `20261201000000_drop_auth_sessions`. They were always empty.
+- **Forge's hosted `staging` and `prod` environments** (`deploy/kcl/staging`,
+  `deploy/kcl/prod`, `deploy/kcl/base`), the manual Reliant hosting workflow
+  (`release.yml` and its `forge-deploy` action) and the PGO refresh workflow
+  that read hosted prod's profiles. `dev` is the only forge environment;
+  `build-images.yml` still publishes the image.
+- The dev IdP configuration (`idp-steps.yaml`) and the `minio` and `mailpit`
+  services in `docker-compose.yml`.
+- The k6 healthz smoke test and stub healthz benchmark (`benchmarks/`), an
+  empty contract test, `pkg/app/CONVENTIONS.md`, and the Taskfile's frontend
+  lanes.
+
 ## [0.2.0] - 2026-11-30
 
 The first public release. v0.1 (the Slicer-style balancer, fail-static Router

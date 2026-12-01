@@ -1,8 +1,13 @@
+# Ranger's local stack: Postgres and the app (plus `app-debug` under the
+# `debug` profile), and the observability services `forge env up dev` starts
+# from deploy/kcl/dev/main.k (clickstack, otel-profiles, alertmanager, or
+# otel-forwarder when that env declares a destination).
+#
 # Images: nothing here pulls from Docker Hub. Its anonymous pull limit is per
 # IP, so an office, a CI runner or a cloud sandbox that shares one address runs
 # out partway through a first `forge env up`. Each image comes from its
-# publisher's own registry where there is one (ghcr for OpenTelemetry and
-# Zitadel, quay for Prometheus), from public.ecr.aws/docker/library (the Docker
+# publisher's own registry where there is one (ghcr for OpenTelemetry, quay
+# for Prometheus), from public.ecr.aws/docker/library (the Docker
 # Official Images mirror) for postgres, and from mirror.gcr.io (Google's Docker
 # Hub cache) for ClickStack, which is published only to Docker Hub.
 #
@@ -76,38 +81,12 @@ services:
       # Service. `docker compose exec app` or a published port of your
       # own is how you reach it by hand.
       PPROF_ADDR: "0.0.0.0:6060"
-      # ── Identity (see the `idp` service below) ────────────────────────
-      #
-      # These are PASSTHROUGH with an empty default, and empty is the
-      # CLOSED state, not an off switch: with no key material the
-      # validator SetupAuth builds rejects every credential it is shown.
-      # Nothing here decides WHETHER this server authenticates — that is
-      # AuthDeps{AnonymousOK: false} plus the protos' auth_required
-      # declarations, both in source. There is deliberately no
-      # AUTH_ENABLED.
-      #
-      # Bringing the environment up writes both JWT_ISSUER and
-      # JWT_JWKS_URL, and against the dev IdP they name the SAME origin
-      # (http://localhost:${IDP_PORT}) — the one the browser uses. They
-      # stay two fields because a real deployment can need them to
-      # differ; here they do not, so discovery would work too.
-      #
-      # THIS CONTAINER is the exception, and it is why the dev loop for
-      # a project with an IdP is `forge env up` (host processes) rather
-      # than `docker compose up app`. Zitadel resolves WHICH instance a
-      # request is for from the request's Host header, and the instance
-      # only knows the domain it was configured with (`localhost`). A
-      # fetch from inside this network to http://idp:8080 is answered
-      # "Instance not found" — so an in-network JWKS URL does not work,
-      # and no URL can carry the override. A host process reaches the
-      # IdP at the same localhost URL the browser does, which is the
-      # configuration forge writes.
+      # Admin JWTs, passed through from your shell. Empty is the CLOSED
+      # state: with no key material every bearer token is rejected, and API
+      # keys (`ranger apikey create`) still work.
       JWT_ISSUER: ${JWT_ISSUER-}
       JWT_JWKS_URL: ${JWT_JWKS_URL-}
       JWT_AUDIENCE: ${JWT_AUDIENCE-}
-      OIDC_CLIENT_ID: ${OIDC_CLIENT_ID-}
-      OIDC_REDIRECT_URI: ${OIDC_REDIRECT_URI-}
-      OIDC_SCOPES: ${OIDC_SCOPES-}
     ports:
       - "0:8080"
       - "0:6060"
@@ -452,90 +431,6 @@ services:
     networks:
       - ranger-net
 
-  # ── Object storage (forge.Bucket) ────────────────────────────────────────
-  # MinIO: the S3 API forge/pkg/blobstore speaks, for the buckets
-  # deploy/kcl/dev/main.k declares on a forge.BucketOnMinIO. `forge env up`
-  # runs it only when the env declares one (`forge.minio_workload` binds
-  # this service), and everything below comes from that declaration through
-  # the compose environment: the published port, the root credentials, the
-  # buckets to create, the ones anyone may read, and the CORS origins the
-  # browser uploads from. A bucket is created at start and never deleted;
-  # the data persists in the minio_data volume. Anonymous access is
-  # reconciled on every start, for every bucket: download for a public_read
-  # one, none for the rest, so a bucket declared private again closes even
-  # though the volume kept the policy it had.
-  #
-  # Upstream MinIO stopped publishing images in 2025. Chainguard builds it
-  # from source, with the `mc` client beside it, which is what creates the
-  # buckets once the server answers. Healthy means every bucket exists.
-  minio:
-    image: cgr.dev/chainguard/minio@sha256:3c60a2a8c4d33409a9bc7a623a7fcbfb4605adc3d89422d2f53b3f673a6e5597
-    restart: unless-stopped
-    mem_limit: 512m
-    entrypoint: ["/bin/sh", "-c"]
-    command:
-      - |
-        rm -f /tmp/buckets-ready
-        minio server /data --address :9000 --console-address :9001 &
-        pid=$$!
-        trap 'kill -TERM $$pid; wait $$pid; exit 0' TERM INT
-        until mc alias set local http://127.0.0.1:9000 "$$MINIO_ROOT_USER" "$$MINIO_ROOT_PASSWORD" >/dev/null 2>&1; do sleep 0.5; done
-        for b in $$MINIO_BUCKETS; do mc mb --ignore-existing --region "$$MINIO_REGION" "local/$$b" || exit 1; done
-        for b in $$MINIO_BUCKETS; do
-          access=none
-          for p in $$MINIO_PUBLIC_BUCKETS; do [ "$$p" = "$$b" ] && access=download; done
-          mc anonymous set "$$access" "local/$$b" || exit 1
-        done
-        touch /tmp/buckets-ready
-        wait $$pid
-    environment:
-      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
-      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin}
-      MINIO_REGION: ${MINIO_REGION:-us-east-1}
-      MINIO_BUCKETS: ${MINIO_BUCKETS-}
-      MINIO_PUBLIC_BUCKETS: ${MINIO_PUBLIC_BUCKETS-}
-      MINIO_API_CORS_ALLOW_ORIGIN: ${MINIO_API_CORS_ALLOW_ORIGIN:-*}
-      MC_CONFIG_DIR: /tmp/mc
-    ports:
-      - "127.0.0.1:${MINIO_PORT:-9000}:9000" # S3 API
-      - "127.0.0.1:${MINIO_CONSOLE_PORT:-0}:9001" # web console (0 = any free port)
-    volumes:
-      - minio_data:/data
-    healthcheck:
-      test: ["CMD", "test", "-f", "/tmp/buckets-ready"]
-      interval: 2s
-      timeout: 3s
-      retries: 30
-    networks:
-      - ranger-net
-
-  # Mailpit: the dev mail catcher, for a project whose infra runs in compose
-  # rather than as host processes (the default is forge.HostInfra
-  # {engine = "mailpit"}, the same release run natively). The IdP's mail
-  # (invitations, verification, reset, magic links) goes to its SMTP port and
-  # is read in the web UI; nothing leaves the machine. Same release as the
-  # host engine (internal/hostinfra/mailpit.go), from the publisher's own
-  # registry, pinned by digest. Messages persist in the mailpit_data volume.
-  mailpit:
-    image: ghcr.io/axllent/mailpit:v1.33.0@sha256:9b3a463be15354c0f0eba91697d80e3e0d8a5623ef0e627cacc836bc17fd5231
-    restart: unless-stopped
-    mem_limit: 128m
-    environment:
-      MP_DATABASE: /data/mailpit.db
-      MP_DISABLE_VERSION_CHECK: "true"
-    ports:
-      - "127.0.0.1:${MAILPIT_SMTP_PORT:-1025}:1025" # SMTP
-      - "127.0.0.1:${MAILPIT_UI_PORT:-8025}:8025" # web UI and API
-    volumes:
-      - mailpit_data:/data
-    healthcheck:
-      test: ["CMD", "/mailpit", "readyz"]
-      interval: 2s
-      timeout: 3s
-      retries: 30
-    networks:
-      - ranger-net
-
 volumes:
   postgres_data:
   go_mod_cache:
@@ -543,8 +438,6 @@ volumes:
   clickstack_clickhouse:
   clickstack_mongo:
   alertmanager_data:
-  minio_data:
-  mailpit_data:
 
 networks:
   ranger-net:

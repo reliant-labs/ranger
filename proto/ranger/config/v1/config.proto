@@ -116,33 +116,6 @@ message AppConfig {
     description: "PostgreSQL connection string. SENSITIVE — it embeds the database password, so it is NEVER an inline value in a rendered manifest: the deploy projection binds it to valueFrom.secretKeyRef (the project's <name>-secrets Secret, key database_url) in every environment. Values come from the env's secret provider (dev: the gitignored secrets/dev/ store, from which forge renders the Secret for local clusters; staging/prod: an out-of-band Secret forge never sees). Required: the server refuses to start without it (config.checkRequired fires before bind)."
   }];
 
-  string cors_origins = 4 [(forge.v1.config) = {
-    env_var: "CORS_ORIGINS"
-    flag: "cors-origins"
-    role: CONFIG_FIELD_ROLE_CORS_ORIGINS
-    description: "Comma-separated list of allowed CORS origins, applied in every DEPLOYED environment — empty there means no CORS layer at all. Leave it empty for local development: ENVIRONMENT=development already runs an origin-reflecting dev policy that ignores this list, so a scaffolded frontend needs nothing set here. The CONFIG_FIELD_ROLE_CORS_ORIGINS annotation — not this field's name — is what makes config.Validate reject a wildcard ('*') combined with credentials."
-  }];
-
-  bool cors_allow_credentials = 15 [(forge.v1.config) = {
-    env_var: "CORS_ALLOW_CREDENTIALS"
-    flag: "cors-allow-credentials"
-    default_value: "false"
-    role: CONFIG_FIELD_ROLE_CORS_ALLOW_CREDENTIALS
-    description: "Set Access-Control-Allow-Credentials: true on CORS responses. MUST NOT be combined with a wildcard origin ('*') — that combination is spec-invalid and config.Validate rejects it at startup (via the CORS role annotations, not field names)."
-  }];
-
-  string cors_allow_headers = 38 [(forge.v1.config) = {
-    env_var: "CORS_ALLOW_HEADERS"
-    flag: "cors-allow-headers"
-    description: "Comma-separated request headers a browser client may send cross-origin, ADDED to forge's defaults (Content-Type, Connect-Protocol-Version, Connect-Timeout-Ms, Authorization, Traceparent, Tracestate, Baggage, X-Request-Id, Forge-Via). The CORS preflight is answered before any other middleware runs, so a header the web client attaches that is not listed here makes the browser refuse every RPC. Applies in development too, so dev refuses what production would."
-  }];
-
-  string cors_expose_headers = 39 [(forge.v1.config) = {
-    env_var: "CORS_EXPOSE_HEADERS"
-    flag: "cors-expose-headers"
-    description: "Comma-separated response headers a browser client may READ cross-origin, ADDED to forge's defaults (Connect-Protocol-Version, x-forge-error-reason). A header the client reads that is not exposed is hidden by the browser, and the code keyed on it silently never runs."
-  }];
-
   string tls_cert_path = 16 [(forge.v1.config) = {
     env_var: "TLS_CERT_PATH"
     flag: "tls-cert-path"
@@ -216,7 +189,7 @@ message AppConfig {
     flag: "environment"
     default_value: "production"
     role: CONFIG_FIELD_ROLE_MODE
-    description: "Runtime environment (production, development). Exactly \"development\" (not \"dev\", not \"Development\") relaxes two things, and nothing else: CORS runs with an origin-reflecting allow-all policy even when CORS_ORIGINS is empty, so this app's own browser frontend reaches its API with no manual step; and HSTS is not emitted. Every other value — including unset — is a deployed environment and stays closed. NEVER use development in production. The CONFIG_FIELD_ROLE_MODE annotation — NOT this field's name — is what makes config.Mode() read it; rename freely, the behavior follows the annotation."
+    description: "Runtime environment (production, development). Exactly \"development\" (not \"dev\", not \"Development\") relaxes two things, and nothing else: HSTS is not emitted, and an undeclared metric attribute panics instead of being dropped, so the mistake surfaces in development. (Ranger sends no CORS headers in any environment: it has no browser clients.) Every other value — including unset — is a deployed environment and stays closed. NEVER use development in production. The CONFIG_FIELD_ROLE_MODE annotation — NOT this field's name — is what makes config.Mode() read it; rename freely, the behavior follows the annotation."
   }];
 
   int32 rate_limit_rps = 7 [(forge.v1.config) = {
@@ -387,158 +360,6 @@ message AppConfig {
     description: "The static signing key: an HS* SHARED SECRET, or a PEM-encoded RS*/ES* PUBLIC key. SENSITIVE — an HS* value verifies AND mints, so it is never an inline manifest value: the deploy projection binds it to valueFrom.secretKeyRef in every environment (dev: the gitignored secrets/dev/ store; staging/prod: an out-of-band Secret forge never sees). Leave it empty when jwt_jwks_url is set. Empty in both means the service can verify nothing and every credential it is shown is rejected — which is the correct closed state, not a bug."
   }];
 
-  // ── OIDC browser sign-in (the PUBLIC/PKCE client) ─────────────────────
-  //
-  // These describe the client that runs in a BROWSER and obtains tokens
-  // (forge/pkg/oauth2: RFC 7636 PKCE + authorization-code exchange). They
-  // are read by whatever performs the flow — the frontend, or a CLI — and
-  // are NOT read by the token validator above: this server validates
-  // bearer tokens statelessly and is not a participant in the flow.
-  //
-  // NONE of them is a secret, and none is marked sensitive. A PUBLIC PKCE
-  // client HAS no client secret — that is the entire point of PKCE, which
-  // replaces the secret with a per-attempt code verifier so a credential
-  // that cannot be kept secret in a browser is not needed at all. There is
-  // deliberately no oidc_client_secret field here: a confidential client
-  // (a server-side web app) would add one AS SENSITIVE, but the browser
-  // flow these fields describe would not use it.
-  //
-  // These are the whole set — the token endpoint, the authorization
-  // endpoint and the JWKS URI are DERIVED, not configured: one issuer plus
-  // oauth2.Discover(ctx, client, issuer) yields all three from
-  // /.well-known/openid-configuration, so three more fields would be three
-  // more things to keep consistent with each other.
-
-  string oidc_client_id = 30 [(forge.v1.config) = {
-    env_var: "OIDC_CLIENT_ID"
-    flag: "oidc-client-id"
-    description: "The OIDC client (application) ID of the browser client, as registered with the issuer. NOT a secret and deliberately NOT `sensitive`: it ships inside the JS bundle and travels in the query string of every authorization request, so it is public by construction. Binding it to a secretKeyRef would claim a confidentiality it does not have and demand a Secret entry to boot. It is an IDENTIFIER, not a credential — a caller who knows it still cannot obtain a token, because PKCE requires the code verifier and the issuer requires a registered redirect URI."
-  }];
-
-  string oidc_redirect_uri = 31 [(forge.v1.config) = {
-    env_var: "OIDC_REDIRECT_URI"
-    flag: "oidc-redirect-uri"
-    description: "Where the issuer sends the user agent back with the authorization code (e.g. http://localhost:8081/callback in dev). It must match a redirect URI registered with the issuer EXACTLY — the comparison is literal, so a trailing slash or an unexpected port is a login rejected after the user has already typed a password. This is a security control, not a routing detail: the registered-URI allow-list is what stops an attacker redirecting a code to a host they own. The scaffolded DEV IdP is the one exception, and only because it is local: its app runs in dev mode, where the registered URI is matched as a glob, so forge registers http://localhost:*/auth/callback and a dev frontend keeps its kernel-assigned port. Never carry a wildcard to a real issuer."
-  }];
-
-  string oidc_scopes = 32 [(forge.v1.config) = {
-    env_var: "OIDC_SCOPES"
-    flag: "oidc-scopes"
-    default_value: "openid,profile,email,offline_access"
-    description: "Comma-separated scopes to request in the authorization request. `openid` is what makes the request OIDC rather than bare OAuth 2.0 and must be present. `offline_access` is what earns a refresh token, and without it the access token simply dies after its hour and signs the user out mid-session — so it is a default, not an add-on. Note that the scope ALONE is not enough: OIDC Core §11 requires `prompt=consent` alongside it, and a server that does not see the prompt drops the scope SILENTLY (no error, no refresh token). The frontend derives that prompt from these scopes, so the two cannot drift; see promptFor() in src/lib/auth/oidc-provider.ts. Drop `offline_access` if you want sessions to end hard at token expiry. Comma-separated here because that is how this config system carries lists; the flow joins them with SPACES, which is what RFC 6749 §3.3 puts on the wire."
-  }];
-
-  // ── API-only sign-in (the app renders its OWN login screen) ───────────
-  //
-  // OPTIONAL, and OFF unless idp_login_uri is set. Left empty, sign-in is
-  // the standard OIDC redirect above: the browser goes to the issuer, types
-  // a password on the issuer's page, and comes back with a code.
-  //
-  // Set them to keep the user inside the app. The issuer then redirects the
-  // authorization request INTO this app, the app collects credentials on a
-  // screen it owns, and a small server endpoint completes the flow through
-  // the issuer's session API (internal/app/login_broker.go).
-  //
-  // NOTE THE ASYMMETRY WITH THE BLOCK ABOVE. Those fields are public
-  // because a PKCE client has no secret to keep. idp_broker_token IS a
-  // secret, and marked sensitive, because this flow needs something the
-  // browser flow does not: a confidential credential permitted to complete
-  // an authorization request on a user's behalf. That is exactly why it
-  // lives on the SERVER and never reaches the bundle — the browser half of
-  // this flow still uses PKCE and still holds no secret.
-  //
-  // TREAT idp_broker_token AS HIGHLY PRIVILEGED. It carries the issuer's
-  // login-client role, which can complete a sign-in for ANY user in the
-  // instance. It belongs to the one service that brokers logins: not in a
-  // frontend, not in a build environment, not shared with the provisioning
-  // credential (the identity converge creates a separate account for it, so
-  // the two can be rotated and revoked independently).
-
-  string idp_login_uri = 33 [(forge.v1.config) = {
-    env_var: "IDP_LOGIN_URI"
-    flag: "idp-login-uri"
-    description: "The app's OWN sign-in route (e.g. http://localhost:3000/auth/login). Set it to run the API-only sign-in flow, where the issuer redirects the authorization request back into this app instead of rendering its own login pages; the managed identity converges the issuer's login-UI setting to this value. EMPTY (the default) keeps the issuer-hosted login pages, which is the standard OIDC redirect flow and needs no extra credential. Setting this ALSO changes the shape of the auth request the issuer mints (v2 rather than v1), which is what the finalize call requires — so it is not a cosmetic redirect target, it is the switch that makes the whole flow available."
-  }];
-
-  string idp_base = 34 [(forge.v1.config) = {
-    env_var: "IDP_BASE"
-    flag: "idp-base"
-    description: "The issuer origin the SERVER dials for the session and finalize calls. Often differs from the browser-facing issuer URL: a server inside a cluster or compose network reaches the IdP by service DNS, while the browser reaches it by a published address. Only read by the login broker; the token validator uses jwt_issuer / jwt_jwks_url."
-  }];
-
-  string idp_host = 35 [(forge.v1.config) = {
-    env_var: "IDP_HOST"
-    flag: "idp-host"
-    description: "Host header to present when idp_base differs from the address the issuer instance is REGISTERED under. An issuer that hosts several instances resolves which one a request belongs to from this header, not from the socket it arrived on — so a server dialing an in-network address gets `Instance not found` on an otherwise valid, correctly authenticated request unless this names the browser-facing host. Leave empty when idp_base already names the registered host."
-  }];
-
-  string idp_broker_token = 36 [(forge.v1.config) = {
-    env_var: "IDP_BROKER_TOKEN"
-    flag: "idp-broker-token"
-    sensitive: true
-    description: "The login broker's service-account token. SENSITIVE and HIGHLY PRIVILEGED: it holds the issuer's login-client role, which can complete an authorization request for ANY user in the instance, so a leak is an impersonation capability rather than a data exposure. Provisioned by `auth idp-provision` as a DEDICATED account, separate from the provisioning credential, so the login path and the deploy path have independent blast radii and can be rotated separately. The deploy projection binds it to valueFrom.secretKeyRef in every environment; it must never appear in a frontend bundle or a build environment. Required only when idp_login_uri is set."
-  }];
-
-  string idp_broker_token_file = 41 [(forge.v1.config) = {
-    env_var: "IDP_BROKER_TOKEN_FILE"
-    flag: "idp-broker-token-file"
-    description: "Path to a file holding the login broker's token, read on every use so the issuer-side credential can rotate WITHOUT a restart (a mounted Secret volume updates in place). Takes precedence over idp_broker_token while the file yields a token; idp_broker_token stays supported and is the fallback. A missing or empty file never stops the app: the last token read keeps being used and a warning is logged. The path is not a secret, so this field is not sensitive — the file's content is."
-  }];
-
-  // ── The sign-in methods and sign-up mode the broker enforces ──────────
-  //
-  // DELIVERED, never hand-written: whoever converges the identity instance
-  // (the control plane for a hosted one, `forge env up` for the dev one)
-  // writes it from forge.ManagedIdentity's signup / methods / social fields.
-  // EMPTY is normal and means the legacy policy: password only, sign-up as
-  // auth_self_signup and development decide.
-
-  string idp_login_policy = 49 [(forge.v1.config) = {
-    env_var: "IDP_LOGIN_POLICY"
-    flag: "idp-login-policy"
-    sensitive: true
-    description: "The LOGIN_POLICY document (JSON, version 1) the login broker enforces: the signup mode (invite, open, domain) and its domains and role, the first-factor methods (password, passkey, magic_link), the passkey relying-party id, the social providers with their issuer ids, the mail state, whether a session requires a verified address, and the password complexity. Delivered by the identity converge from forge.ManagedIdentity; do not write it by hand. EMPTY keeps the legacy policy (password only; sign-up in development or with auth_self_signup). When PRESENT it is the only source, and auth_self_signup is ignored. Malformed or an unknown version also yields the legacy policy, logged at ERROR: the broker fails closed to what it served before. Marked sensitive because it names the instance's identity-provider ids."
-  }];
-
-  // How many reverse proxies in front of this server append the client's
-  // address to X-Forwarded-For. The sign-in routes' per-client rate limits
-  // read the address the outermost of them saw; 0 reads the connection's
-  // peer (with a proxy in front, every client then shares one budget).
-
-  int32 trusted_proxy_hops = 50 [(forge.v1.config) = {
-    env_var: "TRUSTED_PROXY_HOPS"
-    flag: "trusted-proxy-hops"
-    default_value: "0"
-    description: "How many trusted reverse proxies in front of this server each append the address they received a request from to X-Forwarded-For. The login broker's per-client rate limits key on the Nth address from the right (the client as the outermost trusted proxy saw it); entries left of it are the client's to forge and are ignored. 0 (the default) ignores the header and uses the connection's peer, which behind a proxy makes every per-client budget one shared budget. Set it to exactly the number of proxies that append: one too many lets a client pick its own address."
-  }];
-
-  // ── Public sign-up: an explicit opt-in outside development ────────────
-  //
-  // OFF by default. The scaffolded broker serves POST /auth/register in
-  // development, and in a deployed environment only when this is true.
-  // Public sign-up creates accounts under addresses nobody has verified, so
-  // turning it on is safe only once every place the app binds something to a
-  // user BY EMAIL requires the address verified first.
-
-  bool auth_self_signup = 48 [(forge.v1.config) = {
-    env_var: "AUTH_SELF_SIGNUP"
-    flag: "auth-self-signup"
-    default_value: "false"
-    description: "Serve public sign-up (POST /auth/register) in a deployed environment; development always serves it. OFF by default, so a deployed app is invite-only until it opts in. A self-registered account's email is UNVERIFIED — the person typed it, and is signed in before proving it — so before setting this, make every invitation, membership or record the app binds to a user BY EMAIL require the address verified (devidp.User.EmailVerified via FindUserByID); otherwise registering someone else's address claims what was waiting for them. The sign-in screen offers \"Create an account\" only when this deployment serves it (GET /auth/options)."
-  }];
-
-  // ── Sign-in handoff: an explicit allowlist, empty (off) by default ─────
-  //
-  // Where a signed-in session here may hand a NEW session to: a desktop app
-  // (loopback or private-use redirect) or a sibling host (https). Exact
-  // URIs only; the broker refuses the whole list if one entry is not.
-
-  string handoff_redirects = 51 [(forge.v1.config) = {
-    env_var: "HANDOFF_REDIRECTS"
-    flag: "handoff-redirects"
-    description: "Comma-separated allowlist of the redirect URIs a sign-in handoff may send a one-time code to (POST /auth/handoff/start). Each entry is EXACT: https://<sibling host>/<path> (redeems into a session cookie on that host), http://127.0.0.1/<path> or http://[::1]/<path> (a desktop app's loopback listener; any port matches, RFC 8252), or a private-use scheme with a dot (com.example.app:/cb). Wildcards, fragments, queries, http off loopback and 'localhost' are refused, and one bad entry turns the handoff off (logged at ERROR). EMPTY (the default) serves no handoff routes. Needs server-side sessions and the auth_handoffs table."
-  }];
-
   // ── Roles and key fallback for the token validator ────────────────────
 
   string jwt_roles_claim = 42 [(forge.v1.config) = {
@@ -575,9 +396,9 @@ message AppConfig {
   RangerConfig ranger = 52;
 
   // FIELD NUMBERS ARE NOT IN DECLARATION ORDER: fields are grouped by topic,
-  // so the last field above is not the highest number. The highest number
-  // forge scaffolds is 51: give a new field 52 or above (and keep counting up
-  // from the highest one this message holds), never "the last line's + 1".
+  // so the last field above is not the highest number. The highest is 52
+  // (ranger): give a new field 53 or above, never "the last line's + 1", and
+  // never a reserved number below.
   //
   // NOTE: there is intentionally NO `service_name` config field. The OTel
   // service.name is the binary's APP IDENTITY, emitted as the generated
@@ -586,6 +407,16 @@ message AppConfig {
   // reserved so it is never reused for a different meaning.
   reserved 22;
   reserved "service_name";
+
+  // Removed with the browser sign-in stack forge scaffolded and Ranger never
+  // used (no browser clients): CORS (4, 15, 38, 39), the OIDC browser client
+  // (30-32), the login broker's IdP fields (33-36, 41, 49), the sign-in rate
+  // limit's proxy hops (50), public sign-up (48) and sign-in handoff (51).
+  reserved 4, 15, 30 to 36, 38, 39, 41, 48 to 51;
+  reserved "cors_origins", "cors_allow_credentials", "cors_allow_headers", "cors_expose_headers";
+  reserved "oidc_client_id", "oidc_redirect_uri", "oidc_scopes";
+  reserved "idp_login_uri", "idp_base", "idp_host", "idp_broker_token", "idp_broker_token_file", "idp_login_policy";
+  reserved "trusted_proxy_hops", "auth_self_signup", "handoff_redirects";
 }
 
 // RangerConfig is the control plane's server-wide configuration: defaults for

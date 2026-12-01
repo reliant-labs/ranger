@@ -1,6 +1,6 @@
 # Ranger preview release checklist
 
-Keep the repository and GHCR package private during rehearsal. A version tag triggers the self-hosted image workflow; it does not trigger a deployment. The separate Reliant hosting workflow is manual.
+Keep the repository and GHCR package private during rehearsal. A version tag triggers the image workflow; it does not trigger a deployment. Ranger is deployed with its Helm chart ([Kubernetes](kubernetes.md)).
 
 ## Verify the image
 

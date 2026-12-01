@@ -68,7 +68,7 @@ schema AppConfigRanger:
         min_membership_publish_interval != "", "min_membership_publish_interval = \"\" cannot reach the process: an empty RANGER_MIN_MEMBERSHIP_PUBLISH_INTERVAL counts as unset, so it would load the default \"2s\" — set a value"
 
 # forge:section schema AppConfig
-# forge:hash=07e63cfaf2f445f300935cbcecd07755e41f80810667450f28269447adf51abb
+# forge:hash=8a4ece0c1fcc7c040abc80323a3fede7f6d9f54d8bf13e7be6141bfd8d4aa703
 schema AppConfig:
     # HTTP server port
     port: int = 8080
@@ -76,14 +76,6 @@ schema AppConfig:
     log_level: str = "info"
     # PostgreSQL connection string. SENSITIVE — it embeds the database password, so it is NEVER an inline value in a rendered manifest: the deploy projection binds it to valueFrom.secretKeyRef (the project's <name>-secrets Secret, key database_url) in every environment. Values come from the env's secret provider (dev: the gitignored secrets/dev/ store, from which forge renders the Secret for local clusters; staging/prod: an out-of-band Secret forge never sees). Required: the server refuses to start without it (config.checkRequired fires before bind).
     database_url: ConfigSecretRef = ConfigSecretRef { name = "ranger-secrets", key = "database_url" }
-    # Comma-separated list of allowed CORS origins, applied in every DEPLOYED environment — empty there means no CORS layer at all. Leave it empty for local development: ENVIRONMENT=development already runs an origin-reflecting dev policy that ignores this list, so a scaffolded frontend needs nothing set here. The CONFIG_FIELD_ROLE_CORS_ORIGINS annotation — not this field's name — is what makes config.Validate reject a wildcard ('*') combined with credentials.
-    cors_origins: str = ""
-    # Set Access-Control-Allow-Credentials: true on CORS responses. MUST NOT be combined with a wildcard origin ('*') — that combination is spec-invalid and config.Validate rejects it at startup (via the CORS role annotations, not field names).
-    cors_allow_credentials: bool = False
-    # Comma-separated request headers a browser client may send cross-origin, ADDED to forge's defaults (Content-Type, Connect-Protocol-Version, Connect-Timeout-Ms, Authorization, Traceparent, Tracestate, Baggage, X-Request-Id, Forge-Via). The CORS preflight is answered before any other middleware runs, so a header the web client attaches that is not listed here makes the browser refuse every RPC. Applies in development too, so dev refuses what production would.
-    cors_allow_headers: str = ""
-    # Comma-separated response headers a browser client may READ cross-origin, ADDED to forge's defaults (Connect-Protocol-Version, x-forge-error-reason). A header the client reads that is not exposed is hidden by the browser, and the code keyed on it silently never runs.
-    cors_expose_headers: str = ""
     # Path to the TLS certificate (PEM). When both this and TLS_KEY_PATH are set, the server listens over HTTPS; otherwise it serves plaintext. config.Validate enforces both-or-neither (via the TLS role annotations); setting only one is a configuration error.
     tls_cert_path: str = ""
     # Path to the TLS private key (PEM). See TLS_CERT_PATH.
@@ -98,7 +90,7 @@ schema AppConfig:
     log_success_sample_window: str = "0s"
     # Run database migrations on startup
     auto_migrate: bool = False
-    # Runtime environment (production, development). Exactly "development" (not "dev", not "Development") relaxes two things, and nothing else: CORS runs with an origin-reflecting allow-all policy even when CORS_ORIGINS is empty, so this app's own browser frontend reaches its API with no manual step; and HSTS is not emitted. Every other value — including unset — is a deployed environment and stays closed. NEVER use development in production. The CONFIG_FIELD_ROLE_MODE annotation — NOT this field's name — is what makes config.Mode() read it; rename freely, the behavior follows the annotation.
+    # Runtime environment (production, development). Exactly "development" (not "dev", not "Development") relaxes two things, and nothing else: HSTS is not emitted, and an undeclared metric attribute panics instead of being dropped, so the mistake surfaces in development. (Ranger sends no CORS headers in any environment: it has no browser clients.) Every other value — including unset — is a deployed environment and stays closed. NEVER use development in production. The CONFIG_FIELD_ROLE_MODE annotation — NOT this field's name — is what makes config.Mode() read it; rename freely, the behavior follows the annotation.
     environment: str = "production"
     # Per-key request rate limit (requests per second). 0 or negative disables rate limiting.
     rate_limit_rps: int = 100
@@ -138,30 +130,6 @@ schema AppConfig:
     jwt_jwks_url: str = ""
     # The static signing key: an HS* SHARED SECRET, or a PEM-encoded RS*/ES* PUBLIC key. SENSITIVE — an HS* value verifies AND mints, so it is never an inline manifest value: the deploy projection binds it to valueFrom.secretKeyRef in every environment (dev: the gitignored secrets/dev/ store; staging/prod: an out-of-band Secret forge never sees). Leave it empty when jwt_jwks_url is set. Empty in both means the service can verify nothing and every credential it is shown is rejected — which is the correct closed state, not a bug.
     jwt_secret: ConfigSecretRef = ConfigSecretRef { name = "ranger-secrets", key = "jwt_secret" }
-    # The OIDC client (application) ID of the browser client, as registered with the issuer. NOT a secret and deliberately NOT `sensitive`: it ships inside the JS bundle and travels in the query string of every authorization request, so it is public by construction. Binding it to a secretKeyRef would claim a confidentiality it does not have and demand a Secret entry to boot. It is an IDENTIFIER, not a credential — a caller who knows it still cannot obtain a token, because PKCE requires the code verifier and the issuer requires a registered redirect URI.
-    oidc_client_id: str = ""
-    # Where the issuer sends the user agent back with the authorization code (e.g. http://localhost:8081/callback in dev). It must match a redirect URI registered with the issuer EXACTLY — the comparison is literal, so a trailing slash or an unexpected port is a login rejected after the user has already typed a password. This is a security control, not a routing detail: the registered-URI allow-list is what stops an attacker redirecting a code to a host they own. The scaffolded DEV IdP is the one exception, and only because it is local: its app runs in dev mode, where the registered URI is matched as a glob, so forge registers http://localhost:*/auth/callback and a dev frontend keeps its kernel-assigned port. Never carry a wildcard to a real issuer.
-    oidc_redirect_uri: str = ""
-    # Comma-separated scopes to request in the authorization request. `openid` is what makes the request OIDC rather than bare OAuth 2.0 and must be present. `offline_access` is what earns a refresh token, and without it the access token simply dies after its hour and signs the user out mid-session — so it is a default, not an add-on. Note that the scope ALONE is not enough: OIDC Core §11 requires `prompt=consent` alongside it, and a server that does not see the prompt drops the scope SILENTLY (no error, no refresh token). The frontend derives that prompt from these scopes, so the two cannot drift; see promptFor() in src/lib/auth/oidc-provider.ts. Drop `offline_access` if you want sessions to end hard at token expiry. Comma-separated here because that is how this config system carries lists; the flow joins them with SPACES, which is what RFC 6749 §3.3 puts on the wire.
-    oidc_scopes: str = "openid,profile,email,offline_access"
-    # The app's OWN sign-in route (e.g. http://localhost:3000/auth/login). Set it to run the API-only sign-in flow, where the issuer redirects the authorization request back into this app instead of rendering its own login pages; the managed identity converges the issuer's login-UI setting to this value. EMPTY (the default) keeps the issuer-hosted login pages, which is the standard OIDC redirect flow and needs no extra credential. Setting this ALSO changes the shape of the auth request the issuer mints (v2 rather than v1), which is what the finalize call requires — so it is not a cosmetic redirect target, it is the switch that makes the whole flow available.
-    idp_login_uri: str = ""
-    # The issuer origin the SERVER dials for the session and finalize calls. Often differs from the browser-facing issuer URL: a server inside a cluster or compose network reaches the IdP by service DNS, while the browser reaches it by a published address. Only read by the login broker; the token validator uses jwt_issuer / jwt_jwks_url.
-    idp_base: str = ""
-    # Host header to present when idp_base differs from the address the issuer instance is REGISTERED under. An issuer that hosts several instances resolves which one a request belongs to from this header, not from the socket it arrived on — so a server dialing an in-network address gets `Instance not found` on an otherwise valid, correctly authenticated request unless this names the browser-facing host. Leave empty when idp_base already names the registered host.
-    idp_host: str = ""
-    # The login broker's service-account token. SENSITIVE and HIGHLY PRIVILEGED: it holds the issuer's login-client role, which can complete an authorization request for ANY user in the instance, so a leak is an impersonation capability rather than a data exposure. Provisioned by `auth idp-provision` as a DEDICATED account, separate from the provisioning credential, so the login path and the deploy path have independent blast radii and can be rotated separately. The deploy projection binds it to valueFrom.secretKeyRef in every environment; it must never appear in a frontend bundle or a build environment. Required only when idp_login_uri is set.
-    idp_broker_token: ConfigSecretRef = ConfigSecretRef { name = "ranger-secrets", key = "idp_broker_token" }
-    # Path to a file holding the login broker's token, read on every use so the issuer-side credential can rotate WITHOUT a restart (a mounted Secret volume updates in place). Takes precedence over idp_broker_token while the file yields a token; idp_broker_token stays supported and is the fallback. A missing or empty file never stops the app: the last token read keeps being used and a warning is logged. The path is not a secret, so this field is not sensitive — the file's content is.
-    idp_broker_token_file: str = ""
-    # The LOGIN_POLICY document (JSON, version 1) the login broker enforces: the signup mode (invite, open, domain) and its domains and role, the first-factor methods (password, passkey, magic_link), the passkey relying-party id, the social providers with their issuer ids, the mail state, whether a session requires a verified address, and the password complexity. Delivered by the identity converge from forge.ManagedIdentity; do not write it by hand. EMPTY keeps the legacy policy (password only; sign-up in development or with auth_self_signup). When PRESENT it is the only source, and auth_self_signup is ignored. Malformed or an unknown version also yields the legacy policy, logged at ERROR: the broker fails closed to what it served before. Marked sensitive because it names the instance's identity-provider ids.
-    idp_login_policy: ConfigSecretRef = ConfigSecretRef { name = "ranger-secrets", key = "idp_login_policy" }
-    # How many trusted reverse proxies in front of this server each append the address they received a request from to X-Forwarded-For. The login broker's per-client rate limits key on the Nth address from the right (the client as the outermost trusted proxy saw it); entries left of it are the client's to forge and are ignored. 0 (the default) ignores the header and uses the connection's peer, which behind a proxy makes every per-client budget one shared budget. Set it to exactly the number of proxies that append: one too many lets a client pick its own address.
-    trusted_proxy_hops: int = 0
-    # Serve public sign-up (POST /auth/register) in a deployed environment; development always serves it. OFF by default, so a deployed app is invite-only until it opts in. A self-registered account's email is UNVERIFIED — the person typed it, and is signed in before proving it — so before setting this, make every invitation, membership or record the app binds to a user BY EMAIL require the address verified (devidp.User.EmailVerified via FindUserByID); otherwise registering someone else's address claims what was waiting for them. The sign-in screen offers "Create an account" only when this deployment serves it (GET /auth/options).
-    auth_self_signup: bool = False
-    # Comma-separated allowlist of the redirect URIs a sign-in handoff may send a one-time code to (POST /auth/handoff/start). Each entry is EXACT: https://<sibling host>/<path> (redeems into a session cookie on that host), http://127.0.0.1/<path> or http://[::1]/<path> (a desktop app's loopback listener; any port matches, RFC 8252), or a private-use scheme with a dot (com.example.app:/cb). Wildcards, fragments, queries, http off loopback and 'localhost' are refused, and one bad entry turns the handoff off (logged at ERROR). EMPTY (the default) serves no handoff routes. Needs server-side sessions and the auth_handoffs table.
-    handoff_redirects: str = ""
     # The token claim Claims.Roles is read from. `auto` (the default) reads the flat `roles` array that Clerk, Auth0, Firebase and most issuers emit, and, when a token has none, Zitadel's `urn:zitadel:iam:org:project:<jwt_audience>:roles` map (role -> {orgId: domain}; the map's keys become the roles). With jwt_audience unset, auto merges the roles of every Zitadel project in the token — set jwt_audience so a role in another project cannot pass as one in this one. Name a claim to read exactly that one: a flat array, a space or comma separated string, or a role map. When roles came from a map and there is exactly one, Claims.Role is set to it too.
     jwt_roles_claim: str = "auto"
     # Path to a JWKS snapshot (the issuer's public keys plus a `delivered_at` timestamp, delivered out of band — e.g. a mounted Secret). With it, an issuer that is UNREACHABLE AT BOOT no longer prevents startup: the server starts on the snapshot, retries the issuer in the background with a warning, and switches to live keys on the first success. Only a snapshot no older than jwt_jwks_snapshot_max_age is used; with none usable, an unreachable issuer still refuses to start. Re-read when the file changes. Needs jwt_jwks_url or jwt_issuer. When the issuer IS reachable the snapshot is not consulted, except for a token signed with a key the live set lacks that the snapshot (delivered later than the last live fetch) holds — a rotation overlap.
@@ -187,7 +155,6 @@ schema AppConfig:
         liveness_paths != "", "liveness_paths = \"\" cannot reach the process: an empty LIVENESS_PATHS counts as unset, so it would load the default \"/healthz\" — set a value, or pass --liveness-paths= in the workload's args to make it empty"
         readiness_paths != "", "readiness_paths = \"\" cannot reach the process: an empty READINESS_PATHS counts as unset, so it would load the default \"/readyz\" — set a value, or pass --readiness-paths= in the workload's args to make it empty"
         jwt_signing_method != "", "jwt_signing_method = \"\" cannot reach the process: an empty JWT_SIGNING_METHOD counts as unset, so it would load the default \"RS256\" — set a value, or pass --jwt-signing-method= in the workload's args to make it empty"
-        oidc_scopes != "", "oidc_scopes = \"\" cannot reach the process: an empty OIDC_SCOPES counts as unset, so it would load the default \"openid,profile,email,offline_access\" — set a value, or pass --oidc-scopes= in the workload's args to make it empty"
         jwt_roles_claim != "", "jwt_roles_claim = \"\" cannot reach the process: an empty JWT_ROLES_CLAIM counts as unset, so it would load the default \"auto\" — set a value, or pass --jwt-roles-claim= in the workload's args to make it empty"
         jwt_jwks_snapshot_max_age != "", "jwt_jwks_snapshot_max_age = \"\" cannot reach the process: an empty JWT_JWKS_SNAPSHOT_MAX_AGE counts as unset, so it would load the default \"168h\" — set a value"
 
@@ -200,11 +167,9 @@ schema AppConfig:
 # every pod. Declare what a workload reads in its `config_secrets` instead.
 APP_CONFIG_SENSITIVE_ENV: [str] = [
     # forge:section APP_CONFIG_SENSITIVE_ENV (root)
-    # forge:hash=6c0144f3ee264f5bbe07ece38b109671c80e87ec6abc40548637bbe37a619ef1
+    # forge:hash=2eefefe306f5aba08b4bd6d1166ded892ddc7f51b3e0aab96eccfee642fde75c
     "DATABASE_URL"
     "JWT_SECRET"
-    "IDP_BROKER_TOKEN"
-    "IDP_LOGIN_POLICY"
     "JWT_JWKS_SNAPSHOT"
 
     # forge:section APP_CONFIG_SENSITIVE_ENV (end)
@@ -238,11 +203,9 @@ APP_CONFIG_OPTIONAL_SECRET_ENV: [str] = [
 appConfigEnvMap = lambda c: AppConfig, config_secrets: [str] -> {str: str | forge.SecretRef} {
     _sensitive: {str: forge.SecretRef} = {
         # forge:section appConfigEnvMap secrets (root)
-        # forge:hash=b3f6ddb66985f956029d28d1bb58b192b8c5588f980f4fc8a10e76f969cfa1e1
+        # forge:hash=b270cd40592e8d0274f37d9c115cfd910701909484bf6f7f6732694e2b8e06f2
         "DATABASE_URL" = forge.SecretRef {name = c.database_url.name, key = c.database_url.key, store_key = "DATABASE_URL"}
         "JWT_SECRET" = forge.SecretRef {name = c.jwt_secret.name, key = c.jwt_secret.key, store_key = "JWT_SECRET"}
-        "IDP_BROKER_TOKEN" = forge.SecretRef {name = c.idp_broker_token.name, key = c.idp_broker_token.key, store_key = "IDP_BROKER_TOKEN"}
-        "IDP_LOGIN_POLICY" = forge.SecretRef {name = c.idp_login_policy.name, key = c.idp_login_policy.key, store_key = "IDP_LOGIN_POLICY"}
         "JWT_JWKS_SNAPSHOT" = forge.SecretRef {name = c.jwt_jwks_snapshot.name, key = c.jwt_jwks_snapshot.key, store_key = "JWT_JWKS_SNAPSHOT"}
 
         # forge:section appConfigEnvMap secrets (end)
@@ -252,13 +215,9 @@ appConfigEnvMap = lambda c: AppConfig, config_secrets: [str] -> {str: str | forg
         "appConfigEnvMap: config_secrets names ${[_n for _n in config_secrets if _n not in _sensitive]}, which is not a `sensitive` field of AppConfig. Sensitive fields: ${sorted([_k for _k in _sensitive])}. Add `sensitive: true` to the field's (forge.v1.config) annotation in its config proto, or drop the name from this workload's config_secrets."
     {
         # forge:section appConfigEnvMap values (root)
-        # forge:hash=1e2cdfaaa080f39e0814b8b9f629fcd4856b0a623f1f0923e540f68858eaab71
+        # forge:hash=912ea0016ad0438ad19aa428d032335476152efbfa0f6e17b47c8e7a619af4ea
         "PORT" = str(c.port)
         "LOG_LEVEL" = c.log_level
-        "CORS_ORIGINS" = c.cors_origins
-        "CORS_ALLOW_CREDENTIALS" = "true" if c.cors_allow_credentials else "false"
-        "CORS_ALLOW_HEADERS" = c.cors_allow_headers
-        "CORS_EXPOSE_HEADERS" = c.cors_expose_headers
         "TLS_CERT_PATH" = c.tls_cert_path
         "TLS_KEY_PATH" = c.tls_key_path
         "PRE_STOP_DELAY" = c.pre_stop_delay
@@ -285,16 +244,6 @@ appConfigEnvMap = lambda c: AppConfig, config_secrets: [str] -> {str: str | forg
         "JWT_ISSUER" = c.jwt_issuer
         "JWT_AUDIENCE" = c.jwt_audience
         "JWT_JWKS_URL" = c.jwt_jwks_url
-        "OIDC_CLIENT_ID" = c.oidc_client_id
-        "OIDC_REDIRECT_URI" = c.oidc_redirect_uri
-        "OIDC_SCOPES" = c.oidc_scopes
-        "IDP_LOGIN_URI" = c.idp_login_uri
-        "IDP_BASE" = c.idp_base
-        "IDP_HOST" = c.idp_host
-        "IDP_BROKER_TOKEN_FILE" = c.idp_broker_token_file
-        "TRUSTED_PROXY_HOPS" = str(c.trusted_proxy_hops)
-        "AUTH_SELF_SIGNUP" = "true" if c.auth_self_signup else "false"
-        "HANDOFF_REDIRECTS" = c.handoff_redirects
         "JWT_ROLES_CLAIM" = c.jwt_roles_claim
         "JWT_JWKS_SNAPSHOT_FILE" = c.jwt_jwks_snapshot_file
         "JWT_JWKS_SNAPSHOT_MAX_AGE" = c.jwt_jwks_snapshot_max_age
@@ -567,7 +516,7 @@ sidecarConfigEnvMap = lambda c: SidecarConfig, config_secrets: [str] -> {str: st
 }
 
 # forge:section process-selector RangerProcess
-# forge:hash=6c25366e454e3c132825a5f35295d0bc617e4da6d9d527f19148d5f7d675facc
+# forge:hash=9c984509e4271e4b617b06de607b89be9d22ef1cf2f29598d6a86fff92c0bb9d
 # The `ranger` binary binds a config per subcommand, so a workload's env is the
 # binary's root config PLUS the config of the subcommand its process runs.
 # RangerProcess carries the instances (config.k declares one); rangerProcessEnvMap
@@ -640,8 +589,8 @@ schema Root:
 ROOTS: {str: Root} = {
     "server" = Root {
         args = ["server"]
-        env = ["PORT", "LOG_LEVEL", "CORS_ORIGINS", "CORS_ALLOW_CREDENTIALS", "CORS_ALLOW_HEADERS", "CORS_EXPOSE_HEADERS", "TLS_CERT_PATH", "TLS_KEY_PATH", "PRE_STOP_DELAY", "SHUTDOWN_TIMEOUT", "LOG_FORMAT", "LOG_SUCCESS_SAMPLE_WINDOW", "AUTO_MIGRATE", "ENVIRONMENT", "RATE_LIMIT_RPS", "RATE_LIMIT_BURST", "DB_MAX_OPEN_CONNS", "DB_MAX_IDLE_CONNS", "DB_CONN_MAX_IDLE_TIME", "DB_CONN_MAX_LIFETIME", "DB_CONNECT_TIMEOUT", "PPROF_ADDR", "SECURITY_HEADERS_ENABLED", "LIVENESS_PATHS", "READINESS_PATHS", "OTEL_EXPORTER_OTLP_ENDPOINT", "READ_MAX_BYTES", "SEND_MAX_BYTES", "JWT_SIGNING_METHOD", "JWT_ISSUER", "JWT_AUDIENCE", "JWT_JWKS_URL", "OIDC_CLIENT_ID", "OIDC_REDIRECT_URI", "OIDC_SCOPES", "IDP_LOGIN_URI", "IDP_BASE", "IDP_HOST", "IDP_BROKER_TOKEN_FILE", "TRUSTED_PROXY_HOPS", "AUTH_SELF_SIGNUP", "HANDOFF_REDIRECTS", "JWT_ROLES_CLAIM", "JWT_JWKS_SNAPSHOT_FILE", "JWT_JWKS_SNAPSHOT_MAX_AGE", "RANGER_REBALANCE_INTERVAL", "RANGER_TASK_TTL", "RANGER_HEARTBEAT_INTERVAL", "RANGER_LEASE_TTL", "RANGER_HISTORY_LIMIT", "RANGER_REPLICA_ID", "RANGER_SWEEP_INTERVAL", "RANGER_LOAD_REPORT_MAX_AGE", "RANGER_PROMETHEUS_URL", "RANGER_MEMBERSHIP_POLL_INTERVAL", "RANGER_TASK_GC_AFTER", "RANGER_DISTRIBUTOR_POLL_INTERVAL", "RANGER_DISTRIBUTOR_EVICT_AFTER", "RANGER_WATCH_KEEPALIVE_INTERVAL", "RANGER_MAX_WATCHES_PER_PRINCIPAL", "RANGER_ASSIGNMENTS_SEND_MAX_BYTES", "RANGER_MAX_ASSIGNMENT_BYTES", "RANGER_MIN_MEMBERSHIP_PUBLISH_INTERVAL", "RANGER_PROMETHEUS_ALLOWED_HOSTS", "RANGER_MAX_LOAD_REPORTERS"]
-        secrets = ["DATABASE_URL", "JWT_SECRET", "IDP_BROKER_TOKEN", "IDP_LOGIN_POLICY", "JWT_JWKS_SNAPSHOT"]
+        env = ["PORT", "LOG_LEVEL", "TLS_CERT_PATH", "TLS_KEY_PATH", "PRE_STOP_DELAY", "SHUTDOWN_TIMEOUT", "LOG_FORMAT", "LOG_SUCCESS_SAMPLE_WINDOW", "AUTO_MIGRATE", "ENVIRONMENT", "RATE_LIMIT_RPS", "RATE_LIMIT_BURST", "DB_MAX_OPEN_CONNS", "DB_MAX_IDLE_CONNS", "DB_CONN_MAX_IDLE_TIME", "DB_CONN_MAX_LIFETIME", "DB_CONNECT_TIMEOUT", "PPROF_ADDR", "SECURITY_HEADERS_ENABLED", "LIVENESS_PATHS", "READINESS_PATHS", "OTEL_EXPORTER_OTLP_ENDPOINT", "READ_MAX_BYTES", "SEND_MAX_BYTES", "JWT_SIGNING_METHOD", "JWT_ISSUER", "JWT_AUDIENCE", "JWT_JWKS_URL", "JWT_ROLES_CLAIM", "JWT_JWKS_SNAPSHOT_FILE", "JWT_JWKS_SNAPSHOT_MAX_AGE", "RANGER_REBALANCE_INTERVAL", "RANGER_TASK_TTL", "RANGER_HEARTBEAT_INTERVAL", "RANGER_LEASE_TTL", "RANGER_HISTORY_LIMIT", "RANGER_REPLICA_ID", "RANGER_SWEEP_INTERVAL", "RANGER_LOAD_REPORT_MAX_AGE", "RANGER_PROMETHEUS_URL", "RANGER_MEMBERSHIP_POLL_INTERVAL", "RANGER_TASK_GC_AFTER", "RANGER_DISTRIBUTOR_POLL_INTERVAL", "RANGER_DISTRIBUTOR_EVICT_AFTER", "RANGER_WATCH_KEEPALIVE_INTERVAL", "RANGER_MAX_WATCHES_PER_PRINCIPAL", "RANGER_ASSIGNMENTS_SEND_MAX_BYTES", "RANGER_MAX_ASSIGNMENT_BYTES", "RANGER_MIN_MEMBERSHIP_PUBLISH_INTERVAL", "RANGER_PROMETHEUS_ALLOWED_HOSTS", "RANGER_MAX_LOAD_REPORTERS"]
+        secrets = ["DATABASE_URL", "JWT_SECRET", "JWT_JWKS_SNAPSHOT"]
         required_secrets = ["DATABASE_URL"]
     }
 }

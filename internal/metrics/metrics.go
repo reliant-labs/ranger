@@ -1,8 +1,8 @@
-// yours: scaffolded once, never touched again — forge will not overwrite this file
-// Your metrics, DECLARED: name, type, UCUM unit, description and the attribute keys each may carry.
-// An undeclared attribute panics in development and is dropped elsewhere, so a stray user id never
-// becomes a series per user. Add one by copying recordsCreated and exposing a function that names
-// what happened. The declarations are the schema (`forge obs metrics declared`). Depth: `observability`.
+// Package metrics declares Ranger's metrics: name, type, UCUM unit,
+// description and the attribute keys each may carry. An undeclared attribute
+// panics in development and is dropped elsewhere, so an unbounded value never
+// becomes a series of its own. The declarations are the schema `ranger
+// metrics schema` prints.
 package metrics
 
 import (

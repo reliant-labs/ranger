@@ -1,5 +1,5 @@
-// yours: scaffolded once, never touched again — forge will not overwrite this file
-// Service implementation; canonical pattern in `forge skill load service-layer`.
+// Package store is Ranger's Postgres state: jobs, tasks, load reports,
+// assignments, leases and API keys.
 package store
 
 import (

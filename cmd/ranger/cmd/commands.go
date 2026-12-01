@@ -1,8 +1,5 @@
-// yours: scaffolded once, never touched again — forge will not overwrite this file
-// userCommands(deps) is your extension point for non-server commands (reports, backfills, admin
-// jobs): return cobra commands and root.go registers them. Compose config.RegisterFlags/config.Load
-// and forge/pkg/cmdkit (Logger, OpenDB, PrintJSON) instead of a parallel main(); never list
-// services here. Depth: `forge skill load binaries` (a worked example).
+// Ranger's commands besides the server roots: apikey, sim, extproc and
+// sidecar. root.go registers what userCommands returns.
 package cmd
 
 import (
@@ -24,9 +21,8 @@ import (
 	"github.com/reliant-labs/ranger/pkg/config"
 )
 
-// userCommands returns additional top-level subcommands for this binary.
-// cmd/ranger/cmd/root.go consumes it; forge never edits this file. Return
-// nil (the default) for no extra commands.
+// userCommands returns the top-level subcommands besides the server roots
+// (roots_gen.go); cmd/ranger/cmd/root.go registers them.
 func userCommands(deps Deps) []*cobra.Command {
 	return []*cobra.Command{newAPIKeyCmd(deps), newSimCmd(deps), newExtprocCmd(deps), newSidecarCmd(deps)}
 }

@@ -32,7 +32,7 @@ which runs the same script automatically.
 
 This repo ships a [`.pre-commit-config.yaml`](./.pre-commit-config.yaml) that
 formats Go, runs `go vet`, checks proto formatting, scans for leaked
-secrets (gitleaks), and formats frontend/docs files. Install it once:
+secrets (gitleaks), and formats docs and config files with prettier. Install it once:
 
 ```bash
 pip install pre-commit
@@ -67,8 +67,12 @@ task test:short -- ./pkg/balancer/...
 reliant forge env up dev
 ```
 
-`task deps` installs Go (and frontend) dependencies. `task dev-up` starts only
-the docker-compose infrastructure.
+`task deps` installs Go dependencies. `task dev-up` runs the same stack in
+docker compose instead (Postgres, the app under Delve, and the local
+observability services).
+
+`deploy/kcl/dev` is the only forge environment: Ranger is deployed with its
+Helm chart ([docs/kubernetes.md](docs/kubernetes.md)).
 
 ## Before opening a PR
 

@@ -1,8 +1,6 @@
-// yours: scaffolded once, never touched again — forge will not overwrite this file
-// The command tree: root command, Deps (threaded to every command) and Factory. Plain cobra, yours
-// to reshape; your own commands go in commands.go. Every file here is yours except roots_gen.go:
-// each //forge:root in internal/app gets one command (default `server`), not one per service.
-// Depth: `forge skill load binaries`.
+// Package cmd is the `ranger` command tree: the root command, Deps (threaded
+// to every command) and Factory. Each //forge:root in internal/app gets one
+// generated command (roots_gen.go, `server`); the rest are in commands.go.
 package cmd
 
 import (
