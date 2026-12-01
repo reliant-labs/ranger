@@ -10,8 +10,14 @@
 
 name: ranger
 module_path: github.com/reliant-labs/ranger
-forge_version: v1.14.0
+forge_version: v1.16.0
 harness: reliant
+# Nobody signs in to Ranger through a browser (API keys plus admin JWTs).
+# sign_in derives off already; the pin keeps forge from ever birthing the
+# login broker, the Sessions provider, the auth_sessions migration or
+# idp-steps.yaml again (migrations/v1.15.0/sign-in-opt-out).
+features:
+    sign_in: false
 config:
     enforce_typed_access: warn
 # Ranger is backend-only (API keys plus admin JWTs, no browser clients) and
