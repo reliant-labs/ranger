@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-01
+
+The first public release. It drops server plumbing and configuration Ranger
+never used; the Go SDK (`pkg/keyspace`, `pkg/balancer`, `pkg/lease`,
+`pkg/routing`, `pkg/rangelet`, `pkg/rangerclient`) and the wire protocol are
+unchanged from 0.2.0.
+
 ### Changed
 
 - **The generated config and middleware packages moved to `internal/`**:
@@ -160,5 +167,6 @@ shipped as a private preview; this release adds the following.
 - `ranger sidecar`: a shutdown before the first assignment arrived no longer
   lingers as though every range had moved away.
 
-[Unreleased]: https://github.com/reliant-labs/ranger/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/reliant-labs/ranger/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/reliant-labs/ranger/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/reliant-labs/ranger/releases/tag/v0.2.0
