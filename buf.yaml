@@ -40,3 +40,12 @@ lint:
 breaking:
   use:
     - FILE
+    # A field deleted from the config proto must reserve its number and name.
+    - FIELD_NO_DELETE_UNLESS_NUMBER_RESERVED
+    - FIELD_NO_DELETE_UNLESS_NAME_RESERVED
+  ignore_only:
+    # The config proto is the server's flag/env schema, not a wire message:
+    # nothing serializes AppConfig between processes. Removing a setting is
+    # allowed once its number and name are reserved (the two rules above).
+    FIELD_NO_DELETE:
+      - proto/ranger/config/v1/config.proto
