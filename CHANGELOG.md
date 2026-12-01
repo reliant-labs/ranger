@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **The generated config and middleware packages moved to `internal/`**:
+  `github.com/reliant-labs/ranger/pkg/config` is now `internal/config` and
+  `pkg/middleware` is now `internal/middleware`. They were forge's generated
+  server plumbing (the typed config loader, the auth interceptor and procedure
+  tables), never meant as public API, and other modules can no longer import
+  them. The public library (`pkg/keyspace`, `pkg/balancer`, `pkg/lease`,
+  `pkg/routing`, `pkg/rangelet`, `pkg/rangerclient`) never depended on them
+  and is unchanged.
+- Built with forge v1.21.0 (was v1.18.1).
+
 ### Removed
 
 Forge scaffolding Ranger never used. Ranger is backend-only (API keys and
