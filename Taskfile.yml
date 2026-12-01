@@ -138,7 +138,7 @@ tasks:
       # RUN is this run's directory, .forge/tests/runs/<id>/ (`forge test
       # begin`; the one FORGE_TEST_RUN names when `forge test run` set it).
       RUN:
-        sh: '{{.FORGE}} test begin'
+        sh: "{{.FORGE}} test begin"
     cmds:
       # Integration and e2e tests are guarded by the `integration` and `e2e`
       # build tags respectively, so they are physically excluded from this
@@ -271,7 +271,7 @@ tasks:
     # without a credential that is one line on stderr, never a failure.
     desc: "Summarise the recorded test runs (results, merged coverage); -- --upload sends them to the control plane"
     cmds:
-      - '{{.FORGE}} test report {{.CLI_ARGS}}'
+      - "{{.FORGE}} test report {{.CLI_ARGS}}"
 
   ci:
     # The whole PR gate, locally: ci:checks, then test, then test:integration,
