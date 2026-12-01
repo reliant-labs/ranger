@@ -12,7 +12,7 @@ tmp_dir = "tmp"
   # so every worktree shares one Go build cache) and, for test coverage in a
   # local or preview env, -cover -covermode=atomic -coverpkg=… (kcl/schema.k
   # Tests). Unset, it expands to nothing, so bare `air` builds as before.
-  cmd = "forge storage check ./tmp && CGO_ENABLED=0 go build $FORGE_GO_BUILD_FLAGS -buildvcs=false -o ./tmp/ranger.tmp ./cmd/ranger && mv ./tmp/ranger.tmp ./tmp/ranger"
+  cmd = "forge storage check ./tmp; CGO_ENABLED=0 forge dev air-build --precheck-status $? --out ./tmp/ranger -- go build $FORGE_GO_BUILD_FLAGS -buildvcs=false -o ./tmp/ranger.tmp ./cmd/ranger"
   delay = 1000
   # exclude_dir entries are root-relative: the bare "node_modules" only
   # covers a top-level node_modules. "frontends" excludes the whole

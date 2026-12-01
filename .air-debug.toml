@@ -8,7 +8,7 @@ tmp_dir = "tmp"
   # building there (a running .exe cannot be replaced), so it builds in place.
   # -trimpath=false beats a -trimpath in GOFLAGS/go env: a debugger sets
   # breakpoints by absolute source path, which a trimmed binary does not record.
-  cmd = "forge storage check ./tmp && CGO_ENABLED=0 go build -gcflags='all=-N -l' -trimpath=false -buildvcs=false -o ./tmp/ranger.tmp ./cmd/ranger && mv ./tmp/ranger.tmp ./tmp/ranger"
+  cmd = "forge storage check ./tmp; CGO_ENABLED=0 forge dev air-build --precheck-status $? --out ./tmp/ranger -- go build -gcflags='all=-N -l' -trimpath=false -buildvcs=false -o ./tmp/ranger.tmp ./cmd/ranger"
   delay = 1000
   # exclude_dir entries are root-relative: the bare "node_modules" only
   # covers a top-level node_modules. "frontends" excludes the whole
