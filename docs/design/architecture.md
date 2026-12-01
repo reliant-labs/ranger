@@ -250,9 +250,10 @@ dataplane key can do to other tasks of its job) is spelled out in
 
 One binary, `ranger server`, runs every service plus the assigner and
 distributor, N replicas behind one Service; Postgres is the only dependency.
-Kubernetes is first-class (forge renders the manifests; a Helm chart and an
-operator with a `RangerJob` CRD are planned) but nothing requires it —
-heartbeat membership works on VMs, Nomad, or a laptop.
+Kubernetes is first-class through the Helm chart (`charts/ranger`,
+[docs/kubernetes.md](../kubernetes.md); an operator with a `RangerJob` CRD is
+planned) but nothing requires it — heartbeat membership works on VMs, Nomad,
+or a laptop.
 
 ## Roadmap beyond v0.1
 

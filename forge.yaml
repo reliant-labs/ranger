@@ -14,3 +14,29 @@ forge_version: v1.10.1-0.20261123064811-54313eead62f
 harness: reliant
 config:
     enforce_typed_access: warn
+# Ranger is backend-only (API keys plus admin JWTs, no browser clients) and
+# deploys with its own Helm chart (charts/ranger); dev is its only forge env.
+# forge never writes these back: the browser sign-in stack, the dev IdP's
+# config, the hosted staging/prod envs and the leftovers below.
+ci:
+    workflows:
+        # Promotion through hosted staging/prod, and PGO from hosted prod's
+        # profiles. Release images come from build-images.yml.
+        release: false
+        pgo-refresh: false
+        # With no env besides dev, forge would write a placeholder that
+        # deploys nothing.
+        deploy: false
+scaffold:
+    exclude:
+        - internal/app/login_broker.go
+        - idp-steps.yaml
+        - deploy/kcl/identity.k
+        - deploy/kcl/base/**
+        - deploy/kcl/staging/**
+        - deploy/kcl/prod/**
+        - .github/workflows/release.yml
+        - .github/workflows/pgo-refresh.yml
+        - .github/actions/forge-deploy/**
+        - benchmarks/**
+        - pkg/app/**

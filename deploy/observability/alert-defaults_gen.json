@@ -199,40 +199,6 @@
       ]
     },
     {
-      "id": "telemetry-target-down",
-      "alert": "\u003cService\u003eTargetDown",
-      "title": "A declared telemetry target's scrape keeps failing (up = 0)",
-      "severity": "warning",
-      "for": "5m",
-      "interval": "1m",
-      "signal": "metrics",
-      "requires": "metrics",
-      "params": [
-        {
-          "name": "window_minutes",
-          "default": 10,
-          "doc": "minutes back the newest scrape result of each endpoint is looked for; keep it above the scrape interval"
-        }
-      ]
-    },
-    {
-      "id": "telemetry-check-failing",
-      "alert": "\u003cService\u003eCheckFailing",
-      "title": "A declared telemetry check has not succeeded for 5 minutes",
-      "severity": "warning",
-      "for": "5m",
-      "interval": "1m",
-      "signal": "metrics",
-      "requires": "metrics",
-      "params": [
-        {
-          "name": "window_minutes",
-          "default": 5,
-          "doc": "minutes of probes considered: the check fires when none of them succeeded"
-        }
-      ]
-    },
-    {
       "id": "crash-loop",
       "alert": "WorkloadCrashLooping",
       "title": "A container keeps restarting",

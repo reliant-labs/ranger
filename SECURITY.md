@@ -45,9 +45,16 @@ Please include:
 ## Trust boundary
 
 Every Ranger RPC requires a credential: an API key (`ranger apikey create`)
-or an admin token. Keys are **bearer tokens**: anyone who holds one is that
-key. **Serve Ranger over TLS** (terminate it at the server or a proxy you
-trust) and keep keys out of logs, images and version control.
+or an admin token (a JWT with the `admin` role from the issuer the server is
+configured with: `jwt_issuer` / `jwt_jwks_url`, or a `jwt_secret`). Keys are
+**bearer tokens**: anyone who holds one is that key. **Serve Ranger over TLS**
+(terminate it at the server or a proxy you trust) and keep keys out of logs,
+images and version control.
+
+A credential is only ever read from the `Authorization` or `X-API-Key`
+header. Ranger has no browser sign-in: it sets no cookies, never reads one as a
+credential, and sends no CORS headers, so a browser refuses cross-origin calls
+to it.
 
 ### Roles
 

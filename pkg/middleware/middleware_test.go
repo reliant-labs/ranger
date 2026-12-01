@@ -148,8 +148,10 @@ func TestAuthWiring_APIKeyAndBearer(t *testing.T) {
 		{"bad bearer beside a good key", []string{"Authorization", "Bearer forged", APIKeyHeader, key}, ""},
 		{"malformed bearer beside a good key", []string{"Authorization", "Bearer", APIKeyHeader, key}, ""},
 		{"empty authorization beside a good key", []string{"Authorization", "", APIKeyHeader, key}, ""},
-		{"empty key beside a good cookie", []string{APIKeyHeader, "", "Cookie", SessionCookieName + "=a.valid.jwt"}, ""},
-		{"whitespace key beside a good cookie", []string{APIKeyHeader, "   ", "Cookie", SessionCookieName + "=a.valid.jwt"}, ""},
+		{"empty key", []string{APIKeyHeader, ""}, ""},
+		{"whitespace key", []string{APIKeyHeader, "   "}, ""},
+		// Ranger sets no cookies, so a cookie is never a credential.
+		{"a token in a cookie", []string{"Cookie", "ranger_session=a.valid.jwt"}, ""},
 		{"good bearer beside a bad key", []string{"Authorization", "Bearer a.valid.jwt", APIKeyHeader, wrongKey}, "jwt-user"},
 	}
 	call := serveThrough(t, ic)
@@ -248,31 +250,24 @@ func TestClaimsReExportsReachTheLibraryStash(t *testing.T) {
 	}
 }
 
-// credentialFrom reads ONE credential: a Bearer header, else APIKeyHeader,
-// else the session cookie. Native sign-in keeps the session in an HttpOnly
-// cookie, so the browser has no other way to present it — reading only the
-// Authorization header 401'd every RPC right after a successful sign-in. An
-// explicit header wins over the ambient cookie, and a Bearer header wins
-// over an API key: a caller that sends one means that credential.
-func TestCredentialFrom_ReadsBearerThenAPIKeyThenTheSessionCookie(t *testing.T) {
+// credentialFrom reads ONE credential: a Bearer header, else APIKeyHeader.
+// A Bearer header wins over an API key: a caller that sends one means that
+// credential. A cookie is never read.
+func TestCredentialFrom_ReadsBearerThenAPIKey(t *testing.T) {
 	t.Parallel()
-	cookie := (&http.Cookie{Name: SecureSessionCookieName, Value: "from-cookie"}).String()
+	cookie := (&http.Cookie{Name: "__Host-ranger_session", Value: "from-cookie"}).String()
 
 	cases := []struct {
 		name   string
 		header []string // name, value, name, value, ...
 		want   string
 	}{
-		{"session cookie only", []string{"Cookie", cookie}, "from-cookie"},
 		{"api key only", []string{APIKeyHeader, "fk_from-key-header"}, "fk_from-key-header"},
-		{"bearer wins over the cookie", []string{"Authorization", "Bearer from-header", "Cookie", cookie}, "from-header"},
+		{"bearer only", []string{"Authorization", "Bearer from-header"}, "from-header"},
 		{"bearer wins over an api key", []string{"Authorization", "Bearer from-header", APIKeyHeader, "fk_k"}, "from-header"},
-		{"api key wins over the cookie", []string{APIKeyHeader, "fk_k", "Cookie", cookie}, "fk_k"},
-		{"malformed authorization blocks key and cookie", []string{"Authorization", "Bearer", APIKeyHeader, "fk_k", "Cookie", cookie}, ""},
-		{"empty authorization blocks key and cookie", []string{"Authorization", "", APIKeyHeader, "fk_k", "Cookie", cookie}, ""},
-		{"empty key blocks cookie", []string{APIKeyHeader, "", "Cookie", cookie}, ""},
-		{"whitespace key blocks cookie", []string{APIKeyHeader, "   ", "Cookie", cookie}, ""},
-		{"another app's cookie is not a credential", []string{"Cookie", "other_session=x"}, ""},
+		{"malformed authorization blocks the key", []string{"Authorization", "Bearer", APIKeyHeader, "fk_k"}, ""},
+		{"empty authorization blocks the key", []string{"Authorization", "", APIKeyHeader, "fk_k"}, ""},
+		{"a cookie is not a credential", []string{"Cookie", cookie}, ""},
 		{"nothing presented", nil, ""},
 	}
 	for _, tc := range cases {
@@ -283,31 +278,5 @@ func TestCredentialFrom_ReadsBearerThenAPIKeyThenTheSessionCookie(t *testing.T) 
 		if got, _ := credentialFrom(h); got != tc.want {
 			t.Errorf("%s: credentialFrom = %q, want %q", tc.name, got, tc.want)
 		}
-	}
-}
-
-// Outside development only the __Host- session cookie is a credential: a
-// plain-named one can only have been planted by a sibling site. In
-// development (AuthDeps.DevSessionCookie) the plain name is read too, because
-// the broker cannot set a __Host- cookie over plain http.
-func TestCredentialFrom_PlainSessionCookieOnlyInDevelopment(t *testing.T) {
-	t.Parallel()
-	plain := http.Header{}
-	plain.Set("Cookie", (&http.Cookie{Name: SessionCookieName, Value: "planted"}).String())
-	if got, _ := credentialFrom(plain); got != "" {
-		t.Errorf("deployed: a plain-named session cookie was read (%q)", got)
-	}
-	plain.Set("X-Forwarded-Proto", "http")
-	if got, _ := credentialFrom(plain); got != "" {
-		t.Errorf("deployed, no https header: a plain-named session cookie was read (%q)", got)
-	}
-	if got, _ := devCredentialFrom(plain); got != "planted" {
-		t.Errorf("development: the plain-named session cookie was not read (%q)", got)
-	}
-	blocked := http.Header{}
-	blocked.Set("Authorization", "")
-	blocked.Set("Cookie", (&http.Cookie{Name: SessionCookieName, Value: "x"}).String())
-	if got, _ := devCredentialFrom(blocked); got != "" {
-		t.Errorf("development: an empty Authorization header fell through to the cookie (%q)", got)
 	}
 }

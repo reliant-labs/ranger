@@ -1,22 +1,13 @@
-// internal/app/auth.go — YOURS. forge scaffolds this file once and never
-// rewrites it (there is no _gen twin and no DO-NOT-EDIT banner).
+// How a presented credential is checked (SECURITY.md describes the model):
 //
-// Authentication is CODE, not configuration: you pick the validator here.
-// WHERE this deployment's issuer lives is per-environment DATA, and it
-// arrives on the typed config object like every other per-environment value
-// in this app — declared in proto/<project>/config/v1/config.proto, pinned per env in
-// deploy/kcl/<env>/config.k, with the secret coming from the env's secret
-// provider. Nothing here reads the environment directly.
-//
-// This file decides how a presented credential is checked:
-//
-//   - SetupAuth — bearer tokens (JWTs). The generated cmd serve.go calls it
-//     BEFORE anything is opened and threads the authenticator it returns into
-//     the auth interceptor (pkg/middleware AuthDeps.Validate), so a server
-//     that cannot authenticate refuses to start.
-//   - APIKeyValidator — API keys. The UserAuth provider (providers.go) calls
-//     it with the serving pool, because checking a key reads the database,
-//     and installs the result on that same authenticator.
+//   - SetupAuth — admin bearer tokens (JWTs) from the issuer the jwt_*
+//     config fields name. The UserAuth provider (providers.go) threads the
+//     authenticator it returns into the auth interceptor (pkg/middleware
+//     AuthDeps.Validate), so a server that cannot authenticate refuses to
+//     start.
+//   - APIKeyValidator — API keys (`ranger apikey create`). The UserAuth
+//     provider calls it with the serving pool, because checking a key reads
+//     the database, and installs the result on that same authenticator.
 package app
 
 import (
@@ -72,50 +63,16 @@ const discoveryTimeout = 10 * time.Second
 // instead — tokens are still fully verified, the issuer is retried in the
 // background, and live keys take over on the first success. A snapshot older
 // than jwt_jwks_snapshot_max_age (7 days) is ignored, and with no usable keys
-// at all the server still refuses to start. The `auth` skill has the rules.
+// at all the server still refuses to start.
 //
-// NOTHING HERE IS SPECIFIC TO ANY PROVIDER. There is no vendor name in this
-// function and no default pointing at one: both branches take whatever
-// issuer the config names. The IdP container docker-compose.yml offers
-// behind an opt-in profile reaches this code the same way a hosted provider
-// does — as a URL in jwt_issuer. Swapping IdPs is editing this one function
-// and/or the per-env config, never patching a provider enum.
-//
-// Swap the validator freely — it is arbitrary code, not a fixed enum. Each
-// constructor returns a *auth.Validator; wrap its .Validate method in
-// auth.NewAuthenticator, as the last line below does:
-//
-//	// Clerk (JWKS + org/session claim shape):
-//	validator, err := auth.Clerk(auth.ClerkOpts{
-//	    JWKSURL: cfg.JwtJwksUrl,
-//	    Issuer:  cfg.JwtIssuer, // recommended in production
-//	})
-//
-//	// Firebase (Google JWKS, one or more accepted project IDs):
-//	validator, err := auth.Firebase(auth.FirebaseOpts{
-//	    ProjectIDs: strings.Split(cfg.FirebaseProjectIds, ","),
-//	})
-//
-// A constructor that needs a value this config does not carry (Firebase's
-// project IDs, above) gets a new field in proto/<project>/config/v1/config.proto —
-// that is the one place per-deployment values are declared.
-//
-// API keys are not configured here — they are APIKeyValidator's, below.
-// A service that takes API keys ONLY passes nil to auth.NewAuthenticator:
-// every bearer token is then rejected.
-//
-// Refuse-to-start: a nil authenticator makes the server REFUSE TO START — a
-// server with no authenticator is a bug. The default below always returns
-// one, so a fresh project does real JWT auth in every environment
-// out of the box, failing closed on every request until signing material
-// (jwt_secret, or a reachable jwt_jwks_url) is configured. To exercise a
-// protected endpoint locally, present a token this validator accepts: sign
-// in through the issuer behind jwt_jwks_url, or set jwt_signing_method to
-// HS256 with a jwt_secret in the env's secret provider and mint a
-// short-lived token signed with it.
+// With no signing material configured (no jwt_secret, no jwt_jwks_url or
+// jwt_issuer) every bearer token is rejected and only API keys authenticate:
+// the closed state, not an error. To mint an admin token locally, set
+// jwt_signing_method to HS256 with a jwt_secret and sign a short-lived token
+// with it.
 //
 // WHETHER this server authenticates is NOT decided here and cannot be
-// decided by configuration: the generated cmd serve.go builds
+// decided by configuration: the UserAuth provider builds
 // middleware.AuthDeps{AnonymousOK: false} and the per-RPC allow-list comes
 // from the protos' `auth_required` declarations. This function only decides
 // HOW a presented token is checked. There is no env var, and no value of
@@ -189,29 +146,7 @@ func SetupAuth(cfg *config.Config) (*auth.Authenticator, error) {
 	if err != nil {
 		return nil, fmt.Errorf("build JWT validator: %w", err)
 	}
-	authenticator := auth.NewAuthenticator(validator.Validate)
-
-	// A managed identity's access token names the user by subject only: no
-	// email. With an issuer to ask, Claims.Email is filled from its OIDC
-	// userinfo endpoint (a VERIFIED address only, cached per subject), so
-	// enrichClaims can bind a first sign-in to an invitation by address. The
-	// endpoint is discovered on the first lookup, never at boot, and a failed
-	// lookup leaves Email empty rather than failing the request. Only tokens
-	// whose iss is cfg.JwtIssuer are looked up, and the access token is sent
-	// over HTTPS only (plain HTTP to a loopback dev issuer excepted). Delete
-	// these lines if nothing reads Claims.Email.
-	if cfg.JwtIssuer != "" && cfg.JwtSecret == "" {
-		authenticator.UseUserInfo(auth.NewUserInfo(cfg.JwtIssuer, func(ctx context.Context) (string, error) {
-			ctx, cancel := context.WithTimeout(ctx, discoveryTimeout)
-			defer cancel()
-			meta, err := oauth2.Discover(ctx, nil, cfg.JwtIssuer)
-			if err != nil {
-				return "", err
-			}
-			return meta.UserinfoEndpoint, nil
-		}, nil))
-	}
-	return authenticator, nil
+	return auth.NewAuthenticator(validator.Validate), nil
 }
 
 // APIKeyValidator returns the validator API keys are checked with — a

@@ -1,9 +1,9 @@
-// Package middleware is YOUR authentication policy (scaffolded once; forge will not rewrite it).
-// connect-go v2: NewAuthInterceptorV2 returns a connect.ServerInterceptor of connectrpc.com/connect/v2.
-// Authentication fails CLOSED: no valid credential, no handler, unless the rpc declares
-// `auth_required: false` in the proto (procedures_gen.go). What a caller may DO and which rows it
-// sees is handler logic: call GetUser. Yours here: the validator (internal/app/auth.go),
-// enrichClaims and credentialFrom; the mechanisms live in forge/pkg/{authn,middleware}. Depth: `auth`.
+// Package middleware is Ranger's authentication policy: where a request's
+// credential is read from (credentialFrom), how validated claims are enriched
+// (enrichClaims), and the fail-closed interceptor that applies them. No valid
+// credential, no handler, unless the rpc declares `auth_required: false` in
+// the proto (procedures_gen.go). What a caller may do is decided per rpc in
+// internal/handlers/access; the validator itself is internal/app/auth.go.
 package middleware
 
 import (
@@ -49,10 +49,8 @@ func ContextWithClaims(ctx context.Context, claims *Claims) context.Context {
 func GetUser(ctx context.Context) (*Claims, error) { return authn.GetUser(ctx) }
 
 // AuthMethod reports how the request's caller authenticated: the channel the
-// credential arrived in (the session cookie, the Authorization header, the
-// APIKeyHeader) and its kind. A sensitive action that needs a person in the
-// app, not a program holding their token, checks m.IsBrowserSession(): a
-// server-side session id in the cookie, never a bearer token in one.
+// credential arrived in (the Authorization header or the APIKeyHeader) and
+// its kind.
 func AuthMethod(ctx context.Context) (authn.Method, bool) { return authn.AuthMethod(ctx) }
 
 // ─── The unauthenticated allow-list is DECLARED IN THE PROTO ─────────
@@ -115,16 +113,6 @@ type AuthDeps struct {
 	// implements ClaimsEnricher — so the database reaches it the way it
 	// reaches every other component, through Deps.
 	Enrich ClaimsEnricher
-
-	// DevSessionCookie reads the native sign-in session from its PLAIN
-	// name (SessionCookieName). Set it only in local development
-	// (environment "development"), where the login broker serves plain http
-	// and so sets the plain-named cookie. Everywhere else it is false and
-	// only the __Host- name (SecureSessionCookieName) counts: a plain-named
-	// cookie there can only have been planted by a sibling site — and the
-	// decision must not rest on a forwarded-protocol request header, which
-	// a proxy may not send and a client may forge.
-	DevSessionCookie bool
 }
 
 // ClaimsEnricher is a component that hydrates validated claims before any
@@ -157,24 +145,8 @@ func enrichClaims(_ context.Context, claims *Claims) (*Claims, error) {
 
 // ─── Policy hook 3: where the credential is read from ────────────────
 
-// SessionCookieName is the cookie native sign-in keeps the session in.
-// internal/app/login_broker.go SETS it (HttpOnly, on /auth/login) and this
-// file READS it, so it is declared once, here, and the broker names it.
-const SessionCookieName = "ranger_session"
-
-// SecureSessionCookieName is the session cookie's name wherever it is Secure
-// (every deployed environment). The __Host- prefix makes the browser accept
-// it only from this exact host, Secure, Path=/ and with no Domain, so a
-// SIBLING site cannot plant or overwrite it. That matters because sibling
-// sites can be same-site: tenants under a shared parent domain that is not
-// on the Public Suffix List (e.g. <name>.sites.reliantlabs.dev) can each set
-// a cookie for the parent, which the browser then sends here.
-const SecureSessionCookieName = "__Host-" + SessionCookieName
-
 // APIKeyHeader is the request header an API key is read from — "X-API-Key",
-// the same default forge/pkg/auth's APIKeyConfig uses. Rename it here to
-// take keys on another header. A browser client sending it cross-origin also
-// needs it in cors_allow_headers; an API key rarely belongs in a browser.
+// the same default forge/pkg/auth's APIKeyConfig uses.
 //
 // A key is checked as a key by its "fk_" shape, not by this header, so a
 // client that can only send "Authorization: Bearer fk_…" works too. Whether
@@ -184,45 +156,22 @@ const APIKeyHeader = "X-API-Key"
 // credentialFrom reads the ONE credential a request presents, from the
 // first of these channels whose header is present (even when empty):
 //
-//  1. "Authorization: Bearer <token>" — another service, a CLI, a test.
-//     A JWT, or an API key from a client that only knows bearer tokens;
-//  2. the APIKeyHeader — "X-API-Key: fk_…";
-//  3. the native sign-in session cookie the browser carries.
+//  1. "Authorization: Bearer <token>" — an admin JWT, or an API key from a
+//     client that only knows bearer tokens;
+//  2. the APIKeyHeader — "X-API-Key: fk_…".
 //
 // Only that credential is validated. There is no fallback: a request whose
 // Bearer token is invalid is rejected even if it also carries a valid API
 // key, so a second credential can never rescue a bad first one and "who is
-// this request?" has exactly one answer. An explicit header beats the
-// ambient cookie.
+// this request?" has exactly one answer.
 //
-// The cookie is the browser's ONLY channel. It is HttpOnly, so no script can
-// read it (which is what stops an XSS from stealing it) and therefore no
-// client code CAN attach an Authorization header. Reading the header alone
-// made every RPC 401 with "missing Authorization header" right after a
-// successful sign-in, with a valid credential on every request.
+// Ranger has no browser sign-in, so a cookie is never a credential: every
+// credential is one the caller attaches on purpose, which leaves no ambient
+// credential for a cross-site request to ride on.
 //
-// It is not a CSRF opening: the cookie is SameSite=Lax, so a cross-site page
-// cannot make the browser send it on a fetch, and a Connect call needs a
-// Content-Type an HTML form cannot produce. (SameSite does not separate
-// SAME-SITE siblings — see SecureSessionCookieName — which is why the login
-// broker also refuses any request from another origin.)
-//
-// Only the __Host- cookie counts, except in local development
-// (devCredentialFrom, chosen by AuthDeps.DevSessionCookie): a plain-named one
-// outside development can only have been planted by a sibling site (cookie
-// tossing) to sign the browser in as someone else, so it is ignored.
-//
-// It also returns the channel it read, which AuthMethod reports to handlers:
-// only this function can say the credential came from the session cookie
-// (forge never infers that), and that is what lets m.IsBrowserSession()
-// admit a person in the app. Keep the channel truthful if you change where
-// the credential is read.
-//
+// It also returns the channel it read, which AuthMethod reports to handlers.
 // Return "" for "no credential presented"; it is treated exactly like a
-// missing Authorization header. This changes only WHERE the credential is
-// read — it still goes through the same validator, so a channel cannot
-// weaken authentication. Point it somewhere else if your session lives
-// elsewhere.
+// missing Authorization header.
 func credentialFrom(h http.Header) (string, authn.Channel) {
 	// Select by presence, not validity: even an empty or malformed higher
 	// priority header must not fall through to another principal.
@@ -236,24 +185,7 @@ func credentialFrom(h http.Header) (string, authn.Channel) {
 	if len(h.Values(APIKeyHeader)) != 0 {
 		return strings.TrimSpace(h.Get(APIKeyHeader)), authn.ChannelAPIKeyHeader
 	}
-	cookie, err := (&http.Request{Header: h}).Cookie(SecureSessionCookieName)
-	if err != nil {
-		return "", authn.ChannelUnknown
-	}
-	return cookie.Value, authn.ChannelCookie
-}
-
-// devCredentialFrom is credentialFrom for local development, where the
-// session cookie is plain-named (AuthDeps.DevSessionCookie).
-func devCredentialFrom(h http.Header) (string, authn.Channel) {
-	if v, ch := credentialFrom(h); v != "" || len(h.Values("Authorization")) != 0 || len(h.Values(APIKeyHeader)) != 0 {
-		return v, ch
-	}
-	cookie, err := (&http.Request{Header: h}).Cookie(SessionCookieName)
-	if err != nil {
-		return "", authn.ChannelUnknown
-	}
-	return cookie.Value, authn.ChannelCookie
+	return "", authn.ChannelUnknown
 }
 
 // ─── Interceptor construction ────────────────────────────────────────
@@ -282,10 +214,6 @@ func NewAuthInterceptorV2(deps AuthDeps) (connect.ServerInterceptor, error) {
 	if deps.Enrich != nil {
 		enrich = deps.Enrich.EnrichClaims
 	}
-	extract := credentialFrom
-	if deps.DevSessionCookie {
-		extract = devCredentialFrom
-	}
 	return authn.NewInterceptorV2(authn.Policy{
 		ValidatorConfigured: deps.Validate != nil,
 		ExternalAuth:        deps.ExternalAuth,
@@ -293,6 +221,6 @@ func NewAuthInterceptorV2(deps AuthDeps) (connect.ServerInterceptor, error) {
 		ValidateContext:     deps.Validate,
 		Unauthenticated:     UnauthenticatedProcedures,
 		Enrich:              enrich,
-		ExtractCredential:   extract,
+		ExtractCredential:   credentialFrom,
 	})
 }

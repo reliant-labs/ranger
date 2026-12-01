@@ -3,14 +3,6 @@
 <!-- These instructions are loaded into every agent conversation in this project. -->
 <!-- Edit this file to customize how agents work with your codebase. -->
 
-## Guidelines
-
--
-
-## Key Context
-
--
-
 ## Code navigation
 
 Two questions are not text search, because the answer is not in the text: "who

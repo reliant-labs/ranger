@@ -1,5 +1,3 @@
-// yours: scaffolded once, never touched again — forge will not overwrite this file
-//
 // THE VERSION STAMP. These three variables exist to be overwritten by the
 // LINKER, and that is the whole reason this file is in your tree rather than
 // in a forge library: `-X` targets a variable by its full package path, so a

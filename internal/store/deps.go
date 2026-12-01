@@ -1,5 +1,4 @@
 // forge:deps — consumer-declared interfaces for this package's Deps.
-// yours: scaffolded once, never touched again — forge will not overwrite this file
 package store
 
 import (

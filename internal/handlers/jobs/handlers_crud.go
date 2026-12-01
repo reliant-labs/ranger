@@ -1,21 +1,12 @@
-// yours: scaffolded once, never touched again — forge will not overwrite this file
-// Each method delegates to github.com/reliant-labs/forge/pkg/crud (error mapping, cursor
-// pagination, page-size clamping, ordering, total counts, update masks); the per-entity wiring is
-// regenerated in handlers_crud_ops_gen.go.
-// pkg/crud never reads the caller on its own. The interceptor already turned away anyone without a
-// valid token (unless the rpc declares auth_required: false; pkg/middleware/procedures_gen.go).
-// For a table whose migration declares `forge:owner=`, the generated op asks your
-// crud.OwnerResolver (Deps.Owners) who the caller is and scopes every read and write to their
-// rows. For every other table, WHO MAY DO WHAT and WHICH ROWS THEY MAY SEE are yours: import
-// "github.com/reliant-labs/ranger/pkg/middleware", resolve the caller with
-// middleware.GetUser(ctx), and wrap the op's Filters in a WHERE on those claims. See `forge skill
-// load auth`.
-// EACH METHOD'S `Auth:` LINE says which case it is, read from its rpc's auth_required and its
-// table's forge:owner declaration:
-// AUTHENTICATED, UNSCOPED — only a valid token reaches it, and nothing in its body reads who that
-// is yet: the paragraph above is the to-do.
-// Customize an RPC by replacing its delegation here; CRUD RPCs added later are appended by `forge
-// generate`, and your content is never modified.
+// Job CRUD. Each method delegates to github.com/reliant-labs/forge/pkg/crud
+// (error mapping, cursor pagination, page-size clamping, ordering, total
+// counts, update masks); the per-entity wiring is regenerated in
+// handlers_crud_ops_gen.go.
+//
+// pkg/crud never reads the caller. The interceptor has already turned away
+// anyone without a valid credential, and every method here then checks its
+// caller with internal/handlers/access before touching a row: job CRUD is
+// admin only (SECURITY.md, Roles). Each method's `Auth:` line says so.
 package jobs
 
 import (

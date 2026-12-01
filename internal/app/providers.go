@@ -1,8 +1,8 @@
-// yours: scaffolded once, never touched again — forge will not overwrite this file.
-// Every `func New<X>(<X>Deps) (T, error)` here is a PROVIDER: a graph node whose Deps fields forge
-// resolves BY TYPE and wires in compose.go. Add a dependency (a client, an adapter) by adding a
-// provider. Nothing is built unless a root reaches it; a value with Run/Drain/Close/Ready methods is
-// supervised. Depth: `forge skill load architecture`.
+// The process's infrastructure providers: the database pool, the ORM, the
+// outbound HTTP client, authentication, the interceptor chain and the
+// listeners. Each `func New<X>(<X>Deps) (T, error)` is a node of the
+// composition graph; forge resolves its Deps by type and wires it in
+// compose.go. A value with Run/Drain/Close/Ready methods is supervised.
 package app
 
 import (
@@ -17,7 +17,6 @@ import (
 	"github.com/reliant-labs/forge/pkg/observe"
 	"github.com/reliant-labs/forge/pkg/orm"
 	"github.com/reliant-labs/forge/pkg/serverkit"
-	"github.com/reliant-labs/forge/pkg/session"
 
 	"github.com/reliant-labs/ranger/pkg/config"
 	"github.com/reliant-labs/ranger/pkg/middleware"
@@ -111,57 +110,9 @@ func NewHTTPClient(HTTPClientDeps) (*http.Client, error) {
 	return observe.NewHTTPClient(observe.HTTPClientOptions{}), nil
 }
 
-// Sessions keeps native sign-in sessions SERVER-SIDE (forge/pkg/session): the
-// browser's cookie holds an opaque id, the issuer's tokens stay in the
-// auth_sessions table sealed under a key derived from that id, and the access
-// token is renewed before it expires, so nobody is signed out mid-task.
-// Signing out deletes the session. The login broker creates sessions
-// (WithSessions in login_broker.go) and UserAuth resolves them
-// (Authenticator.UseSessions), so the cookie authenticates every rpc.
-//
-// The lifetimes are session.Config's: Lifetime (default 30 days), IdleTimeout
-// (14 days unused), CacheTTL (15 seconds: how long a sign-out on another
-// replica takes to reach this one). With no database, or no broker
-// configured, the Manager is nil and the cookie holds the access token, which
-// ends the session when that token expires.
-type Sessions struct{ *session.Manager }
-
-// SessionsDeps is the pool the sessions live in and the config the broker
-// reads.
-type SessionsDeps struct {
-	DB     *DB
-	Config *config.Config
-	Logger *slog.Logger
-}
-
-// NewSessions builds the session Manager over the serving pool.
-func NewSessions(d SessionsDeps) (*Sessions, error) {
-	if d.DB.DB == nil || LoginBrokerConfigured(d.Config) != nil {
-		return &Sessions{}, nil
-	}
-	m, err := session.NewManager(session.Config{
-		Store:     session.NewPostgresStore(d.DB.DB),
-		Refresher: SessionRefresher(d.Config),
-		Logger:    d.Logger,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("sessions: %w", err)
-	}
-	return &Sessions{m}, nil
-}
-
-// Run deletes ended sessions hourly until shutdown.
-func (s *Sessions) Run(ctx context.Context) error {
-	if s.Manager == nil {
-		<-ctx.Done()
-		return nil
-	}
-	return s.Manager.Run(ctx)
-}
-
-// UserAuth authenticates the user audience — your product's signed-in users:
-// SetupAuth's bearer-token validator (auth.go), API keys checked by
-// APIKeyValidator on the serving pool, behind the fail-closed interceptor.
+// UserAuth authenticates every caller of the API: API keys checked by
+// APIKeyValidator on the serving pool, and admin JWTs checked by SetupAuth's
+// bearer-token validator (auth.go), behind the fail-closed interceptor.
 type UserAuth struct{ serverkit.AuthenticatorV2 }
 
 // UserAuthDeps is what the authenticator reads.
@@ -175,8 +126,6 @@ type UserAuthDeps struct {
 	//
 	// forge:optional-dep
 	Enrich middleware.ClaimsEnricher
-	// Sessions resolves the session ids native sign-in puts in its cookie.
-	Sessions *Sessions
 }
 
 // NewUserAuth builds the user audience's authenticator. AnonymousOK: false is
@@ -197,15 +146,7 @@ func NewUserAuth(d UserAuthDeps) (*UserAuth, error) {
 	}
 	if authenticator != nil {
 		authDeps.Validate = authenticator.Authenticate
-		// The plain-named session cookie only in local development, where
-		// the login broker cannot set a __Host- one (plain http).
-		authDeps.DevSessionCookie = d.Config.Environment == "development"
 		authenticator.UseKeyValidator(APIKeyValidator(d.DB))
-		if d.Sessions != nil && d.Sessions.Manager != nil {
-			// A session id in the cookie resolves to its access token,
-			// which SetupAuth's validator then checks like any bearer token.
-			authenticator.UseSessions(d.Sessions.Manager)
-		}
 	}
 	interceptor, err := middleware.NewAuthInterceptorV2(authDeps)
 	if err != nil {
@@ -264,39 +205,28 @@ type APIListener struct{ *serverkit.Listener }
 
 // APIListenerDeps is what the listener serves and how.
 type APIListenerDeps struct {
-	Config    *config.Config
 	ServerCfg serverkit.Config
 	Logger    *slog.Logger
 	Chain     *UserChain
 	Routes    *UserRoutes
 	Probes    *serverkit.Probes
-	// Sessions is where the login broker keeps the sessions it creates.
-	Sessions *Sessions
 }
 
 // NewAPIListener mounts the user routes with the user chain — refusing to
 // boot when a mounted service declares another audience — and puts the
-// probes and /metrics in front of the edge (CORS, security headers, request
-// id), where a kubelet or scraper reaches them without credentials.
+// probes and /metrics in front of the edge (security headers, request id),
+// where a kubelet or scraper reaches them without credentials.
 func NewAPIListener(d APIListenerDeps) (*APIListener, error) {
 	if d.Probes == nil {
 		return nil, fmt.Errorf("APIListener: Deps.Probes is required: the API listener serves the process's probes")
 	}
 	edge, err := serverkit.Edge{
-		CORS: func(origins []string, allowCredentials bool) func(http.Handler) http.Handler {
-			// The project's own request/response headers, on top of forge's
-			// defaults. A header a browser client sends has to be declared
-			// here (cors_allow_headers), or the preflight refuses every rpc.
-			corsOpts := []fmw.CORSOption{
-				fmw.WithAllowHeaders(fmw.HeaderList(d.Config.CorsAllowHeaders)...),
-				fmw.WithExposeHeaders(fmw.HeaderList(d.Config.CorsExposeHeaders)...),
-			}
-			// DEV ONLY: reflect any request Origin (credential-safe: the
-			// concrete Origin, never "*"). Never outside dev.
-			if d.Config.Environment == serverkit.EnvDevelopment {
-				return fmw.DevCORSMiddleware(allowCredentials, corsOpts...)
-			}
-			return fmw.CORSMiddleware(origins, allowCredentials, corsOpts...)
+		// Ranger has no browser clients, so it has no CORS policy: it sends
+		// no Access-Control-* headers and a browser refuses every
+		// cross-origin call. serverkit still asks for a CORS layer when
+		// ENVIRONMENT=development; this one is deliberately empty.
+		CORS: func([]string, bool) func(http.Handler) http.Handler {
+			return func(h http.Handler) http.Handler { return h }
 		},
 		SecurityHeaders: func(production bool) func(http.Handler) http.Handler {
 			secCfg := fmw.DefaultSecurityHeadersConfig()
@@ -313,20 +243,7 @@ func NewAPIListener(d APIListenerDeps) (*APIListener, error) {
 		Config:  d.ServerCfg.Listener(),
 		ChainV2: d.Chain.ChainV2,
 		RoutesV2: serverkit.RoutesFuncV2(func(m *mountkit.MuxV2) []string {
-			mounted := d.Routes.RegisterV2(m)
-			// NATIVE SIGN-IN: the /auth/* routes login_broker.go (yours) mounts
-			// — which depend on its sign-in policy — gated on configuration.
-			if err := LoginBrokerConfigured(d.Config); err == nil {
-				var sessions *session.Manager
-				if d.Sessions != nil {
-					sessions = d.Sessions.Manager
-				}
-				RegisterLoginBroker(m.Mux(), d.Config, d.Logger, WithSessions(sessions))
-				d.Logger.Info("native sign-in enabled", "routes", "/auth/* as internal/app/login_broker.go mounts them (GET /auth/options lists the sign-in methods and whether sign-up is open)")
-			} else {
-				d.Logger.Debug("native sign-in not configured", "reason", err)
-			}
-			return mounted
+			return d.Routes.RegisterV2(m)
 		}),
 		Logger: d.Logger,
 		Edge:   edge,

@@ -1,8 +1,5 @@
-// yours: scaffolded once, never touched again — forge will not overwrite this file
-//
-// Drives the real generated stack (handlers → pkg/crud → internal/db →
-// database) against the project's own migrations, asserting real CRUD
-// semantics. Extend it as your entities grow. See the forge `testing` skill.
+// Drives the real stack (handlers → pkg/crud → internal/db → database)
+// against the project's own migrations, asserting real CRUD semantics.
 package jobs_test
 
 import (

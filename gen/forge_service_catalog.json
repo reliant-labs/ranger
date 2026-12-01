@@ -19,7 +19,6 @@
         "Load",
         "ORM",
         "Pprof",
-        "Sessions",
         "Store",
         "Tasks",
         "UserAuth",
@@ -2052,18 +2051,6 @@
       "source": {
         "path": "internal/app/providers.go",
         "symbol": "NewPprof"
-      },
-      "methods": [],
-      "implementation_candidates": []
-    },
-    {
-      "id": "Sessions",
-      "name": "Sessions",
-      "kind": "provider",
-      "type": "*github.com/reliant-labs/ranger/internal/app.Sessions",
-      "source": {
-        "path": "internal/app/providers.go",
-        "symbol": "NewSessions"
       },
       "methods": [],
       "implementation_candidates": []

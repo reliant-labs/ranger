@@ -7,15 +7,12 @@ team knows.
 
 ## Where to look
 
-- **Hosted envs:** in the forge console (https://forge.reliantlabs.io), **Apps → ranger**, then an environment's
-  **Observability** tab (or **Observability** in the sidebar): its dashboards,
-  traces, logs and the alerts that fired.
 - **Locally:** `forge env up dev` runs ClickStack. Open the **HyperDX UI** it
   lists under _Compose services_; search Logs or Traces by `ServiceName` (the
   workload name), `TraceId`, or a log attribute such as `procedure`.
 - **Dashboards:** `deploy/observability/dashboards/*_gen.json` — an overview,
   one per service (requests, errors and latency per rpc, the database, the Go
-  runtime, logs) and one per frontend. forge rewrites them as your services
+  runtime, logs). forge rewrites them as your services
   change; to customize one, copy it without `_gen` (the README there says how).
 - **Alerts:** forge's built-in rules are listed in
   `deploy/observability/alert-defaults_gen.json`. Your own rules, the tuning of
@@ -63,18 +60,6 @@ team knows.
 - **Diagnose:** the workload's logs just before the restart, and the memory
   panel on its dashboard. Raise its resources in the workload's KCL if the
   usage is real.
-
-### DeployFailed (`deploy-failed`)
-
-- **Meaning:** a promoted release did not converge.
-- **Diagnose:** `forge env status <env>`. To roll back, deploy the previous
-  release: `forge env deploy <env> <release>`.
-
-### FrontendJSErrorSpike
-
-- **Meaning:** browser errors rose against their baseline.
-- **Diagnose:** the frontend dashboard and the errors' stack traces in
-  Observability; check which release introduced them.
 
 ### NewIssue, IssueRegressed, IssueSpike
 
