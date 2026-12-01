@@ -10,7 +10,7 @@
 
 name: ranger
 module_path: github.com/reliant-labs/ranger
-forge_version: v1.20.0
+forge_version: v1.21.0
 harness: reliant
 # Nobody signs in to Ranger through a browser (API keys plus admin JWTs).
 # sign_in derives off already; the pin keeps forge from ever birthing the
