@@ -74,7 +74,7 @@
           "output": "services.assignments.v1.GetAssignmentResponse",
           "client_streaming": false,
           "server_streaming": false,
-          "idempotency": "UNKNOWN",
+          "idempotency": "NO_SIDE_EFFECTS",
           "auth_required": true
         },
         {
@@ -84,7 +84,7 @@
           "output": "services.assignments.v1.ListGenerationsResponse",
           "client_streaming": false,
           "server_streaming": false,
-          "idempotency": "UNKNOWN",
+          "idempotency": "NO_SIDE_EFFECTS",
           "auth_required": true
         },
         {
@@ -104,7 +104,7 @@
           "output": "services.assignments.v1.WatchAssignmentResponse",
           "client_streaming": false,
           "server_streaming": true,
-          "idempotency": "UNKNOWN",
+          "idempotency": "NO_SIDE_EFFECTS",
           "auth_required": true
         }
       ],
@@ -122,7 +122,8 @@
             "ServerStreaming": false,
             "AuthRequired": true,
             "Errors": null,
-            "Idempotency": "IDEMPOTENCY_UNKNOWN",
+            "NoSideEffects": true,
+            "Idempotency": "NO_SIDE_EFFECTS",
             "InputTypeFQ": "services.assignments.v1.GetAssignmentRequest",
             "OutputTypeFQ": "services.assignments.v1.GetAssignmentResponse",
             "InputProtoFile": "services/assignments/v1/assignments.proto",
@@ -142,7 +143,8 @@
             "ServerStreaming": true,
             "AuthRequired": true,
             "Errors": null,
-            "Idempotency": "IDEMPOTENCY_UNKNOWN",
+            "NoSideEffects": true,
+            "Idempotency": "NO_SIDE_EFFECTS",
             "InputTypeFQ": "services.assignments.v1.WatchAssignmentRequest",
             "OutputTypeFQ": "services.assignments.v1.WatchAssignmentResponse",
             "InputProtoFile": "services/assignments/v1/assignments.proto",
@@ -162,7 +164,8 @@
             "ServerStreaming": false,
             "AuthRequired": true,
             "Errors": null,
-            "Idempotency": "IDEMPOTENCY_UNKNOWN",
+            "NoSideEffects": true,
+            "Idempotency": "NO_SIDE_EFFECTS",
             "InputTypeFQ": "services.assignments.v1.ListGenerationsRequest",
             "OutputTypeFQ": "services.assignments.v1.ListGenerationsResponse",
             "InputProtoFile": "services/assignments/v1/assignments.proto",
@@ -601,7 +604,7 @@
           "output": "services.jobs.v1.GetJobResponse",
           "client_streaming": false,
           "server_streaming": false,
-          "idempotency": "UNKNOWN",
+          "idempotency": "NO_SIDE_EFFECTS",
           "auth_required": true
         },
         {
@@ -611,7 +614,7 @@
           "output": "services.jobs.v1.GetJobStatusResponse",
           "client_streaming": false,
           "server_streaming": false,
-          "idempotency": "UNKNOWN",
+          "idempotency": "NO_SIDE_EFFECTS",
           "auth_required": true
         },
         {
@@ -621,7 +624,7 @@
           "output": "services.jobs.v1.ListJobsResponse",
           "client_streaming": false,
           "server_streaming": false,
-          "idempotency": "UNKNOWN",
+          "idempotency": "NO_SIDE_EFFECTS",
           "auth_required": true
         },
         {
@@ -649,7 +652,8 @@
             "ServerStreaming": false,
             "AuthRequired": true,
             "Errors": null,
-            "Idempotency": "IDEMPOTENCY_UNKNOWN",
+            "NoSideEffects": true,
+            "Idempotency": "NO_SIDE_EFFECTS",
             "InputTypeFQ": "services.jobs.v1.GetJobStatusRequest",
             "OutputTypeFQ": "services.jobs.v1.GetJobStatusResponse",
             "InputProtoFile": "services/jobs/v1/jobs.proto",
@@ -694,7 +698,8 @@
             "ServerStreaming": false,
             "AuthRequired": true,
             "Errors": null,
-            "Idempotency": "IDEMPOTENCY_UNKNOWN",
+            "NoSideEffects": true,
+            "Idempotency": "NO_SIDE_EFFECTS",
             "InputTypeFQ": "services.jobs.v1.GetJobRequest",
             "OutputTypeFQ": "services.jobs.v1.GetJobResponse",
             "InputProtoFile": "services/jobs/v1/jobs.proto",
@@ -761,7 +766,8 @@
             "ServerStreaming": false,
             "AuthRequired": true,
             "Errors": null,
-            "Idempotency": "IDEMPOTENCY_UNKNOWN",
+            "NoSideEffects": true,
+            "Idempotency": "NO_SIDE_EFFECTS",
             "InputTypeFQ": "services.jobs.v1.ListJobsRequest",
             "OutputTypeFQ": "services.jobs.v1.ListJobsResponse",
             "InputProtoFile": "services/jobs/v1/jobs.proto",

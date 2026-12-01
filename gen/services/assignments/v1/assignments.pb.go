@@ -625,11 +625,11 @@ const file_services_assignments_v1_assignments_proto_rawDesc = "" +
 	"created_at\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\tcreatedAtJ\x04\b\x04\x10\x05R\x12created_at_unix_ms\">\n" +
 	"\x17RequestRebalanceRequest\x12#\n" +
 	"\x03job\x18\x01 \x01(\v2\x11.shared.v1.JobRefR\x03job\"\x1a\n" +
-	"\x18RequestRebalanceResponse2\x8a\x05\n" +
-	"\x12AssignmentsService\x12n\n" +
-	"\rGetAssignment\x12-.services.assignments.v1.GetAssignmentRequest\x1a..services.assignments.v1.GetAssignmentResponse\x12v\n" +
-	"\x0fWatchAssignment\x12/.services.assignments.v1.WatchAssignmentRequest\x1a0.services.assignments.v1.WatchAssignmentResponse0\x01\x12t\n" +
-	"\x0fListGenerations\x12/.services.assignments.v1.ListGenerationsRequest\x1a0.services.assignments.v1.ListGenerationsResponse\x12\xca\x01\n" +
+	"\x18RequestRebalanceResponse2\x99\x05\n" +
+	"\x12AssignmentsService\x12s\n" +
+	"\rGetAssignment\x12-.services.assignments.v1.GetAssignmentRequest\x1a..services.assignments.v1.GetAssignmentResponse\"\x03\x90\x02\x01\x12{\n" +
+	"\x0fWatchAssignment\x12/.services.assignments.v1.WatchAssignmentRequest\x1a0.services.assignments.v1.WatchAssignmentResponse\"\x03\x90\x02\x010\x01\x12y\n" +
+	"\x0fListGenerations\x12/.services.assignments.v1.ListGenerationsRequest\x1a0.services.assignments.v1.ListGenerationsResponse\"\x03\x90\x02\x01\x12\xca\x01\n" +
 	"\x10RequestRebalance\x120.services.assignments.v1.RequestRebalanceRequest\x1a1.services.assignments.v1.RequestRebalanceResponse\"Q\xa2\xbb\x18M:K:Ithe outcome is recorded as an assignment generation with reason requested\x1aI\x82\xb5\x18E\n" +
 	"\x12AssignmentsService\x12\x051.0.0\x1a(Read and watch range-to-task assignmentsBJZHgithub.com/reliant-labs/ranger/gen/services/assignments/v1;assignmentsv1b\x06proto3"
 

@@ -41,23 +41,26 @@ const (
 var (
 	assignmentsServiceGetAssignmentSpec = sync.OnceValue(func() connect.Spec {
 		return connect.Spec{
-			StreamType: connect.StreamTypeUnary,
-			Schema:     v1.File_services_assignments_v1_assignments_proto.Services().ByName("AssignmentsService").Methods().ByName("GetAssignment"),
-			Procedure:  AssignmentsServiceGetAssignmentProcedure,
+			StreamType:       connect.StreamTypeUnary,
+			Schema:           v1.File_services_assignments_v1_assignments_proto.Services().ByName("AssignmentsService").Methods().ByName("GetAssignment"),
+			Procedure:        AssignmentsServiceGetAssignmentProcedure,
+			IdempotencyLevel: connect.IdempotencyNoSideEffects,
 		}
 	})
 	assignmentsServiceWatchAssignmentSpec = sync.OnceValue(func() connect.Spec {
 		return connect.Spec{
-			StreamType: connect.StreamTypeServer,
-			Schema:     v1.File_services_assignments_v1_assignments_proto.Services().ByName("AssignmentsService").Methods().ByName("WatchAssignment"),
-			Procedure:  AssignmentsServiceWatchAssignmentProcedure,
+			StreamType:       connect.StreamTypeServer,
+			Schema:           v1.File_services_assignments_v1_assignments_proto.Services().ByName("AssignmentsService").Methods().ByName("WatchAssignment"),
+			Procedure:        AssignmentsServiceWatchAssignmentProcedure,
+			IdempotencyLevel: connect.IdempotencyNoSideEffects,
 		}
 	})
 	assignmentsServiceListGenerationsSpec = sync.OnceValue(func() connect.Spec {
 		return connect.Spec{
-			StreamType: connect.StreamTypeUnary,
-			Schema:     v1.File_services_assignments_v1_assignments_proto.Services().ByName("AssignmentsService").Methods().ByName("ListGenerations"),
-			Procedure:  AssignmentsServiceListGenerationsProcedure,
+			StreamType:       connect.StreamTypeUnary,
+			Schema:           v1.File_services_assignments_v1_assignments_proto.Services().ByName("AssignmentsService").Methods().ByName("ListGenerations"),
+			Procedure:        AssignmentsServiceListGenerationsProcedure,
+			IdempotencyLevel: connect.IdempotencyNoSideEffects,
 		}
 	})
 	assignmentsServiceRequestRebalanceSpec = sync.OnceValue(func() connect.Spec {

@@ -19,17 +19,23 @@ service AssignmentsService {
   };
 
   // GetAssignment returns a job's latest assignment.
-  rpc GetAssignment(GetAssignmentRequest) returns (GetAssignmentResponse);
+  rpc GetAssignment(GetAssignmentRequest) returns (GetAssignmentResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
 
   // WatchAssignment streams a job's assignment: at once if the server holds
   // one the caller does not (a different job_id than known_job_id, or a
   // generation above known_generation), then every newer generation, with
   // keepalives in between so a silently dead stream is detectable. The
   // stream is long-lived; clients redial when it ends.
-  rpc WatchAssignment(WatchAssignmentRequest) returns (stream WatchAssignmentResponse);
+  rpc WatchAssignment(WatchAssignmentRequest) returns (stream WatchAssignmentResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
 
   // ListGenerations summarizes a job's recent generations, newest first.
-  rpc ListGenerations(ListGenerationsRequest) returns (ListGenerationsResponse);
+  rpc ListGenerations(ListGenerationsRequest) returns (ListGenerationsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
 
   // RequestRebalance asks the job's leader to run its balancer now instead
   // of at the next interval.
