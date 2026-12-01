@@ -220,22 +220,7 @@ func NewAPIListener(d APIListenerDeps) (*APIListener, error) {
 	if d.Probes == nil {
 		return nil, fmt.Errorf("APIListener: Deps.Probes is required: the API listener serves the process's probes")
 	}
-	edge, err := serverkit.Edge{
-		// Ranger has no browser clients, so it has no CORS policy: it sends
-		// no Access-Control-* headers and a browser refuses every
-		// cross-origin call. serverkit still asks for a CORS layer when
-		// ENVIRONMENT=development; this one is deliberately empty.
-		CORS: func([]string, bool) func(http.Handler) http.Handler {
-			return func(h http.Handler) http.Handler { return h }
-		},
-		SecurityHeaders: func(production bool) func(http.Handler) http.Handler {
-			secCfg := fmw.DefaultSecurityHeadersConfig()
-			secCfg.Enabled = true
-			secCfg.Production = production
-			return fmw.SecurityHeadersMiddleware(secCfg)
-		},
-		RequestID: fmw.RequestIDMiddleware,
-	}.Wrap(d.ServerCfg)
+	edge, err := apiEdge().Wrap(d.ServerCfg)
 	if err != nil {
 		return nil, err
 	}
@@ -254,6 +239,23 @@ func NewAPIListener(d APIListenerDeps) (*APIListener, error) {
 		return nil, err
 	}
 	return &APIListener{l}, nil
+}
+
+// apiEdge is the API listener's edge: security headers and a request id.
+// Ranger has no browser clients, so it has no CORS layer in any environment,
+// development included: it sends no Access-Control-* headers and a browser
+// refuses every cross-origin call.
+func apiEdge() serverkit.Edge {
+	return serverkit.Edge{
+		NoCORS: true,
+		SecurityHeaders: func(production bool) func(http.Handler) http.Handler {
+			secCfg := fmw.DefaultSecurityHeadersConfig()
+			secCfg.Enabled = true
+			secCfg.Production = production
+			return fmw.SecurityHeadersMiddleware(secCfg)
+		},
+		RequestID: fmw.RequestIDMiddleware,
+	}
 }
 
 // PprofDeps is the pprof endpoint's address.
