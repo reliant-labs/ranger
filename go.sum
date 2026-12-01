@@ -157,8 +157,8 @@ github.com/prometheus/procfs v0.23.0 h1:ad+S6FTkzwaMgacKLM5h6bNKExS+DMH0YiUwXItH
 github.com/prometheus/procfs v0.23.0/go.mod h1:3AVXO0FqLafyYFU/V/IQRZlC8Rgqz8Dm/x6pKLK+RIk=
 github.com/puzpuzpuz/xsync/v3 v3.5.1 h1:GJYJZwO6IdxN/IKbneznS6yPkVC+c3zyY/j19c++5Fg=
 github.com/puzpuzpuz/xsync/v3 v3.5.1/go.mod h1:VjzYrABPabuM4KyBh1Ftq6u8nhwY5tBPKP9jpmh0nnA=
-github.com/reliant-labs/forge v1.10.1-0.20261123064811-54313eead62f h1:l3QCMrqT1rzVgdSfCrAxyU5+ODYT+uT57W3vfpexiko=
-github.com/reliant-labs/forge v1.10.1-0.20261123064811-54313eead62f/go.mod h1:2BYHeysolEErFxjJrOhkasNSDuDcfGs6TFahcpH7Nz8=
+github.com/reliant-labs/forge v1.12.0 h1:GgOB6m+1RCyFt3eeH7eHPBRPXD92e1/ncKUrQMF3gUU=
+github.com/reliant-labs/forge v1.12.0/go.mod h1:2BYHeysolEErFxjJrOhkasNSDuDcfGs6TFahcpH7Nz8=
 github.com/rodaine/protogofakeit v0.1.1 h1:ZKouljuRM3A+TArppfBqnH8tGZHOwM/pjvtXe9DaXH8=
 github.com/rodaine/protogofakeit v0.1.1/go.mod h1:pXn/AstBYMaSfc1/RqH3N82pBuxtWgejz1AlYpY1mI0=
 github.com/russross/blackfriday/v2 v2.1.0/go.mod h1:+Rmxgy9KzJVeS9/2gXHxylqXiyQDYRxCVz55jmeOWTM=

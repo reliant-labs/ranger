@@ -16,14 +16,15 @@ import (
 )
 
 // forge:section MockService
-// forge:hash=78008c29a38779f08e3c8779c916cbadc0b31faa77b3cdf433e8af2a7d096d8b
+// forge:hash=34271e4406a92fb86e62d74ddac0778aa34c3dde7fc82a4da98f7e62e61981b6
 
 // MockService is a test mock for the Service interface.
 //
 // The embedded contractkit.Recorder records every call so tests can
-// assert call counts and captured arguments. Set XxxFunc fields to
-// override per-method behaviour; unset methods return the canonical
-// "MockService.<Method>Func not set" error.
+// assert call counts and captured arguments; each method's <Method>Calls
+// returns its calls with every argument as a named, typed field. Set
+// XxxFunc fields to override per-method behaviour; unset methods return the
+// canonical "MockService.<Method>Func not set" error.
 type MockService struct {
 	contractkit.Recorder
 	StartFunc    func(context.Context) error
@@ -86,6 +87,114 @@ func (m *MockService) Run(ctx context.Context, l Listeners) error {
 		return m.RunFunc(ctx, l)
 	}
 	return contractkit.MockNotSet("MockService", "Run")
+}
+
+// MockServiceStartCall is one recorded call of MockService.Start, one
+// field per parameter.
+type MockServiceStartCall struct {
+	Ctx context.Context
+}
+
+// StartCalls returns every recorded Start call, oldest first, with
+// its arguments typed. It reads the same log as Calls("Start").
+func (m *MockService) StartCalls() []MockServiceStartCall {
+	var out []MockServiceStartCall
+	for _, c := range m.Recorder.Calls("Start") {
+		var r MockServiceStartCall
+		r.Ctx, _ = c.Args[0].(context.Context)
+		out = append(out, r)
+	}
+	return out
+}
+
+// MockServiceReadyCall is one recorded call of MockService.Ready, one
+// field per parameter.
+type MockServiceReadyCall struct {
+	Ctx context.Context
+}
+
+// ReadyCalls returns every recorded Ready call, oldest first, with
+// its arguments typed. It reads the same log as Calls("Ready").
+func (m *MockService) ReadyCalls() []MockServiceReadyCall {
+	var out []MockServiceReadyCall
+	for _, c := range m.Recorder.Calls("Ready") {
+		var r MockServiceReadyCall
+		r.Ctx, _ = c.Args[0].(context.Context)
+		out = append(out, r)
+	}
+	return out
+}
+
+// MockServiceCloseCall is one recorded call of MockService.Close, one
+// field per parameter.
+type MockServiceCloseCall struct {
+}
+
+// CloseCalls returns every recorded Close call, oldest first, with
+// its arguments typed. It reads the same log as Calls("Close").
+func (m *MockService) CloseCalls() []MockServiceCloseCall {
+	var out []MockServiceCloseCall
+	for range m.Recorder.Calls("Close") {
+		var r MockServiceCloseCall
+		out = append(out, r)
+	}
+	return out
+}
+
+// MockServiceRegisterCall is one recorded call of MockService.Register, one
+// field per parameter.
+type MockServiceRegisterCall struct {
+	G *grpc.Server
+}
+
+// RegisterCalls returns every recorded Register call, oldest first, with
+// its arguments typed. It reads the same log as Calls("Register").
+func (m *MockService) RegisterCalls() []MockServiceRegisterCall {
+	var out []MockServiceRegisterCall
+	for _, c := range m.Recorder.Calls("Register") {
+		var r MockServiceRegisterCall
+		r.G, _ = c.Args[0].(*grpc.Server)
+		out = append(out, r)
+	}
+	return out
+}
+
+// MockServiceProcessCall is one recorded call of MockService.Process, one
+// field per parameter.
+type MockServiceProcessCall struct {
+	Stream extprocv3.ExternalProcessor_ProcessServer
+}
+
+// ProcessCalls returns every recorded Process call, oldest first, with
+// its arguments typed. It reads the same log as Calls("Process").
+func (m *MockService) ProcessCalls() []MockServiceProcessCall {
+	var out []MockServiceProcessCall
+	for _, c := range m.Recorder.Calls("Process") {
+		var r MockServiceProcessCall
+		r.Stream, _ = c.Args[0].(extprocv3.ExternalProcessor_ProcessServer)
+		out = append(out, r)
+	}
+	return out
+}
+
+// MockServiceRunCall is one recorded call of MockService.Run, one
+// field per parameter.
+type MockServiceRunCall struct {
+	Ctx context.Context
+	L   Listeners
+}
+
+// RunCalls returns every recorded Run call, oldest first, with
+// its arguments typed. It reads the same log as Calls("Run").
+func (m *MockService) RunCalls() []MockServiceRunCall {
+	var out []MockServiceRunCall
+	for _, c := range m.Recorder.Calls("Run") {
+		var r MockServiceRunCall
+		r.Ctx, _ = c.Args[0].(context.Context)
+		r.L, _ = c.Args[1].(Listeners)
+		out = append(out, r)
+	}
+	return out
 }
 
 // Compile-time check.
