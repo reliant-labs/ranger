@@ -1,3 +1,4 @@
+# forge:hash=008531ef7163c1dfa36ceefb8c7e3ffee6330c379796735c27959195ef919a2a
 # Keep every file LF in the working tree, including Windows checkouts, so
 # generated files and forge's hashed files produce clean diffs (forge's
 # hashing already normalises CRLF; this is about diff noise, not correctness).
@@ -32,6 +33,7 @@
 *_gen.test.ts merge=forge-generated
 *_gen.json merge=forge-generated
 *_gen.ndjson merge=forge-generated
+*_gen.k merge=forge-generated
 forge_service_catalog.json merge=forge-generated
 .forge/scaffolded/** merge=forge-generated
 .forge/hashes/** merge=forge-generated

@@ -41,9 +41,10 @@ const (
 var (
 	jobsServiceGetJobStatusSpec = sync.OnceValue(func() connect.Spec {
 		return connect.Spec{
-			StreamType: connect.StreamTypeUnary,
-			Schema:     v1.File_services_jobs_v1_jobs_proto.Services().ByName("JobsService").Methods().ByName("GetJobStatus"),
-			Procedure:  JobsServiceGetJobStatusProcedure,
+			StreamType:       connect.StreamTypeUnary,
+			Schema:           v1.File_services_jobs_v1_jobs_proto.Services().ByName("JobsService").Methods().ByName("GetJobStatus"),
+			Procedure:        JobsServiceGetJobStatusProcedure,
+			IdempotencyLevel: connect.IdempotencyNoSideEffects,
 		}
 	})
 	jobsServiceCreateJobSpec = sync.OnceValue(func() connect.Spec {
@@ -55,9 +56,10 @@ var (
 	})
 	jobsServiceGetJobSpec = sync.OnceValue(func() connect.Spec {
 		return connect.Spec{
-			StreamType: connect.StreamTypeUnary,
-			Schema:     v1.File_services_jobs_v1_jobs_proto.Services().ByName("JobsService").Methods().ByName("GetJob"),
-			Procedure:  JobsServiceGetJobProcedure,
+			StreamType:       connect.StreamTypeUnary,
+			Schema:           v1.File_services_jobs_v1_jobs_proto.Services().ByName("JobsService").Methods().ByName("GetJob"),
+			Procedure:        JobsServiceGetJobProcedure,
+			IdempotencyLevel: connect.IdempotencyNoSideEffects,
 		}
 	})
 	jobsServiceUpdateJobSpec = sync.OnceValue(func() connect.Spec {
@@ -76,9 +78,10 @@ var (
 	})
 	jobsServiceListJobsSpec = sync.OnceValue(func() connect.Spec {
 		return connect.Spec{
-			StreamType: connect.StreamTypeUnary,
-			Schema:     v1.File_services_jobs_v1_jobs_proto.Services().ByName("JobsService").Methods().ByName("ListJobs"),
-			Procedure:  JobsServiceListJobsProcedure,
+			StreamType:       connect.StreamTypeUnary,
+			Schema:           v1.File_services_jobs_v1_jobs_proto.Services().ByName("JobsService").Methods().ByName("ListJobs"),
+			Procedure:        JobsServiceListJobsProcedure,
+			IdempotencyLevel: connect.IdempotencyNoSideEffects,
 		}
 	})
 )

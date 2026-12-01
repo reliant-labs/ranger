@@ -516,7 +516,7 @@ sidecarConfigEnvMap = lambda c: SidecarConfig, config_secrets: [str] -> {str: st
 }
 
 # forge:section process-selector RangerProcess
-# forge:hash=9c984509e4271e4b617b06de607b89be9d22ef1cf2f29598d6a86fff92c0bb9d
+# forge:hash=434c1967bb4760163f4ceb6b3abeceeff06b76cc18139a74359f5409b7144142
 # The `ranger` binary binds a config per subcommand, so a workload's env is the
 # binary's root config PLUS the config of the subcommand its process runs.
 # RangerProcess carries the instances (config.k declares one); rangerProcessEnvMap
@@ -589,9 +589,85 @@ schema Root:
 ROOTS: {str: Root} = {
     "server" = Root {
         args = ["server"]
-        env = ["PORT", "LOG_LEVEL", "TLS_CERT_PATH", "TLS_KEY_PATH", "PRE_STOP_DELAY", "SHUTDOWN_TIMEOUT", "LOG_FORMAT", "LOG_SUCCESS_SAMPLE_WINDOW", "AUTO_MIGRATE", "ENVIRONMENT", "RATE_LIMIT_RPS", "RATE_LIMIT_BURST", "DB_MAX_OPEN_CONNS", "DB_MAX_IDLE_CONNS", "DB_CONN_MAX_IDLE_TIME", "DB_CONN_MAX_LIFETIME", "DB_CONNECT_TIMEOUT", "PPROF_ADDR", "SECURITY_HEADERS_ENABLED", "LIVENESS_PATHS", "READINESS_PATHS", "OTEL_EXPORTER_OTLP_ENDPOINT", "READ_MAX_BYTES", "SEND_MAX_BYTES", "JWT_SIGNING_METHOD", "JWT_ISSUER", "JWT_AUDIENCE", "JWT_JWKS_URL", "JWT_ROLES_CLAIM", "JWT_JWKS_SNAPSHOT_FILE", "JWT_JWKS_SNAPSHOT_MAX_AGE", "RANGER_REBALANCE_INTERVAL", "RANGER_TASK_TTL", "RANGER_HEARTBEAT_INTERVAL", "RANGER_LEASE_TTL", "RANGER_HISTORY_LIMIT", "RANGER_REPLICA_ID", "RANGER_SWEEP_INTERVAL", "RANGER_LOAD_REPORT_MAX_AGE", "RANGER_PROMETHEUS_URL", "RANGER_MEMBERSHIP_POLL_INTERVAL", "RANGER_TASK_GC_AFTER", "RANGER_DISTRIBUTOR_POLL_INTERVAL", "RANGER_DISTRIBUTOR_EVICT_AFTER", "RANGER_WATCH_KEEPALIVE_INTERVAL", "RANGER_MAX_WATCHES_PER_PRINCIPAL", "RANGER_ASSIGNMENTS_SEND_MAX_BYTES", "RANGER_MAX_ASSIGNMENT_BYTES", "RANGER_MIN_MEMBERSHIP_PUBLISH_INTERVAL", "RANGER_PROMETHEUS_ALLOWED_HOSTS", "RANGER_MAX_LOAD_REPORTERS"]
-        secrets = ["DATABASE_URL", "JWT_SECRET", "JWT_JWKS_SNAPSHOT"]
-        required_secrets = ["DATABASE_URL"]
+        env = [
+            # forge:section root server env (root)
+            # forge:hash=9c04cc39a7ede7f191834b1b46da7cee76e66c7250cec0b7b75c1194e8bd7ee5
+            "PORT",
+            "LOG_LEVEL",
+            "TLS_CERT_PATH",
+            "TLS_KEY_PATH",
+            "PRE_STOP_DELAY",
+            "SHUTDOWN_TIMEOUT",
+            "LOG_FORMAT",
+            "LOG_SUCCESS_SAMPLE_WINDOW",
+            "AUTO_MIGRATE",
+            "ENVIRONMENT",
+            "RATE_LIMIT_RPS",
+            "RATE_LIMIT_BURST",
+            "DB_MAX_OPEN_CONNS",
+            "DB_MAX_IDLE_CONNS",
+            "DB_CONN_MAX_IDLE_TIME",
+            "DB_CONN_MAX_LIFETIME",
+            "DB_CONNECT_TIMEOUT",
+            "PPROF_ADDR",
+            "SECURITY_HEADERS_ENABLED",
+            "LIVENESS_PATHS",
+            "READINESS_PATHS",
+            "OTEL_EXPORTER_OTLP_ENDPOINT",
+            "READ_MAX_BYTES",
+            "SEND_MAX_BYTES",
+            "JWT_SIGNING_METHOD",
+            "JWT_ISSUER",
+            "JWT_AUDIENCE",
+            "JWT_JWKS_URL",
+            "JWT_ROLES_CLAIM",
+            "JWT_JWKS_SNAPSHOT_FILE",
+            "JWT_JWKS_SNAPSHOT_MAX_AGE",
+
+            # forge:section root server env ranger
+            # forge:hash=d82766eec4b21352a577e2cfd5417f07966af49ab399381aad5b1573fb4f9e6c
+            "RANGER_REBALANCE_INTERVAL",
+            "RANGER_TASK_TTL",
+            "RANGER_HEARTBEAT_INTERVAL",
+            "RANGER_LEASE_TTL",
+            "RANGER_HISTORY_LIMIT",
+            "RANGER_REPLICA_ID",
+            "RANGER_SWEEP_INTERVAL",
+            "RANGER_LOAD_REPORT_MAX_AGE",
+            "RANGER_PROMETHEUS_URL",
+            "RANGER_MEMBERSHIP_POLL_INTERVAL",
+            "RANGER_TASK_GC_AFTER",
+            "RANGER_DISTRIBUTOR_POLL_INTERVAL",
+            "RANGER_DISTRIBUTOR_EVICT_AFTER",
+            "RANGER_WATCH_KEEPALIVE_INTERVAL",
+            "RANGER_MAX_WATCHES_PER_PRINCIPAL",
+            "RANGER_ASSIGNMENTS_SEND_MAX_BYTES",
+            "RANGER_MAX_ASSIGNMENT_BYTES",
+            "RANGER_MIN_MEMBERSHIP_PUBLISH_INTERVAL",
+            "RANGER_PROMETHEUS_ALLOWED_HOSTS",
+            "RANGER_MAX_LOAD_REPORTERS",
+
+            # forge:section root server env (end)
+            # forge:hash=5f9c6a7fdb9298baa6eec31c8014fe10314296caafa4ac98f639bc3bab744f8a
+        ]
+        secrets = [
+            # forge:section root server secrets (root)
+            # forge:hash=7f7228991db82c62cb32b41fc7df79fda3373bce5e1b84d7fa23ea2b7199723a
+            "DATABASE_URL",
+            "JWT_SECRET",
+            "JWT_JWKS_SNAPSHOT",
+
+            # forge:section root server secrets (end)
+            # forge:hash=da71233e2ce2cfd7d4db59faaf0705b59e9a1cf1adf64ad2f0f5fefb6e825cce
+        ]
+        required_secrets = [
+            # forge:section root server required_secrets (root)
+            # forge:hash=b4f773247b0219a1150e0d47d3159b20b48c725bd0fe05842cf2197220790343
+            "DATABASE_URL",
+
+            # forge:section root server required_secrets (end)
+            # forge:hash=593bf067786b148d7127f969d1356e42b00219707bb3ca143b030e4341e59ada
+        ]
     }
 }
 

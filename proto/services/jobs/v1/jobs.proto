@@ -22,7 +22,9 @@ service JobsService {
 
   // GetJobStatus reports a job's live state: who leads it, its current
   // generation and balance, and its tasks.
-  rpc GetJobStatus(GetJobStatusRequest) returns (GetJobStatusResponse);
+  rpc GetJobStatus(GetJobStatusRequest) returns (GetJobStatusResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
 
   // Job CRUD — quintet completed by forge (one-time); the wire contract is yours.
   rpc CreateJob(CreateJobRequest) returns (CreateJobResponse) {
@@ -32,6 +34,7 @@ service JobsService {
     };
   }
   rpc GetJob(GetJobRequest) returns (GetJobResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
     option (forge.v1.method) = {auth_required: true};
   }
   rpc UpdateJob(UpdateJobRequest) returns (UpdateJobResponse) {
@@ -47,6 +50,7 @@ service JobsService {
     };
   }
   rpc ListJobs(ListJobsRequest) returns (ListJobsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
     option (forge.v1.method) = {auth_required: true};
   }
 }

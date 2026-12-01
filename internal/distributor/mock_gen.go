@@ -17,14 +17,15 @@ import (
 )
 
 // forge:section MockService
-// forge:hash=3536e026755c3b9a69141a97094eabc97212fb65e2013a5cc2451c27f0e12ec2
+// forge:hash=0ff99cd54e85e073621136ee96109922d2105c6a4fb49a736a771dbda9e6e7f2
 
 // MockService is a test mock for the Service interface.
 //
 // The embedded contractkit.Recorder records every call so tests can
-// assert call counts and captured arguments. Set XxxFunc fields to
-// override per-method behaviour; unset methods return the canonical
-// "MockService.<Method>Func not set" error.
+// assert call counts and captured arguments; each method's <Method>Calls
+// returns its calls with every argument as a named, typed field. Set
+// XxxFunc fields to override per-method behaviour; unset methods return the
+// canonical "MockService.<Method>Func not set" error.
 type MockService struct {
 	contractkit.Recorder
 	RunFunc       func(context.Context) error
@@ -69,18 +70,95 @@ func (m *MockService) Watchers() int {
 	return 0
 }
 
+// MockServiceRunCall is one recorded call of MockService.Run, one
+// field per parameter.
+type MockServiceRunCall struct {
+	Ctx context.Context
+}
+
+// RunCalls returns every recorded Run call, oldest first, with
+// its arguments typed. It reads the same log as Calls("Run").
+func (m *MockService) RunCalls() []MockServiceRunCall {
+	var out []MockServiceRunCall
+	for _, c := range m.Recorder.Calls("Run") {
+		var r MockServiceRunCall
+		r.Ctx, _ = c.Args[0].(context.Context)
+		out = append(out, r)
+	}
+	return out
+}
+
+// MockServiceSubscribeCall is one recorded call of MockService.Subscribe, one
+// field per parameter.
+type MockServiceSubscribeCall struct {
+	Ctx       context.Context
+	JobID     string
+	Principal string
+}
+
+// SubscribeCalls returns every recorded Subscribe call, oldest first, with
+// its arguments typed. It reads the same log as Calls("Subscribe").
+func (m *MockService) SubscribeCalls() []MockServiceSubscribeCall {
+	var out []MockServiceSubscribeCall
+	for _, c := range m.Recorder.Calls("Subscribe") {
+		var r MockServiceSubscribeCall
+		r.Ctx, _ = c.Args[0].(context.Context)
+		r.JobID, _ = c.Args[1].(string)
+		r.Principal, _ = c.Args[2].(string)
+		out = append(out, r)
+	}
+	return out
+}
+
+// MockServiceLatestCall is one recorded call of MockService.Latest, one
+// field per parameter.
+type MockServiceLatestCall struct {
+	Ctx   context.Context
+	JobID string
+}
+
+// LatestCalls returns every recorded Latest call, oldest first, with
+// its arguments typed. It reads the same log as Calls("Latest").
+func (m *MockService) LatestCalls() []MockServiceLatestCall {
+	var out []MockServiceLatestCall
+	for _, c := range m.Recorder.Calls("Latest") {
+		var r MockServiceLatestCall
+		r.Ctx, _ = c.Args[0].(context.Context)
+		r.JobID, _ = c.Args[1].(string)
+		out = append(out, r)
+	}
+	return out
+}
+
+// MockServiceWatchersCall is one recorded call of MockService.Watchers, one
+// field per parameter.
+type MockServiceWatchersCall struct {
+}
+
+// WatchersCalls returns every recorded Watchers call, oldest first, with
+// its arguments typed. It reads the same log as Calls("Watchers").
+func (m *MockService) WatchersCalls() []MockServiceWatchersCall {
+	var out []MockServiceWatchersCall
+	for range m.Recorder.Calls("Watchers") {
+		var r MockServiceWatchersCall
+		out = append(out, r)
+	}
+	return out
+}
+
 // Compile-time check.
 var _ Service = (*MockService)(nil)
 
 // forge:section MockStore
-// forge:hash=b4ce434400de31c7248d867b6faccbeaafe195e06bbde540fcb33e3512006ed5
+// forge:hash=17bf999469b3279743a24a7a94307a9da673f175dda2c352190c2e5e027237e5
 
 // MockStore is a test mock for the Store interface.
 //
 // The embedded contractkit.Recorder records every call so tests can
-// assert call counts and captured arguments. Set XxxFunc fields to
-// override per-method behaviour; unset methods return the canonical
-// "MockStore.<Method>Func not set" error.
+// assert call counts and captured arguments; each method's <Method>Calls
+// returns its calls with every argument as a named, typed field. Set
+// XxxFunc fields to override per-method behaviour; unset methods return the
+// canonical "MockStore.<Method>Func not set" error.
 type MockStore struct {
 	contractkit.Recorder
 	LatestAssignmentFunc  func(context.Context, string) (*sharedv1.Assignment, store.AssignmentMeta, error)
@@ -113,6 +191,66 @@ func (m *MockStore) ListenAssignments(ctx context.Context, fn func(jobID string,
 		return m.ListenAssignmentsFunc(ctx, fn)
 	}
 	return contractkit.MockNotSet("MockStore", "ListenAssignments")
+}
+
+// MockStoreLatestAssignmentCall is one recorded call of MockStore.LatestAssignment, one
+// field per parameter.
+type MockStoreLatestAssignmentCall struct {
+	Ctx   context.Context
+	JobID string
+}
+
+// LatestAssignmentCalls returns every recorded LatestAssignment call, oldest first, with
+// its arguments typed. It reads the same log as Calls("LatestAssignment").
+func (m *MockStore) LatestAssignmentCalls() []MockStoreLatestAssignmentCall {
+	var out []MockStoreLatestAssignmentCall
+	for _, c := range m.Recorder.Calls("LatestAssignment") {
+		var r MockStoreLatestAssignmentCall
+		r.Ctx, _ = c.Args[0].(context.Context)
+		r.JobID, _ = c.Args[1].(string)
+		out = append(out, r)
+	}
+	return out
+}
+
+// MockStoreLatestGenerationsCall is one recorded call of MockStore.LatestGenerations, one
+// field per parameter.
+type MockStoreLatestGenerationsCall struct {
+	Ctx    context.Context
+	JobIDs []string
+}
+
+// LatestGenerationsCalls returns every recorded LatestGenerations call, oldest first, with
+// its arguments typed. It reads the same log as Calls("LatestGenerations").
+func (m *MockStore) LatestGenerationsCalls() []MockStoreLatestGenerationsCall {
+	var out []MockStoreLatestGenerationsCall
+	for _, c := range m.Recorder.Calls("LatestGenerations") {
+		var r MockStoreLatestGenerationsCall
+		r.Ctx, _ = c.Args[0].(context.Context)
+		r.JobIDs, _ = c.Args[1].([]string)
+		out = append(out, r)
+	}
+	return out
+}
+
+// MockStoreListenAssignmentsCall is one recorded call of MockStore.ListenAssignments, one
+// field per parameter.
+type MockStoreListenAssignmentsCall struct {
+	Ctx context.Context
+	Fn  func(jobID string, generation uint64)
+}
+
+// ListenAssignmentsCalls returns every recorded ListenAssignments call, oldest first, with
+// its arguments typed. It reads the same log as Calls("ListenAssignments").
+func (m *MockStore) ListenAssignmentsCalls() []MockStoreListenAssignmentsCall {
+	var out []MockStoreListenAssignmentsCall
+	for _, c := range m.Recorder.Calls("ListenAssignments") {
+		var r MockStoreListenAssignmentsCall
+		r.Ctx, _ = c.Args[0].(context.Context)
+		r.Fn, _ = c.Args[1].(func(jobID string, generation uint64))
+		out = append(out, r)
+	}
+	return out
 }
 
 // Compile-time check.

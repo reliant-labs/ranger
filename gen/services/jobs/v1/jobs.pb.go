@@ -1148,14 +1148,14 @@ const file_services_jobs_v1_jobs_proto_rawDesc = "" +
 	"\x04jobs\x18\x01 \x03(\v2\x15.services.jobs.v1.JobR\x04jobs\x12&\n" +
 	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken\x12\x1f\n" +
 	"\vtotal_count\x18\x03 \x01(\x05R\n" +
-	"totalCount2\x90\x05\n" +
-	"\vJobsService\x12]\n" +
-	"\fGetJobStatus\x12%.services.jobs.v1.GetJobStatusRequest\x1a&.services.jobs.v1.GetJobStatusResponse\x12^\n" +
-	"\tCreateJob\x12\".services.jobs.v1.CreateJobRequest\x1a#.services.jobs.v1.CreateJobResponse\"\b\xa2\xbb\x18\x04\b\x01(\x01\x12S\n" +
-	"\x06GetJob\x12\x1f.services.jobs.v1.GetJobRequest\x1a .services.jobs.v1.GetJobResponse\"\x06\xa2\xbb\x18\x02\b\x01\x12^\n" +
+	"totalCount2\x9b\x05\n" +
+	"\vJobsService\x12b\n" +
+	"\fGetJobStatus\x12%.services.jobs.v1.GetJobStatusRequest\x1a&.services.jobs.v1.GetJobStatusResponse\"\x03\x90\x02\x01\x12^\n" +
+	"\tCreateJob\x12\".services.jobs.v1.CreateJobRequest\x1a#.services.jobs.v1.CreateJobResponse\"\b\xa2\xbb\x18\x04\b\x01(\x01\x12V\n" +
+	"\x06GetJob\x12\x1f.services.jobs.v1.GetJobRequest\x1a .services.jobs.v1.GetJobResponse\"\t\xa2\xbb\x18\x02\b\x01\x90\x02\x01\x12^\n" +
 	"\tUpdateJob\x12\".services.jobs.v1.UpdateJobRequest\x1a#.services.jobs.v1.UpdateJobResponse\"\b\xa2\xbb\x18\x04\b\x01(\x01\x12^\n" +
-	"\tDeleteJob\x12\".services.jobs.v1.DeleteJobRequest\x1a#.services.jobs.v1.DeleteJobResponse\"\b\xa2\xbb\x18\x04\b\x01(\x01\x12Y\n" +
-	"\bListJobs\x12!.services.jobs.v1.ListJobsRequest\x1a\".services.jobs.v1.ListJobsResponse\"\x06\xa2\xbb\x18\x02\b\x01\x1aR\x82\xb5\x18N\n" +
+	"\tDeleteJob\x12\".services.jobs.v1.DeleteJobRequest\x1a#.services.jobs.v1.DeleteJobResponse\"\b\xa2\xbb\x18\x04\b\x01(\x01\x12\\\n" +
+	"\bListJobs\x12!.services.jobs.v1.ListJobsRequest\x1a\".services.jobs.v1.ListJobsResponse\"\t\xa2\xbb\x18\x02\b\x01\x90\x02\x01\x1aR\x82\xb5\x18N\n" +
 	"\vJobsService\x12\x051.0.0\x1a8Administer sharded jobs and their sharding configurationB<Z:github.com/reliant-labs/ranger/gen/services/jobs/v1;jobsv1b\x06proto3"
 
 var (

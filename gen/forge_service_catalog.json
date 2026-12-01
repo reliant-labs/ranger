@@ -74,7 +74,7 @@
           "output": "services.assignments.v1.GetAssignmentResponse",
           "client_streaming": false,
           "server_streaming": false,
-          "idempotency": "UNKNOWN",
+          "idempotency": "NO_SIDE_EFFECTS",
           "auth_required": true
         },
         {
@@ -84,7 +84,7 @@
           "output": "services.assignments.v1.ListGenerationsResponse",
           "client_streaming": false,
           "server_streaming": false,
-          "idempotency": "UNKNOWN",
+          "idempotency": "NO_SIDE_EFFECTS",
           "auth_required": true
         },
         {
@@ -104,7 +104,7 @@
           "output": "services.assignments.v1.WatchAssignmentResponse",
           "client_streaming": false,
           "server_streaming": true,
-          "idempotency": "UNKNOWN",
+          "idempotency": "NO_SIDE_EFFECTS",
           "auth_required": true
         }
       ],
@@ -122,14 +122,18 @@
             "ServerStreaming": false,
             "AuthRequired": true,
             "Errors": null,
-            "Idempotency": "IDEMPOTENCY_UNKNOWN",
+            "NoSideEffects": true,
+            "Idempotency": "NO_SIDE_EFFECTS",
             "InputTypeFQ": "services.assignments.v1.GetAssignmentRequest",
             "OutputTypeFQ": "services.assignments.v1.GetAssignmentResponse",
             "InputProtoFile": "services/assignments/v1/assignments.proto",
             "OutputProtoFile": "services/assignments/v1/assignments.proto",
+            "InputGoImportPath": "github.com/reliant-labs/ranger/gen/services/assignments/v1",
+            "OutputGoImportPath": "github.com/reliant-labs/ranger/gen/services/assignments/v1",
             "Activity": {
               "Mutating": false
-            }
+            },
+            "Description": "GetAssignment returns a job's latest assignment."
           },
           {
             "Name": "WatchAssignment",
@@ -139,14 +143,18 @@
             "ServerStreaming": true,
             "AuthRequired": true,
             "Errors": null,
-            "Idempotency": "IDEMPOTENCY_UNKNOWN",
+            "NoSideEffects": true,
+            "Idempotency": "NO_SIDE_EFFECTS",
             "InputTypeFQ": "services.assignments.v1.WatchAssignmentRequest",
             "OutputTypeFQ": "services.assignments.v1.WatchAssignmentResponse",
             "InputProtoFile": "services/assignments/v1/assignments.proto",
             "OutputProtoFile": "services/assignments/v1/assignments.proto",
+            "InputGoImportPath": "github.com/reliant-labs/ranger/gen/services/assignments/v1",
+            "OutputGoImportPath": "github.com/reliant-labs/ranger/gen/services/assignments/v1",
             "Activity": {
               "Mutating": false
-            }
+            },
+            "Description": "WatchAssignment streams a job's assignment: at once if the server holds\none the caller does not (a different job_id than known_job_id, or a\ngeneration above known_generation), then every newer generation, with\nkeepalives in between so a silently dead stream is detectable. The\nstream is long-lived; clients redial when it ends."
           },
           {
             "Name": "ListGenerations",
@@ -156,14 +164,18 @@
             "ServerStreaming": false,
             "AuthRequired": true,
             "Errors": null,
-            "Idempotency": "IDEMPOTENCY_UNKNOWN",
+            "NoSideEffects": true,
+            "Idempotency": "NO_SIDE_EFFECTS",
             "InputTypeFQ": "services.assignments.v1.ListGenerationsRequest",
             "OutputTypeFQ": "services.assignments.v1.ListGenerationsResponse",
             "InputProtoFile": "services/assignments/v1/assignments.proto",
             "OutputProtoFile": "services/assignments/v1/assignments.proto",
+            "InputGoImportPath": "github.com/reliant-labs/ranger/gen/services/assignments/v1",
+            "OutputGoImportPath": "github.com/reliant-labs/ranger/gen/services/assignments/v1",
             "Activity": {
               "Mutating": false
-            }
+            },
+            "Description": "ListGenerations summarizes a job's recent generations, newest first."
           },
           {
             "Name": "RequestRebalance",
@@ -178,11 +190,14 @@
             "OutputTypeFQ": "services.assignments.v1.RequestRebalanceResponse",
             "InputProtoFile": "services/assignments/v1/assignments.proto",
             "OutputProtoFile": "services/assignments/v1/assignments.proto",
+            "InputGoImportPath": "github.com/reliant-labs/ranger/gen/services/assignments/v1",
+            "OutputGoImportPath": "github.com/reliant-labs/ranger/gen/services/assignments/v1",
             "Activity": {
               "Mutating": true,
               "Declared": true,
               "None": "the outcome is recorded as an assignment generation with reason requested"
-            }
+            },
+            "Description": "RequestRebalance asks the job's leader to run its balancer now instead\nof at the next interval."
           }
         ],
         "ProtoFile": "services/assignments/v1/assignments.proto",
@@ -589,7 +604,7 @@
           "output": "services.jobs.v1.GetJobResponse",
           "client_streaming": false,
           "server_streaming": false,
-          "idempotency": "UNKNOWN",
+          "idempotency": "NO_SIDE_EFFECTS",
           "auth_required": true
         },
         {
@@ -599,7 +614,7 @@
           "output": "services.jobs.v1.GetJobStatusResponse",
           "client_streaming": false,
           "server_streaming": false,
-          "idempotency": "UNKNOWN",
+          "idempotency": "NO_SIDE_EFFECTS",
           "auth_required": true
         },
         {
@@ -609,7 +624,7 @@
           "output": "services.jobs.v1.ListJobsResponse",
           "client_streaming": false,
           "server_streaming": false,
-          "idempotency": "UNKNOWN",
+          "idempotency": "NO_SIDE_EFFECTS",
           "auth_required": true
         },
         {
@@ -637,14 +652,18 @@
             "ServerStreaming": false,
             "AuthRequired": true,
             "Errors": null,
-            "Idempotency": "IDEMPOTENCY_UNKNOWN",
+            "NoSideEffects": true,
+            "Idempotency": "NO_SIDE_EFFECTS",
             "InputTypeFQ": "services.jobs.v1.GetJobStatusRequest",
             "OutputTypeFQ": "services.jobs.v1.GetJobStatusResponse",
             "InputProtoFile": "services/jobs/v1/jobs.proto",
             "OutputProtoFile": "services/jobs/v1/jobs.proto",
+            "InputGoImportPath": "github.com/reliant-labs/ranger/gen/services/jobs/v1",
+            "OutputGoImportPath": "github.com/reliant-labs/ranger/gen/services/jobs/v1",
             "Activity": {
               "Mutating": false
-            }
+            },
+            "Description": "GetJobStatus reports a job's live state: who leads it, its current\ngeneration and balance, and its tasks."
           },
           {
             "Name": "CreateJob",
@@ -659,6 +678,8 @@
             "OutputTypeFQ": "services.jobs.v1.CreateJobResponse",
             "InputProtoFile": "services/jobs/v1/jobs.proto",
             "OutputProtoFile": "services/jobs/v1/jobs.proto",
+            "InputGoImportPath": "github.com/reliant-labs/ranger/gen/services/jobs/v1",
+            "OutputGoImportPath": "github.com/reliant-labs/ranger/gen/services/jobs/v1",
             "Activity": {
               "Mutating": true,
               "Declared": true,
@@ -666,7 +687,8 @@
               "TargetKind": "job",
               "Implied": true,
               "Writer": "INTERCEPTOR"
-            }
+            },
+            "Description": "Job CRUD — quintet completed by forge (one-time); the wire contract is yours."
           },
           {
             "Name": "GetJob",
@@ -676,11 +698,14 @@
             "ServerStreaming": false,
             "AuthRequired": true,
             "Errors": null,
-            "Idempotency": "IDEMPOTENCY_UNKNOWN",
+            "NoSideEffects": true,
+            "Idempotency": "NO_SIDE_EFFECTS",
             "InputTypeFQ": "services.jobs.v1.GetJobRequest",
             "OutputTypeFQ": "services.jobs.v1.GetJobResponse",
             "InputProtoFile": "services/jobs/v1/jobs.proto",
             "OutputProtoFile": "services/jobs/v1/jobs.proto",
+            "InputGoImportPath": "github.com/reliant-labs/ranger/gen/services/jobs/v1",
+            "OutputGoImportPath": "github.com/reliant-labs/ranger/gen/services/jobs/v1",
             "Activity": {
               "Mutating": false
             }
@@ -698,6 +723,8 @@
             "OutputTypeFQ": "services.jobs.v1.UpdateJobResponse",
             "InputProtoFile": "services/jobs/v1/jobs.proto",
             "OutputProtoFile": "services/jobs/v1/jobs.proto",
+            "InputGoImportPath": "github.com/reliant-labs/ranger/gen/services/jobs/v1",
+            "OutputGoImportPath": "github.com/reliant-labs/ranger/gen/services/jobs/v1",
             "Activity": {
               "Mutating": true,
               "Declared": true,
@@ -720,6 +747,8 @@
             "OutputTypeFQ": "services.jobs.v1.DeleteJobResponse",
             "InputProtoFile": "services/jobs/v1/jobs.proto",
             "OutputProtoFile": "services/jobs/v1/jobs.proto",
+            "InputGoImportPath": "github.com/reliant-labs/ranger/gen/services/jobs/v1",
+            "OutputGoImportPath": "github.com/reliant-labs/ranger/gen/services/jobs/v1",
             "Activity": {
               "Mutating": true,
               "Declared": true,
@@ -737,11 +766,14 @@
             "ServerStreaming": false,
             "AuthRequired": true,
             "Errors": null,
-            "Idempotency": "IDEMPOTENCY_UNKNOWN",
+            "NoSideEffects": true,
+            "Idempotency": "NO_SIDE_EFFECTS",
             "InputTypeFQ": "services.jobs.v1.ListJobsRequest",
             "OutputTypeFQ": "services.jobs.v1.ListJobsResponse",
             "InputProtoFile": "services/jobs/v1/jobs.proto",
             "OutputProtoFile": "services/jobs/v1/jobs.proto",
+            "InputGoImportPath": "github.com/reliant-labs/ranger/gen/services/jobs/v1",
+            "OutputGoImportPath": "github.com/reliant-labs/ranger/gen/services/jobs/v1",
             "Activity": {
               "Mutating": false
             }
@@ -1348,11 +1380,14 @@
             "OutputTypeFQ": "services.load.v1.ReportLoadResponse",
             "InputProtoFile": "services/load/v1/load.proto",
             "OutputProtoFile": "services/load/v1/load.proto",
+            "InputGoImportPath": "github.com/reliant-labs/ranger/gen/services/load/v1",
+            "OutputGoImportPath": "github.com/reliant-labs/ranger/gen/services/load/v1",
             "Activity": {
               "Mutating": true,
               "Declared": true,
               "None": "load telemetry sent every few seconds by every router; it changes nothing an operator manages"
-            }
+            },
+            "Description": "ReportLoad records one window of load a router sent to the job's key\nranges. Only the \"proxy\" and \"admin\" roles may call it; the job must use\nthe \"router\" load source for the balancer to read what is reported."
           }
         ],
         "ProtoFile": "services/load/v1/load.proto",
@@ -1533,11 +1568,14 @@
             "OutputTypeFQ": "services.tasks.v1.HeartbeatResponse",
             "InputProtoFile": "services/tasks/v1/tasks.proto",
             "OutputProtoFile": "services/tasks/v1/tasks.proto",
+            "InputGoImportPath": "github.com/reliant-labs/ranger/gen/services/tasks/v1",
+            "OutputGoImportPath": "github.com/reliant-labs/ranger/gen/services/tasks/v1",
             "Activity": {
               "Mutating": true,
               "Declared": true,
               "None": "liveness and load telemetry sent every few seconds by every task; membership changes surface as assignment generations"
-            }
+            },
+            "Description": "Heartbeat registers a task on first call and keeps it in the job;\neach call may carry a load report."
           },
           {
             "Name": "Deregister",
@@ -1552,11 +1590,14 @@
             "OutputTypeFQ": "services.tasks.v1.DeregisterResponse",
             "InputProtoFile": "services/tasks/v1/tasks.proto",
             "OutputProtoFile": "services/tasks/v1/tasks.proto",
+            "InputGoImportPath": "github.com/reliant-labs/ranger/gen/services/tasks/v1",
+            "OutputGoImportPath": "github.com/reliant-labs/ranger/gen/services/tasks/v1",
             "Activity": {
               "Mutating": true,
               "Declared": true,
               "None": "a task leaving is recorded as the next assignment generation (reason membership)"
-            }
+            },
+            "Description": "Deregister removes a task at once (graceful shutdown) so its ranges are\nreassigned without waiting out the task TTL."
           }
         ],
         "ProtoFile": "services/tasks/v1/tasks.proto",
