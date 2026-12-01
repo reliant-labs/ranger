@@ -37,9 +37,9 @@ import (
 	"time"
 
 	sharedv1 "github.com/reliant-labs/ranger/gen/shared/v1"
+	"github.com/reliant-labs/ranger/internal/config"
 	"github.com/reliant-labs/ranger/internal/metrics"
 	"github.com/reliant-labs/ranger/internal/store"
-	"github.com/reliant-labs/ranger/pkg/config"
 )
 
 // Defaults for a RangerConfig whose field is unset.

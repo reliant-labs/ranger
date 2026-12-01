@@ -9,7 +9,7 @@ import (
 
 	pb "github.com/reliant-labs/ranger/gen/services/jobs/v1"
 	jobsv1connect "github.com/reliant-labs/ranger/gen/services/jobs/v1/jobsv1connect"
-	"github.com/reliant-labs/ranger/pkg/config"
+	"github.com/reliant-labs/ranger/internal/config"
 
 	"github.com/reliant-labs/forge/pkg/orm"
 

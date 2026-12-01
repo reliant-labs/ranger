@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 
-	"github.com/reliant-labs/ranger/pkg/config"
+	"github.com/reliant-labs/ranger/internal/config"
 )
 
 // Deps holds dependencies for the store package.

@@ -9,8 +9,8 @@ import (
 
 	pb "github.com/reliant-labs/ranger/gen/services/tasks/v1"
 	tasksv1connect "github.com/reliant-labs/ranger/gen/services/tasks/v1/tasksv1connect"
+	"github.com/reliant-labs/ranger/internal/config"
 	"github.com/reliant-labs/ranger/internal/store"
-	"github.com/reliant-labs/ranger/pkg/config"
 )
 
 // Deps holds dependencies for the tasks service. Composition

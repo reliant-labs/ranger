@@ -12,8 +12,8 @@ import (
 	"github.com/reliant-labs/forge/pkg/testkit"
 
 	forgedb "github.com/reliant-labs/ranger/db"
+	"github.com/reliant-labs/ranger/internal/config"
 	"github.com/reliant-labs/ranger/internal/store"
-	"github.com/reliant-labs/ranger/pkg/config"
 )
 
 func routerIn(reporter, inc string) store.RouterLoadInput {

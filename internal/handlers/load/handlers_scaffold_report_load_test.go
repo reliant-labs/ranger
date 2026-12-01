@@ -22,9 +22,9 @@ import (
 	jobsv1 "github.com/reliant-labs/ranger/gen/services/jobs/v1"
 	pb "github.com/reliant-labs/ranger/gen/services/load/v1"
 	sharedv1 "github.com/reliant-labs/ranger/gen/shared/v1"
+	"github.com/reliant-labs/ranger/internal/config"
 	load "github.com/reliant-labs/ranger/internal/handlers/load"
 	"github.com/reliant-labs/ranger/internal/store"
-	"github.com/reliant-labs/ranger/pkg/config"
 	"github.com/reliant-labs/ranger/pkg/keyspace"
 )
 

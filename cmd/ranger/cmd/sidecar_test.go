@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/reliant-labs/ranger/pkg/config"
+	"github.com/reliant-labs/ranger/internal/config"
 )
 
 func host(h string, err error) func() (string, error) {

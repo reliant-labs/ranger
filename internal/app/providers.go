@@ -18,8 +18,8 @@ import (
 	"github.com/reliant-labs/forge/pkg/orm"
 	"github.com/reliant-labs/forge/pkg/serverkit"
 
-	"github.com/reliant-labs/ranger/pkg/config"
-	"github.com/reliant-labs/ranger/pkg/middleware"
+	"github.com/reliant-labs/ranger/internal/config"
+	"github.com/reliant-labs/ranger/internal/middleware"
 
 	// Blank import registers the "pgx" database/sql driver NewDB opens by
 	// name.
@@ -122,7 +122,7 @@ type UserAuthDeps struct {
 	// Enrich is the enrich seam when it needs dependencies: the one component
 	// whose value implements middleware.ClaimsEnricher (a members lookup
 	// that maps the IdP subject to a tenant and role). With none, the
-	// package-level enrichClaims in pkg/middleware runs.
+	// package-level enrichClaims in internal/middleware runs.
 	//
 	// forge:optional-dep
 	Enrich middleware.ClaimsEnricher

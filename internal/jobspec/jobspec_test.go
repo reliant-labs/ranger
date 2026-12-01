@@ -12,9 +12,9 @@ import (
 
 	jobsv1 "github.com/reliant-labs/ranger/gen/services/jobs/v1"
 	sharedv1 "github.com/reliant-labs/ranger/gen/shared/v1"
+	"github.com/reliant-labs/ranger/internal/config"
 	"github.com/reliant-labs/ranger/internal/jobspec"
 	"github.com/reliant-labs/ranger/internal/loadsource"
-	"github.com/reliant-labs/ranger/pkg/config"
 )
 
 func mustStruct(t *testing.T, m map[string]any) *structpb.Struct {

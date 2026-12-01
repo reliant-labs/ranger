@@ -32,7 +32,7 @@ import (
 
 	forgedb "github.com/reliant-labs/ranger/db"
 	"github.com/reliant-labs/ranger/internal/app"
-	"github.com/reliant-labs/ranger/pkg/config"
+	"github.com/reliant-labs/ranger/internal/config"
 )
 
 // runRoot runs one root (roots_gen.go hands it the root a command names):
@@ -145,7 +145,7 @@ func ServerConfig(cfg *config.Config) (serverkit.Config, error) {
 
 // serverkitConfig projects this project's typed *config.Config onto the
 // vendor-neutral serverkit.Config, so serverkit needs no compile-time
-// dependency on pkg/config.
+// dependency on internal/config.
 func serverkitConfig(cfg *config.Config) (serverkit.Config, error) {
 	skCfg := serverkit.Config{
 		Addr: fmt.Sprintf(":%d", cfg.Port),
