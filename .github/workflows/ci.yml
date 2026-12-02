@@ -364,6 +364,13 @@ jobs:
           tags: ranger:ci
           cache-from: type=gha,scope=ci-ranger
           cache-to: type=gha,scope=ci-ranger,mode=max
+          # The production stage runs `apk upgrade`; a cached layer would keep
+          # the runtime packages of whichever build first wrote it, and Trivy
+          # below would fail on advisories Alpine has already fixed. Rebuild
+          # it every time (seconds), as build-images.yml does; the Go build
+          # stages stay cached.
+          pull: true
+          no-cache-filters: production
       - name: Trivy scan
         uses: aquasecurity/trivy-action@master
         with:
