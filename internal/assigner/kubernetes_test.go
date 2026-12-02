@@ -491,3 +491,50 @@ func TestKubernetesDrainedScaleDownIsNotHeld(t *testing.T) {
 		t.Fatalf("rows = %d after a drained scale-down to 4, want 4 (nothing held)", n)
 	}
 }
+
+// TestKubernetesTakeoverReseedsTheGuard covers L2: a runner that takes its
+// job back under a new epoch must judge departures against what the other
+// leader left, not against what it saw before.
+func TestKubernetesTakeoverReseedsTheGuard(t *testing.T) {
+	w, _ := kubeWorld()
+	sync := w.m.SyncMembersFunc
+	synced := make(chan int, 16)
+	w.m.SyncMembersFunc = func(ctx context.Context, l store.Lease, ms []store.Member) (store.SyncResult, error) {
+		res, err := sync(ctx, l, ms)
+		synced <- len(ms)
+		return res, err
+	}
+	// We led the job while it had one pod.
+	ours := &fakeKube{}
+	ours.set(pod("a", store.TaskStateActive))
+	r := newKubeRunner(t, w, ours, kubeSpec("cart"))
+	if err := r.step(t.Context(), trigMembership); err != nil {
+		t.Fatal(err)
+	}
+	<-synced
+	// Another replica led meanwhile; four pods joined.
+	theirs := &fakeKube{}
+	theirs.set(pod("a", store.TaskStateActive), pod("e", store.TaskStateActive), pod("f", store.TaskStateActive),
+		pod("g", store.TaskStateActive), pod("h", store.TaskStateActive))
+	r2 := newKubeRunner(t, w, theirs, kubeSpec("cart"))
+	if err := r2.step(t.Context(), trigMembership); err != nil {
+		t.Fatal(err)
+	}
+	<-synced
+	// We take the job back under a new epoch while a selector typo hides
+	// all but one pod: four of five departing must be held.
+	ours.set(pod("a", store.TaskStateActive))
+	r.takeover <- struct{}{}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() { defer close(done); r.loop(ctx) }()
+	defer func() { cancel(); <-done }()
+	select {
+	case n := <-synced:
+		if n != 5 {
+			t.Fatalf("first sync after the takeover wrote %d members, want all five (four held)", n)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no sync after the takeover")
+	}
+}

@@ -365,7 +365,7 @@ func (r *runner) loop(ctx context.Context) stopReason {
 			// The lease came back under a new epoch: another replica may
 			// have led, and published, meanwhile. Nothing remembered about
 			// the job can be trusted; reload and look at once.
-			r.prevLoaded, r.lastFP = false, ""
+			r.forgetForTakeover()
 			if !check(trigMembership) {
 				return stopLeaseLost
 			}
@@ -433,6 +433,17 @@ func (r *runner) loop(ctx context.Context) stopReason {
 			lastRebalance = r.s.now()
 			rebalance.Reset(rebalanceEvery)
 		}
+	}
+}
+
+// forgetForTakeover drops what this runner remembers about the job before
+// another replica led it: the previous assignment and fingerprint, and a
+// kubernetes job's guard baseline (reseeded from the rows the other leader
+// left, at the next sync).
+func (r *runner) forgetForTakeover() {
+	r.prevLoaded, r.lastFP = false, ""
+	if r.kube != nil {
+		r.kube.seeded = false
 	}
 }
 
