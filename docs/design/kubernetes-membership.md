@@ -281,8 +281,9 @@ nobody needs it yet, and a weakened LEASED would be worse than none.
 
 ## Decision 5 — failure behavior: fail static, bounded
 
-- **Never synced** (a new leader whose API server is unreachable, RBAC
-  missing, the namespace not allowed on this replica): the runner does not
+- **Never synced** (a new leader whose API server is unreachable, or RBAC
+  missing; a replica whose allowlist excludes the namespace does not lead
+  the job at all, Decision 2): the runner does not
   sync and does not balance. The rows its predecessor wrote age out; the
   assignment stands. Logged once per state change, counted in
   `ranger_membership_source_errors{source="kubernetes"}`.

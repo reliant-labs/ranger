@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -642,11 +643,23 @@ func TestKubernetesSkipsIdenticalWrites(t *testing.T) {
 // while a capable replica stands by.
 func TestSweepSkipsKubernetesJobsItCannotWatch(t *testing.T) {
 	kubeJob := testJob(kubeSpec("cart"))
+	// countSweeps counts the sweeps (each lists the jobs once), so a test can
+	// wait for several to have run before asserting nothing was acquired.
+	countSweeps := func(lw *leaderWorld) *atomic.Int32 {
+		var n atomic.Int32
+		list := lw.m.ListJobsFunc
+		lw.m.ListJobsFunc = func(ctx context.Context) ([]store.Job, error) {
+			n.Add(1)
+			return list(ctx)
+		}
+		return &n
+	}
 	t.Run("no source configured", func(t *testing.T) {
 		lw := newLeaderWorld()
 		lw.setJobs(kubeJob)
+		sweeps := countSweeps(lw)
 		s, stop := runAssigner(t, lw, nil)
-		time.Sleep(200 * time.Millisecond) // twenty sweeps
+		eventually(t, "ten sweeps", func() bool { return sweeps.Load() >= 10 })
 		stop()
 		if n := lw.acquires.Load(); n != 0 || len(s.LedJobs()) != 0 {
 			t.Fatalf("acquired %d times; led %v", n, s.LedJobs())
@@ -655,10 +668,11 @@ func TestSweepSkipsKubernetesJobsItCannotWatch(t *testing.T) {
 	t.Run("namespace not allowed", func(t *testing.T) {
 		lw := newLeaderWorld()
 		lw.setJobs(kubeJob)
+		sweeps := countSweeps(lw)
 		_, stop := runAssignerWith(t, lw, nil, func(s *service) {
 			s.deps.Kubernetes = &fakeKube{allowed: map[string]bool{"other": true}}
 		})
-		time.Sleep(200 * time.Millisecond)
+		eventually(t, "ten sweeps", func() bool { return sweeps.Load() >= 10 })
 		stop()
 		if n := lw.acquires.Load(); n != 0 {
 			t.Fatalf("acquired %d times for a namespace this replica may not watch", n)

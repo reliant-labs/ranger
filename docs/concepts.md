@@ -105,8 +105,10 @@ predecessor's rows at its first sync.
 It fails static, as everything else does:
 
 - A leader that has never synced the Service (API server unreachable, RBAC
-  missing, namespace no longer allowed) does not balance; the assignment
-  stands.
+  missing) does not balance; the assignment stands. A replica that may not
+  watch the namespace at all (no Kubernetes source, or the namespace outside
+  its `ranger.kubernetes_namespaces`) does not lead the job, so a replica
+  that can takes it.
 - A watch that fails after syncing keeps its cache, and the leader keeps
   syncing from it: the last known membership stands, never "everyone is gone
   because the API server is". `ranger_membership_source_last_sync_age{job}`
