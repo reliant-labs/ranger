@@ -33,6 +33,21 @@ ingress:
 podDisruptionBudget:
   enabled: true # Created only with two or more replicas.
 
+# Kubernetes membership (docs/kubernetes.md): jobs with
+# membership_source: kubernetes take their members from a Service's
+# EndpointSlices instead of Rangelet heartbeats. Off by default; enabling it
+# mounts a ServiceAccount token into the server pods, with read-only access to
+# EndpointSlices (nothing else).
+kubernetesMembership:
+  enabled: false
+  # Namespaces whose Services jobs may name: a Role and RoleBinding in each, and
+  # the server's allowlist. Empty means the release namespace. Each namespace
+  # must exist when the chart is installed.
+  namespaces: []
+  # A ClusterRole and ClusterRoleBinding instead, and the allowlist becomes "*"
+  # (any namespace). Cannot be combined with namespaces.
+  clusterWide: false
+
 # Additional environment variables for the server (standard Kubernetes EnvVar objects).
 extraEnv: []
 resources:

@@ -16,7 +16,12 @@ spec:
     metadata:
       labels: {{- include "ranger.selectorLabels" . | nindent 8 }}
     spec:
+      {{- if .Values.kubernetesMembership.enabled }}
+      serviceAccountName: {{ include "ranger.fullname" . }}
+      automountServiceAccountToken: true
+      {{- else }}
       automountServiceAccountToken: false
+      {{- end }}
       terminationGracePeriodSeconds: 45
       securityContext: {{- include "ranger.podSecurityContext" . | nindent 8 }}
       {{- with .Values.imagePullSecrets }}
@@ -47,8 +52,14 @@ spec:
                 secretKeyRef:
                   name: {{ required "database.existingSecret is required" .Values.database.existingSecret | quote }}
                   key: {{ .Values.database.secretKey | quote }}
+            {{- $reserved := list "PORT" "AUTO_MIGRATE" "DATABASE_URL" }}
+            {{- if .Values.kubernetesMembership.enabled }}
+            - name: RANGER_KUBERNETES_NAMESPACES
+              value: {{ include "ranger.kubernetesMembership.namespaces" . | quote }}
+            {{- $reserved = append $reserved "RANGER_KUBERNETES_NAMESPACES" }}
+            {{- end }}
             {{- range .Values.extraEnv }}
-            {{- if has .name (list "PORT" "AUTO_MIGRATE" "DATABASE_URL") }}
+            {{- if has .name $reserved }}
             {{- fail (printf "extraEnv must not override %s" .name) }}
             {{- end }}
             - {{- toYaml . | nindent 14 }}
