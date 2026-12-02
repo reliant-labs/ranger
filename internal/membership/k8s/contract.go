@@ -9,9 +9,11 @@ import "github.com/reliant-labs/ranger/internal/membership"
 // forge:outbound-io
 type Service interface {
 	// Subscribe starts (or joins) the watch of p's Service. onChange is
-	// called, without blocking and from the informer's goroutine, whenever
-	// the Service's slices change and once when the watch first syncs. A
-	// namespace outside ranger.kubernetes_namespaces is ErrNotAllowed.
+	// level-triggered ("the members may have changed since you last read
+	// them"; read Members after it): called once from Subscribe, then
+	// whenever the Service's slices change and when the watch first syncs.
+	// It must not block. A namespace outside ranger.kubernetes_namespaces is
+	// ErrNotAllowed.
 	Subscribe(p membership.KubernetesParams, onChange func()) (membership.Subscription, error)
 	// Watching returns how many Services this replica watches.
 	Watching() int
