@@ -37,7 +37,14 @@ cleanup() {
   fi
   for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null; done
   for pid in "${pids[@]}"; do wait "$pid" 2>/dev/null; done
-  if $created; then k3d cluster delete "$cluster"; fi
+  if $created; then
+    k3d cluster delete "$cluster"
+    # On a loaded Docker host k3d can fail to remove its node container;
+    # never leave the cluster's containers, network or volume behind.
+    docker ps -aq --filter "label=k3d.cluster=$cluster" | xargs -r docker rm -f >/dev/null 2>&1
+    docker network rm "k3d-$cluster" >/dev/null 2>&1
+    docker volume rm "k3d-$cluster-images" >/dev/null 2>&1
+  fi
   if $built; then docker image rm "$image" "$backend_image" >/dev/null 2>&1; fi
   rm -rf "$work"
   exit "$status"
