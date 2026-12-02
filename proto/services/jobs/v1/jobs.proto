@@ -107,7 +107,9 @@ message JobSpec {
   string membership_source = 8;
   // Parameters of membership_source. "kubernetes": namespace (required),
   // service (required), port (the Service port's name; optional when the
-  // Service has one port), address_type ("IPv4", the default, or "IPv6").
+  // Service has one port), address_type ("IPv4", the default, or "IPv6"),
+  // managed_by (the endpointslice.kubernetes.io/managed-by label a slice
+  // must carry; default "endpointslice-controller.k8s.io", "*" for any).
   // "heartbeat" takes none.
   google.protobuf.Struct membership_source_params = 9;
   // Where load comes from: "rangelet" (default), "router", "prometheus", "none".

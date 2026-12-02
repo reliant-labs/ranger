@@ -416,7 +416,9 @@ ranger apikey create --name kvcache-extproc --role proxy --job default/kvcache
 `membership_source_params.namespace` is the Service's Kubernetes namespace;
 the job's own namespace (`default` here) is Ranger's and unrelated. `port`
 names the Service port and may be omitted when the Service has only one;
-`address_type` (`IPv4` by default, or `IPv6`) picks the family on a
+`managed_by` (Kubernetes' own endpoint-slice controller by default) names
+the controller whose slices are trusted, and `address_type` (`IPv4` by
+default, or `IPv6`) picks the family on a
 dual-stack Service.
 
 Each ready pod becomes a task whose id is the pod name and whose address is

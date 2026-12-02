@@ -159,7 +159,9 @@ type JobSpec struct {
 	MembershipSource string `protobuf:"bytes,8,opt,name=membership_source,json=membershipSource,proto3" json:"membership_source,omitempty"`
 	// Parameters of membership_source. "kubernetes": namespace (required),
 	// service (required), port (the Service port's name; optional when the
-	// Service has one port), address_type ("IPv4", the default, or "IPv6").
+	// Service has one port), address_type ("IPv4", the default, or "IPv6"),
+	// managed_by (the endpointslice.kubernetes.io/managed-by label a slice
+	// must carry; default "endpointslice-controller.k8s.io", "*" for any).
 	// "heartbeat" takes none.
 	MembershipSourceParams *structpb.Struct `protobuf:"bytes,9,opt,name=membership_source_params,json=membershipSourceParams,proto3" json:"membership_source_params,omitempty"`
 	// Where load comes from: "rangelet" (default), "router", "prometheus", "none".

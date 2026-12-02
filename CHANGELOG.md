@@ -12,7 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Kubernetes membership source (`membership_source: "kubernetes"`).** A job
   can take its tasks from the EndpointSlices of a Service instead of from
   heartbeats (`membership_source_params`: `namespace`, `service`, optional
-  `port` name and `address_type`). Each pod endpoint is a task (id = pod name,
+  `port` name, `address_type` and `managed_by`). Each pod endpoint is a task (id = pod name,
   incarnation = pod UID, address = endpoint `IP:port`, zone from the
   endpoint, capacity 1): ready is ACTIVE, terminating but still serving is
   DRAINING, so a deleted, evicted or scaled-down pod's ranges move within

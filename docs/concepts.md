@@ -65,12 +65,13 @@ written.
 }
 ```
 
-| Parameter      | Required | Meaning                                                                                                                          |
-| -------------- | -------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| `namespace`    | yes      | the Service's Kubernetes namespace (unrelated to the job's own namespace); must be one the server may watch                      |
-| `service`      | yes      | the Service; its EndpointSlices (label `kubernetes.io/service-name`) are the members                                             |
-| `port`         | no       | name of the Service port whose endpoint port goes into each task's address; may be omitted when the Service has exactly one port |
-| `address_type` | no       | `IPv4` (default) or `IPv6`: which EndpointSlices to read on a dual-stack Service                                                 |
+| Parameter      | Required | Meaning                                                                                                                                             |
+| -------------- | -------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `namespace`    | yes      | the Service's Kubernetes namespace (unrelated to the job's own namespace); must be one the server may watch                                         |
+| `service`      | yes      | the Service; its EndpointSlices (label `kubernetes.io/service-name`) are the members                                                                |
+| `port`         | no       | name of the Service port whose endpoint port goes into each task's address; may be omitted when the Service has exactly one port                    |
+| `address_type` | no       | `IPv4` (default) or `IPv6`: which EndpointSlices to read on a dual-stack Service                                                                    |
+| `managed_by`   | no       | the `endpointslice.kubernetes.io/managed-by` label a slice must carry: Kubernetes' controller by default, another controller's name, or `*` for any |
 
 Any other parameter is refused. Every endpoint backed by a pod is a task: its
 `task_id` is the pod name, its incarnation the pod's UID (a StatefulSet pod

@@ -29,7 +29,7 @@ func (c typed) Watch(ctx context.Context, ns string, opts metav1.ListOptions) (w
 	return c.cs.DiscoveryV1().EndpointSlices(ns).Watch(ctx, opts)
 }
 
-var cartParams = membership.KubernetesParams{Namespace: "shop", Service: "cart", Port: "http", AddressType: membership.AddressIPv4}
+var cartParams = membership.KubernetesParams{Namespace: "shop", Service: "cart", Port: "http", AddressType: membership.AddressIPv4, ManagedBy: membership.DefaultManagedBy}
 
 func newSource(t *testing.T, cs *fake.Clientset, allow string) *Source {
 	t.Helper()
@@ -147,6 +147,45 @@ func TestSourceRemembersTerminatingPods(t *testing.T) {
 	waitMembers(t, sub, func(m []store.Member, st membership.Status) bool {
 		return len(m) == 1 && st.Terminating["cart-2"] && !st.Terminating["cart-1"]
 	})
+}
+
+// TestSourceTrustsOnlyTheControllersSlices covers L4: a slice that carries
+// the Service's name but not the endpoint-slice controller's managed-by
+// label (anyone with create on endpointslices could write one) is not read,
+// unless the job names that manager or opts out with "*".
+func TestSourceTrustsOnlyTheControllersSlices(t *testing.T) {
+	forged := slice("cart-forged", discoveryv1.AddressTypeIPv4, []discoveryv1.EndpointPort{port("http", 8000)}, ep("intruder", "u9", "10.9.9.9", yes, yes, no))
+	forged.Labels[discoveryv1.LabelManagedBy] = "someone-else"
+	unlabelled := slice("cart-bare", discoveryv1.AddressTypeIPv4, []discoveryv1.EndpointPort{port("http", 8000)}, ep("bare", "u8", "10.8.8.8", yes, yes, no))
+	delete(unlabelled.Labels, discoveryv1.LabelManagedBy)
+	cs := fake.NewClientset(cartSlice(ep("cart-1", "u1", "10.0.0.1", yes, yes, no)), forged, unlabelled)
+	src := newSource(t, cs, "shop")
+	ids := func(p membership.KubernetesParams) []string {
+		t.Helper()
+		sub, err := src.Subscribe(p, func() {})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer sub.Close()
+		var out []string
+		for _, m := range waitMembers(t, sub, func(_ []store.Member, st membership.Status) bool { return st.Synced }) {
+			out = append(out, m.TaskID)
+		}
+		return out
+	}
+	if got := ids(cartParams); len(got) != 1 || got[0] != "cart-1" {
+		t.Fatalf("default: members %v, want only the controller's cart-1", got)
+	}
+	other := cartParams
+	other.ManagedBy = "someone-else"
+	if got := ids(other); len(got) != 1 || got[0] != "intruder" {
+		t.Fatalf("managed_by someone-else: members %v", got)
+	}
+	any := cartParams
+	any.ManagedBy = membership.AnyManager
+	if got := ids(any); len(got) != 3 {
+		t.Fatalf("managed_by *: members %v, want all three", got)
+	}
 }
 
 func TestSourceNeverSyncedReportsNothing(t *testing.T) {

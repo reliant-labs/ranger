@@ -189,9 +189,10 @@ func (sub *Subscription) Members() ([]store.Member, membership.Status, error) {
 	objs := sub.w.informer.GetStore().List()
 	slices := make([]*discoveryv1.EndpointSlice, 0, len(objs))
 	for _, o := range objs {
-		// The label check repeats the server-side selector: cheap, and
-		// it keeps a slice of another Service out whatever the client did.
-		if es, ok := o.(*discoveryv1.EndpointSlice); ok && es.Labels[discoveryv1.LabelServiceName] == sub.params.Service {
+		// The label checks repeat the server-side selector: cheap, and
+		// they keep out a slice of another Service, or another manager's,
+		// whatever the client did.
+		if es, ok := o.(*discoveryv1.EndpointSlice); ok && sub.params.Selects(es.Labels) {
 			slices = append(slices, es)
 		}
 	}
@@ -273,6 +274,9 @@ func (s *Source) start(p membership.KubernetesParams) *sharedWatch {
 	}
 	client, ns := s.client, p.Namespace
 	selector := discoveryv1.LabelServiceName + "=" + p.Service
+	if p.ManagedBy != membership.AnyManager {
+		selector += "," + discoveryv1.LabelManagedBy + "=" + p.ManagedBy
+	}
 	lw := &listWatch{ListWatch: cache.ListWatch{
 		ListWithContextFunc: func(ctx context.Context, opts metav1.ListOptions) (runtime.Object, error) {
 			opts.LabelSelector = selector

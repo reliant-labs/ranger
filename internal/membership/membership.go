@@ -28,6 +28,18 @@ const (
 	ParamService     = "service"
 	ParamPort        = "port"
 	ParamAddressType = "address_type"
+	ParamManagedBy   = "managed_by"
+)
+
+// Slice managers (the endpointslice.kubernetes.io/managed-by label).
+const (
+	// DefaultManagedBy is Kubernetes' own endpoint-slice controller: by
+	// default only its slices are read, so whoever may create an
+	// EndpointSlice in the namespace cannot inject members by naming the
+	// Service alone.
+	DefaultManagedBy = "endpointslice-controller.k8s.io"
+	// AnyManager reads slices whatever manages them.
+	AnyManager = "*"
 )
 
 // Address types (discovery.k8s.io/v1 AddressType values Ranger reads).
@@ -47,10 +59,14 @@ type KubernetesParams struct {
 	Port string
 	// AddressType is AddressIPv4 or AddressIPv6.
 	AddressType string
+	// ManagedBy is the managed-by label a slice must carry: DefaultManagedBy
+	// unless the spec names another controller, or AnyManager.
+	ManagedBy string
 }
 
-// Key is the (namespace, service) a watch is shared by.
-func (p KubernetesParams) Key() string { return p.Namespace + "/" + p.Service }
+// Key is what a watch is shared by: the Service and the slice manager (part
+// of the server-side selector).
+func (p KubernetesParams) Key() string { return p.Namespace + "/" + p.Service + "@" + p.ManagedBy }
 
 // dns1123Label is a Kubernetes namespace (and Service port) name.
 var dns1123Label = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
@@ -58,14 +74,24 @@ var dns1123Label = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
 // dns1035Label is a Kubernetes Service name.
 var dns1035Label = regexp.MustCompile(`^[a-z]([-a-z0-9]*[a-z0-9])?$`)
 
+// labelValue is a Kubernetes label value (non-empty).
+var labelValue = regexp.MustCompile(`^[A-Za-z0-9]([-A-Za-z0-9_./]*[A-Za-z0-9])?$`)
+
 const maxLabelLen = 63
+
+// Selects reports whether an EndpointSlice with labels belongs to p: the
+// Service's name, and the managed-by label unless p accepts any manager.
+func (p KubernetesParams) Selects(labels map[string]string) bool {
+	return labels["kubernetes.io/service-name"] == p.Service &&
+		(p.ManagedBy == AnyManager || labels["endpointslice.kubernetes.io/managed-by"] == p.ManagedBy)
+}
 
 // ParseKubernetes validates a kubernetes job's membership_source_params (as
 // structpb.Struct.AsMap returns them). Unknown parameters are refused, so a
 // typo is caught when the spec is written.
 func ParseKubernetes(params map[string]any) (KubernetesParams, error) {
 	var errs []error
-	known := map[string]bool{ParamNamespace: true, ParamService: true, ParamPort: true, ParamAddressType: true}
+	known := map[string]bool{ParamNamespace: true, ParamService: true, ParamPort: true, ParamAddressType: true, ParamManagedBy: true}
 	var unknown []string
 	for k := range params {
 		if !known[k] {
@@ -74,8 +100,8 @@ func ParseKubernetes(params map[string]any) (KubernetesParams, error) {
 	}
 	if len(unknown) > 0 {
 		sort.Strings(unknown)
-		errs = append(errs, fmt.Errorf("unknown parameter(s) %s (known: %s, %s, %s, %s)",
-			strings.Join(unknown, ", "), ParamNamespace, ParamService, ParamPort, ParamAddressType))
+		errs = append(errs, fmt.Errorf("unknown parameter(s) %s (known: %s, %s, %s, %s, %s)",
+			strings.Join(unknown, ", "), ParamNamespace, ParamService, ParamPort, ParamAddressType, ParamManagedBy))
 	}
 	str := func(name string) string {
 		v, ok := params[name]
@@ -93,6 +119,7 @@ func ParseKubernetes(params map[string]any) (KubernetesParams, error) {
 		Service:     str(ParamService),
 		Port:        str(ParamPort),
 		AddressType: str(ParamAddressType),
+		ManagedBy:   str(ParamManagedBy),
 	}
 	switch {
 	case p.Namespace == "":
@@ -115,6 +142,13 @@ func ParseKubernetes(params map[string]any) (KubernetesParams, error) {
 	case AddressIPv4, AddressIPv6:
 	default:
 		errs = append(errs, fmt.Errorf("parameter %q: %q must be %q or %q", ParamAddressType, p.AddressType, AddressIPv4, AddressIPv6))
+	}
+	switch {
+	case p.ManagedBy == "":
+		p.ManagedBy = DefaultManagedBy
+	case p.ManagedBy == AnyManager:
+	case len(p.ManagedBy) > maxLabelLen || !labelValue.MatchString(p.ManagedBy):
+		errs = append(errs, fmt.Errorf("parameter %q: %q is not a valid label value (or %q for any manager)", ParamManagedBy, p.ManagedBy, AnyManager))
 	}
 	if err := errors.Join(errs...); err != nil {
 		return KubernetesParams{}, fmt.Errorf("membership source %q: %w", Kubernetes, err)

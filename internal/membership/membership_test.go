@@ -15,12 +15,23 @@ func TestParseKubernetes(t *testing.T) {
 		{
 			name:   "minimal defaults to IPv4 and the only port",
 			params: map[string]any{"namespace": "shop", "service": "cart"},
-			want:   KubernetesParams{Namespace: "shop", Service: "cart", AddressType: AddressIPv4},
+			want:   KubernetesParams{Namespace: "shop", Service: "cart", AddressType: AddressIPv4, ManagedBy: DefaultManagedBy},
 		},
+		{
+			name:   "another controller's slices",
+			params: map[string]any{"namespace": "shop", "service": "cart", "managed_by": "mesh.example.com/importer"},
+			want:   KubernetesParams{Namespace: "shop", Service: "cart", AddressType: AddressIPv4, ManagedBy: "mesh.example.com/importer"},
+		},
+		{
+			name:   "any controller",
+			params: map[string]any{"namespace": "shop", "service": "cart", "managed_by": "*"},
+			want:   KubernetesParams{Namespace: "shop", Service: "cart", AddressType: AddressIPv4, ManagedBy: AnyManager},
+		},
+		{name: "invalid managed_by", params: map[string]any{"namespace": "shop", "service": "cart", "managed_by": "not a label value"}, wantErr: "not a valid label value"},
 		{
 			name:   "every parameter",
 			params: map[string]any{"namespace": "shop", "service": "cart", "port": "http", "address_type": "IPv6"},
-			want:   KubernetesParams{Namespace: "shop", Service: "cart", Port: "http", AddressType: AddressIPv6},
+			want:   KubernetesParams{Namespace: "shop", Service: "cart", Port: "http", AddressType: AddressIPv6, ManagedBy: DefaultManagedBy},
 		},
 		{name: "namespace required", params: map[string]any{"service": "cart"}, wantErr: `"namespace" is required`},
 		{name: "service required", params: map[string]any{"namespace": "shop"}, wantErr: `"service" is required`},

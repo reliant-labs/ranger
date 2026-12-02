@@ -33,7 +33,7 @@ func slice(name string, family discoveryv1.AddressType, ports []discoveryv1.Endp
 	return &discoveryv1.EndpointSlice{
 		ObjectMeta: metav1.ObjectMeta{
 			Name: name, Namespace: "shop",
-			Labels: map[string]string{discoveryv1.LabelServiceName: "cart"},
+			Labels: map[string]string{discoveryv1.LabelServiceName: "cart", discoveryv1.LabelManagedBy: membership.DefaultManagedBy},
 		},
 		AddressType: family,
 		Ports:       ports,

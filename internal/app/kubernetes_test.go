@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -69,9 +70,16 @@ func (f *fakeKubeAPI) serve(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	selector := r.URL.Query().Get("labelSelector")
+	// Equality requirements only (k=v,k=v), which is all the source sends.
+	selector := strings.Split(r.URL.Query().Get("labelSelector"), ",")
 	matches := func(s *discoveryv1.EndpointSlice) bool {
-		return selector == discoveryv1.LabelServiceName+"="+s.Labels[discoveryv1.LabelServiceName]
+		for _, req := range selector {
+			k, v, _ := strings.Cut(req, "=")
+			if s.Labels[k] != v {
+				return false
+			}
+		}
+		return true
 	}
 	w.Header().Set("Content-Type", "application/json")
 	if r.URL.Query().Get("watch") == "true" || r.URL.Query().Get("watch") == "1" {
@@ -131,7 +139,7 @@ func (f *fakeKubeAPI) set(t *testing.T, service string, eps ...discoveryv1.Endpo
 	s := &discoveryv1.EndpointSlice{
 		TypeMeta: metav1.TypeMeta{APIVersion: "discovery.k8s.io/v1", Kind: "EndpointSlice"},
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "shop", ResourceVersion: strconv.Itoa(f.rv),
-			Labels: map[string]string{discoveryv1.LabelServiceName: service}},
+			Labels: map[string]string{discoveryv1.LabelServiceName: service, discoveryv1.LabelManagedBy: "endpointslice-controller.k8s.io"}},
 		AddressType: discoveryv1.AddressTypeIPv4,
 		Ports:       []discoveryv1.EndpointPort{{Name: ptrTo("http"), Port: ptrTo(int32(8000))}},
 		Endpoints:   eps,
