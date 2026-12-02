@@ -175,10 +175,24 @@ protobuf payloads are unchanged.
 - Helm option (`extproc.enabled`), a docker compose demo
   ([examples/envoy](examples/envoy/)) and an e2e test against a real Envoy
 
+**Unreleased — Kubernetes membership** ([concepts](docs/concepts.md#membership-sources), [design](docs/design/kubernetes-membership.md)):
+
+- `membership_source: kubernetes`: a job's tasks are the pods behind a
+  Service, read from its EndpointSlices; no Rangelet or sidecar in the pod
+- A deleted, evicted or terminating pod is drained at once and leaves within
+  about a second, not after `task_ttl`
+- With `ranger extproc` and the `router` load source, Envoy-only affinity
+  needs nothing but an unmodified Deployment, a Service, a job spec and Envoy
+  ([docs/envoy.md](docs/envoy.md#on-kubernetes-no-sidecar))
+- Fail static: an unreachable API server, an emptied Service or a fleet-wide
+  readiness failure never empties the assignment
+- Helm option (`kubernetesMembership.enabled`) with RBAC to read EndpointSlices
+  and nothing else; EVENTUAL jobs only (LEASED is refused)
+
 **Roadmap:**
 
 - Asymmetric replication tuning: more replicas for hot ranges
-- Kubernetes membership source (evict a deleted pod at once) and an operator with a `RangerJob` CRD
+- An operator with a `RangerJob` CRD
 - Envoy: key extraction from JSON request bodies; a WASM/native router once a second hash implementation exists
 - Routing and Rangelet SDKs in other languages (the hash is specified with test vectors; see [concepts](docs/concepts.md#how-keys-become-positions))
 - Delta-encoded watch streams and hierarchical distributors for very large fan-out
@@ -190,7 +204,7 @@ protobuf payloads are unchanged.
 | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------- |
 | **Balancer** (`pkg/balancer`) | `weighted-move` (default), `uniform`                                                                                                                                                 | implement `balancer.Balancer`, `balancer.Register` from `init`; select by `JobSpec.balancer` |
 | **Load source**               | `rangelet` (reported by servers; default). `router` (reported by routers and proxies). `prometheus` (per-task utilization, coarser) and `none` are named in `JobSpec` and the design | per job: `JobSpec.load_source`                                                               |
-| **Membership source**         | `heartbeat` (default); `kubernetes` planned                                                                                                                                          | per job: `JobSpec.membership_source`                                                         |
+| **Membership source**         | `heartbeat` (default); `kubernetes` (the pods behind a Service, from its EndpointSlices)                                                                                             | per job: `JobSpec.membership_source`                                                         |
 | **Store**                     | Postgres, behind `internal/store`                                                                                                                                                    | the interface is the seam for etcd or Kubernetes objects                                     |
 
 ## Built with Reliant Forge
@@ -215,6 +229,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md).
 - [Concepts](docs/concepts.md): jobs, ranges, hashing spec, generations, balancing
 - [Go SDK](docs/sdk-go.md): routing, rangelet, rangertest
 - [Ranger behind Envoy](docs/envoy.md): `ranger extproc`, `ranger sidecar`, the endpoint-picker protocol
+- [Install on Kubernetes](docs/kubernetes.md): the Helm chart, Kubernetes membership
 - [Simulation](docs/simulation.md): rounds to equilibrium under any load skew, the scenario matrix, tuning
 - [Architecture](docs/design/architecture.md): the design and its rejected alternatives ([Envoy design](docs/design/envoy.md))
 - [The Slicer paper, digested](docs/research/slicer-paper.md)

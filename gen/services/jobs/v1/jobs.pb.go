@@ -144,8 +144,25 @@ type JobSpec struct {
 	RebalanceInterval *durationpb.Duration `protobuf:"bytes,6,opt,name=rebalance_interval,json=rebalanceInterval,proto3" json:"rebalance_interval,omitempty"`
 	// A task that has not heartbeated for this long is no longer in the job.
 	TaskTtl *durationpb.Duration `protobuf:"bytes,7,opt,name=task_ttl,json=taskTtl,proto3" json:"task_ttl,omitempty"`
-	// How tasks report liveness: "heartbeat" (default).
-	MembershipSource       string           `protobuf:"bytes,8,opt,name=membership_source,json=membershipSource,proto3" json:"membership_source,omitempty"`
+	// Where the job's task set comes from:
+	//   "heartbeat" (default): a task is a member while its Rangelet (or
+	//     `ranger sidecar`) heartbeats within task_ttl.
+	//   "kubernetes": the ready endpoints of a Kubernetes Service, read from
+	//     its EndpointSlices by the job's leader. Task id = pod name,
+	//     incarnation = pod UID, address = endpoint IP:port, zone = endpoint
+	//     zone; a terminating endpoint that still serves is DRAINING, and a
+	//     deleted pod leaves at once rather than after task_ttl. Apps need no
+	//     Rangelet; heartbeats a Rangelet still sends record only load and
+	//     the applied generation. Not allowed with consistency LEASED. The
+	//     server must allow the namespace (ranger.kubernetes_namespaces).
+	//     See docs/design/kubernetes-membership.md.
+	MembershipSource string `protobuf:"bytes,8,opt,name=membership_source,json=membershipSource,proto3" json:"membership_source,omitempty"`
+	// Parameters of membership_source. "kubernetes": namespace (required),
+	// service (required), port (the Service port's name; optional when the
+	// Service has one port), address_type ("IPv4", the default, or "IPv6"),
+	// managed_by (the endpointslice.kubernetes.io/managed-by label a slice
+	// must carry; default "endpointslice-controller.k8s.io", "*" for any).
+	// "heartbeat" takes none.
 	MembershipSourceParams *structpb.Struct `protobuf:"bytes,9,opt,name=membership_source_params,json=membershipSourceParams,proto3" json:"membership_source_params,omitempty"`
 	// Where load comes from: "rangelet" (default), "router", "prometheus", "none".
 	LoadSource       string           `protobuf:"bytes,10,opt,name=load_source,json=loadSource,proto3" json:"load_source,omitempty"`

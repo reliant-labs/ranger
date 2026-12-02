@@ -64,7 +64,8 @@ tokens (cannot express load-driven split/merge).
   can never publish. Per-job leases, not one global leader, so jobs spread
   across replicas and a hot job cannot starve others.
   The loop per led job: (1) on membership change (a task joins, misses its
-  TTL, or drains) reassign immediately — only orphaned ranges move;
+  TTL, or drains; for a `kubernetes` job, its Service's endpoints change)
+  reassign immediately — only orphaned ranges move;
   (2) every `rebalance_interval`, run the Balancer over current load; publish
   only if the result differs. The lease is renewed on its own goroutine, and
   losing it cancels the job's in-flight step; each step is bounded by the
@@ -133,10 +134,22 @@ tokens (cannot express load-driven split/merge).
   two (`docs/design/envoy.md`, Decision 6).
   Rejected as the default: Prometheus — per-key-range load would require a
   label per range, which is unbounded cardinality.
-- **Membership sources**. `heartbeat` (default): a task is live while its
-  Rangelet heartbeats within `task_ttl`; works anywhere. `kubernetes`
-  (planned): watch EndpointSlices / pods by label selector so a deleted pod
-  is evicted immediately rather than after a TTL.
+- **Membership sources** (`JobSpec.membership_source`). `heartbeat`
+  (default): a task is live while its Rangelet heartbeats within `task_ttl`;
+  works anywhere. `kubernetes`: the job's leader watches the EndpointSlices of
+  a named Service (one shared informer per Service per replica) and mirrors
+  its pods into the job's `tasks` rows in one transaction fenced on the job
+  lease (`store.SyncMembers`), on every change and every heartbeat interval;
+  the assigner and every other reader of the rows are unchanged. Task id =
+  pod name, incarnation = pod UID, address = endpoint `IP:port`; `ready` is
+  ACTIVE and `terminating`+`serving` is DRAINING, so a deleted pod's ranges
+  move within about a second rather than after `task_ttl`, and an unmodified
+  app needs no Rangelet or sidecar. Heartbeats on such a job record only load
+  and applied generations. Fail static: no balancing before the first sync,
+  the cache kept through watch errors, and a mass departure without draining
+  (judged over one `task_ttl`) held for one `task_ttl`. Refused for LEASED jobs. Rejected: Pods
+  by label selector (re-derives readiness, needs `pods` RBAC) and a watch on
+  every replica. Design: [`kubernetes-membership.md`](kubernetes-membership.md).
 - **SDK** (`pkg/routing`, `pkg/rangelet`, `pkg/keyspace`). The router and the
   rangelet (the Slicer paper's Clerk and Slicelet) keep the last good assignment
   and keep serving from it when Ranger is unreachable (**fail static**).
@@ -211,9 +224,10 @@ extproc`) send a range's traffic to its ACTIVE replicas or, mid-handoff, to
   the incoming PENDING one, but only the server's lease check makes ownership
   exclusive. `ranger sidecar`, whose app cannot check, refuses LEASED jobs, so
   Envoy-only deployments get eventual affinity.
-- **Planned — server-ignorant mode.** Tasks never talk to Ranger; Ranger
-  derives membership from Kubernetes and load from Prometheus, and only
-  routers consume assignments.
+- **Server-ignorant mode.** Tasks never talk to Ranger; Ranger derives
+  membership from Kubernetes (`membership_source: kubernetes`) and load from
+  routers or Prometheus (`router`, `prometheus`), and only routers consume
+  assignments. Consistency is then the routers' alone: EVENTUAL.
 
 ## Replication
 
@@ -253,13 +267,15 @@ distributor, N replicas behind one Service; Postgres is the only dependency.
 Kubernetes is first-class through the Helm chart (`charts/ranger`,
 [docs/kubernetes.md](../kubernetes.md); an operator with a `RangerJob` CRD is
 planned) but nothing requires it — heartbeat membership works on VMs, Nomad,
-or a laptop.
+or a laptop; on Kubernetes a job can take its members from a Service instead.
 
 ## Roadmap beyond v0.1
 
 1. ~~Leased (strong) consistency with two-phase moves.~~ Done in v0.2 (see Consistency).
 2. Asymmetric replication of hot ranges.
-3. Kubernetes membership source; operator + `RangerJob` CRD.
+3. ~~Kubernetes membership source.~~ Done (see Components and
+   [kubernetes-membership.md](kubernetes-membership.md)). Operator +
+   `RangerJob` CRD.
 4. Delta-encoded watch streams; hierarchical distributors for very large fan-out.
 5. ~~Envoy integration: an `ext_proc` route-by-key endpoint picker fed by a
    router, load reported by the proxy, and a membership sidecar.~~ Done in

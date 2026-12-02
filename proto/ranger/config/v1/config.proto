@@ -556,6 +556,18 @@ message RangerConfig {
     default_value: "256"
     description: "Most distinct router incarnations (reporter_id plus incarnation) that may have a load report inside load_report_max_age for one job; a new one past that is refused with ResourceExhausted, so a leaking proxy deployment cannot grow router_load_reports without bound. 0 means the default. Routers are told to report every heartbeat_interval."
   }];
+
+  string kubernetes_namespaces = 21 [(forge.v1.config) = {
+    env_var: "RANGER_KUBERNETES_NAMESPACES"
+    flag: "ranger-kubernetes-namespaces"
+    description: "Comma-separated Kubernetes namespaces whose Services a job with membership_source \"kubernetes\" may name, or * for any namespace. Empty disables the kubernetes membership source: a job spec naming it is refused. The server's ServiceAccount needs list and watch on discovery.k8s.io endpointslices in each (docs/design/kubernetes-membership.md)."
+  }];
+
+  string kubeconfig = 22 [(forge.v1.config) = {
+    env_var: "RANGER_KUBECONFIG"
+    flag: "ranger-kubeconfig"
+    description: "Kubeconfig file the kubernetes membership source uses, for development outside a cluster. Empty uses the in-cluster ServiceAccount ($KUBECONFIG is not read). Read only when kubernetes_namespaces is set."
+  }];
 }
 
 // ExtprocConfig is `ranger extproc`'s own surface: the Envoy ext_proc

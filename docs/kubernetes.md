@@ -26,14 +26,51 @@ The chart in [`charts/ranger`](../charts/ranger) runs the Ranger control plane. 
 
    Follow the job and application steps in [Getting started](getting-started.md). In-cluster clients can use `http://ranger-ranger.ranger.svc.cluster.local:8080` in a trusted network; use TLS for production traffic. Configure any TLS ingress to support long-lived streaming RPCs, including an idle timeout that accommodates Ranger's watch keepalives. Keep administrative clients and keys out of publicly exposed networks.
 
+## Kubernetes membership
+
+By default a job's members are the tasks whose Rangelets heartbeat. A job can instead take its members from a Kubernetes Service: the job's leader watches the Service's EndpointSlices, so a deleted Pod leaves the job in about a second rather than after `task_ttl`, and the application needs no Rangelet to be a member. The design and its failure behavior are in [Kubernetes membership](design/kubernetes-membership.md).
+
+Enable it in the chart. This creates a ServiceAccount for the server, mounts its token into the server Pods (otherwise the token is not mounted), and grants read access in the namespaces you list:
+
+```sh
+helm upgrade --install ranger ./charts/ranger -n ranger --reuse-values \
+  --set kubernetesMembership.enabled=true \
+  --set kubernetesMembership.namespaces={shop}
+```
+
+With no `namespaces`, the release namespace is used. The list is also the server's allowlist (`RANGER_KUBERNETES_NAMESPACES`): a job spec naming any other namespace is refused when it is written. Each namespace must exist at install time, and `extraEnv` cannot override the variable.
+
+A job then names the Service to watch:
+
+```json
+{
+  "membershipSource": "kubernetes",
+  "membershipSourceParams": {
+    "namespace": "shop",
+    "service": "cart",
+    "port": "http"
+  }
+}
+```
+
+`namespace` and `service` are required. `port` is the Service port's name and may be omitted when the Service has one port. `address_type` is `IPv4` (default) or `IPv6`. `managed_by` is the controller whose slices are read (below). Members are the Service's ready Pods (task id is the Pod name); a terminating Pod that is still serving moves to DRAINING so its ranges move away at once. Heartbeats from Rangelets on such a job only record load and the applied generation, and `LEASED` consistency is refused, because a lease needs the task itself to renew it.
+
+**RBAC.** The chart grants `list` and `watch` on `discovery.k8s.io` `endpointslices` and nothing else (no `get`, which the watch never issues; no Pods, no Secrets): a Role and RoleBinding in each listed namespace. Setting `kubernetesMembership.clusterWide=true` instead creates a ClusterRole and ClusterRoleBinding and sets the allowlist to `*`, so any job may watch any namespace. It is off by default and cannot be combined with `namespaces`.
+
+**Failure behavior.** Membership fails static. Before the first sync (the API server unreachable, RBAC missing) Ranger keeps the current assignment and does not rebalance; once synced, an unreachable API server leaves the job on its last known members while client-go retries, and if the watch stays failing and silent for longer than `task_ttl` rebalancing pauses (the assignment stands) until it recovers; an empty Service leaves the assignment standing; and if, within one `task_ttl`, more than half of the members leave without draining (a selector typo, a readiness probe failing fleet-wide), they are held for `task_ttl` before eviction. Watch these with `ranger_membership_source_errors{source="kubernetes"}`, `ranger_membership_source_last_sync_age{job}` (seconds since the last word from the API server, watch bookmarks included; it stays within a few minutes on a healthy, quiet Service), and `ranger_membership_guard_holds`.
+
+**Security.** A watched namespace's EndpointSlices decide which addresses a job routes to, so whoever may create EndpointSlices there is inside the trust boundary. Ranger reads only slices labelled `endpointslice.kubernetes.io/managed-by=endpointslice-controller.k8s.io` (Kubernetes' own controller, as kube-proxy does), so a slice that merely names the Service is ignored. Kubernetes' default roles grant `create` on `endpointslices` to no ordinary user; keep it that way in watched namespaces. If another controller (a mesh, a multi-cluster importer) produces the Service's slices, name it in `membership_source_params.managed_by`, or set `"*"` to read slices whatever manages them.
+
 ## Availability and upgrades
 
-Two control-plane replicas are the default. They share Postgres, and one holds the assignment lease for each job. Readiness gates traffic; rolling updates keep available pods serving, and a disruption budget allows at most one voluntary eviction at a time. Kubernetes tries to spread replicas across nodes, but a single-node cluster does not test node-level availability. Postgres availability remains your responsibility. Ranger tracks application tasks by heartbeat, not by watching Kubernetes Pods.
+Two control-plane replicas are the default. They share Postgres, and one holds the assignment lease for each job. Readiness gates traffic; rolling updates keep available pods serving, and a disruption budget allows at most one voluntary eviction at a time. Kubernetes tries to spread replicas across nodes, but a single-node cluster does not test node-level availability. Postgres availability remains your responsibility. Ranger tracks application tasks by heartbeat by default; [Kubernetes membership](#kubernetes-membership) is an opt-in alternative that watches a Service's EndpointSlices instead.
 
 The private pre-release builds that used `slicelet` terminology are an exception to in-place rolling upgrades. Stop those old server replicas before running the rename migration, and update JSON clients and SDKs together. See [Pre-release range rename](range-rename.md).
 
 Applications that have received an assignment can continue routing on it while Ranger is unavailable. This does not make a dead application task reachable or guarantee exclusive ownership. See [SECURITY.md](../SECURITY.md) for credential scope and trust boundaries.
 
 Use `scripts/test-helm-k3d.sh` for a disposable local smoke test with the real production image, Postgres, install, upgrade, and assignment-leader loss. It runs the three example application tasks and load client on the host, outside k3d, so their network addresses do not change when a control-plane pod is replaced. This is not a multi-node or ingress test.
+
+`scripts/test-k8s-membership-k3d.sh` tests Kubernetes membership the same way: the chart with `kubernetesMembership.enabled`, the unmodified `examples/envoy` backend as a three-replica Deployment behind a Service, and assertions that every Pod becomes a task, that `kubectl delete pod` drains the Pod and removes it within seconds of a two-minute `task_ttl`, and that a scale-up joins. `RANGER_E2E_K3D=1 go test -tags e2e ./e2e/kubernetes/...` runs it from Go. Outside a cluster (development), point the server at a cluster with `RANGER_KUBECONFIG` (it does not read `$KUBECONFIG`).
 
 The script requires Docker with `docker image save --platform` support (API 1.48+), k3d, kubectl, Helm, Go, Python 3, jq, curl and OpenSSL. For a Docker host with exhausted automatic subnets, set `K3D_SUBNET` to an unused subnet. Set `RANGER_TEST_PORT_BASE` if the default example-task ports (19381–19383) are in use.

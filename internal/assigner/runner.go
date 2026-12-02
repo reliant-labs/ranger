@@ -114,6 +114,15 @@ type runner struct {
 	// eligible); flapBase anchors its clock.
 	flaps    lease.Flaps
 	flapBase time.Time
+
+	// Kubernetes jobs (kubernetes.go). kube is the subscription to the
+	// job's Service (nil: none); kubeProblem is the membership problem
+	// last logged ("" when healthy); refreshIn asks the loop to sync the
+	// members again after that long, so the rows stay live while nothing
+	// changes (0: not a kubernetes job).
+	kube        *kubeState
+	kubeProblem string
+	refreshIn   time.Duration
 }
 
 func newRunner(s *service, job store.Job, lease store.Lease, cancel context.CancelFunc) *runner {
@@ -205,6 +214,7 @@ func (r *runner) run(ctx context.Context) stopReason {
 		r.keepLease(lctx, stop)
 	}()
 	reason := r.loop(lctx)
+	r.closeKube()
 	stop()
 	renewing.Wait()
 	if r.lost.Load() && ctx.Err() == nil {
@@ -307,6 +317,9 @@ func (r *runner) loop(ctx context.Context) stopReason {
 	handoff := time.NewTimer(time.Hour)
 	handoff.Stop()
 	defer handoff.Stop()
+	refresh := time.NewTimer(time.Hour)
+	refresh.Stop()
+	defer refresh.Stop()
 
 	// check runs one step and re-arms the timers from what it saw.
 	check := func(trig trigger) bool {
@@ -331,6 +344,11 @@ func (r *runner) loop(ctx context.Context) stopReason {
 			handoff.Reset(r.handoffIn)
 			r.handoffIn = 0
 		}
+		if r.refreshIn > 0 {
+			refresh.Stop()
+			refresh.Reset(r.refreshIn)
+			r.refreshIn = 0
+		}
 		return !errors.Is(err, errFenced)
 	}
 
@@ -347,7 +365,7 @@ func (r *runner) loop(ctx context.Context) stopReason {
 			// The lease came back under a new epoch: another replica may
 			// have led, and published, meanwhile. Nothing remembered about
 			// the job can be trusted; reload and look at once.
-			r.prevLoaded, r.lastFP = false, ""
+			r.forgetForTakeover()
 			if !check(trigMembership) {
 				return stopLeaseLost
 			}
@@ -393,6 +411,10 @@ func (r *runner) loop(ctx context.Context) stopReason {
 			if !check(trigHandoff) {
 				return stopLeaseLost
 			}
+		case <-refresh.C:
+			if !check(trigMembership) {
+				return stopLeaseLost
+			}
 		case <-poll.C:
 			if !check(trigPoll) {
 				return stopLeaseLost
@@ -411,6 +433,17 @@ func (r *runner) loop(ctx context.Context) stopReason {
 			lastRebalance = r.s.now()
 			rebalance.Reset(rebalanceEvery)
 		}
+	}
+}
+
+// forgetForTakeover drops what this runner remembers about the job before
+// another replica led it: the previous assignment and fingerprint, and a
+// kubernetes job's guard baseline (reseeded from the rows the other leader
+// left, at the next sync).
+func (r *runner) forgetForTakeover() {
+	r.prevLoaded, r.lastFP = false, ""
+	if r.kube != nil {
+		r.kube.seeded, r.kube.written = false, ""
 	}
 }
 

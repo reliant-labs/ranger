@@ -18,6 +18,7 @@ import (
 	sharedv1 "github.com/reliant-labs/ranger/gen/shared/v1"
 	"github.com/reliant-labs/ranger/internal/config"
 	"github.com/reliant-labs/ranger/internal/loadsource"
+	"github.com/reliant-labs/ranger/internal/membership"
 	"github.com/reliant-labs/ranger/internal/store"
 	"github.com/reliant-labs/ranger/pkg/balancer"
 	"github.com/reliant-labs/ranger/pkg/lease"
@@ -28,8 +29,11 @@ import (
 	_ "github.com/reliant-labs/ranger/pkg/balancer/weightedmove"
 )
 
-// MembershipHeartbeat is the only membership source v0.1 implements.
-const MembershipHeartbeat = "heartbeat"
+// The membership sources (internal/membership).
+const (
+	MembershipHeartbeat  = membership.Heartbeat
+	MembershipKubernetes = membership.Kubernetes
+)
 
 // Fallbacks for a server config whose field is unset (zero), e.g. a config
 // built in a test rather than loaded. Loaded configs carry the proto
@@ -75,8 +79,11 @@ type Settings struct {
 	// clamped to a third of TaskTTL so a task always gets two tries in.
 	HeartbeatInterval time.Duration
 	MembershipSource  string
-	LoadSource        string
-	LoadSourceParams  loadsource.Params
+	// Kubernetes is a kubernetes job's membership parameters (zero for a
+	// heartbeat job).
+	Kubernetes       membership.KubernetesParams
+	LoadSource       string
+	LoadSourceParams loadsource.Params
 	// HistoryLimit is how many generations to keep.
 	HistoryLimit int
 	// Leased is true for a CONSISTENCY_MODE_LEASED job.
@@ -170,9 +177,7 @@ func Resolve(spec *jobsv1.JobSpec, cfg *config.RangerConfig) (Settings, error) {
 		errs = append(errs, fmt.Errorf("min_replicas %d exceeds max_replicas %d", s.MinReplicas, s.MaxReplicas))
 	}
 
-	if s.MembershipSource != MembershipHeartbeat {
-		errs = append(errs, fmt.Errorf("membership_source %q is not supported (known: %q)", s.MembershipSource, MembershipHeartbeat))
-	}
+	errs = append(errs, s.resolveMembership(spec)...)
 	switch spec.GetConsistency() {
 	case sharedv1.ConsistencyMode_CONSISTENCY_MODE_UNSPECIFIED, sharedv1.ConsistencyMode_CONSISTENCY_MODE_EVENTUAL:
 		if spec.GetLeaseDuration() != nil {
@@ -194,6 +199,37 @@ func Resolve(spec *jobsv1.JobSpec, cfg *config.RangerConfig) (Settings, error) {
 		return Settings{}, invalid(err)
 	}
 	return s, nil
+}
+
+// resolveMembership checks the membership source and what its parameters
+// say on their own. Whether this server may watch a kubernetes job's
+// namespace depends on its configuration, so that is Validate's (write-time)
+// check: a stored spec keeps resolving whatever the allowlist later becomes,
+// and the assigner refuses the watch instead (fail static).
+func (s *Settings) resolveMembership(spec *jobsv1.JobSpec) []error {
+	switch s.MembershipSource {
+	case MembershipHeartbeat:
+		// Parameters are refused at write time (Validate); v0.3 ignored
+		// them, so a stored spec carrying some must keep resolving.
+	case MembershipKubernetes:
+		var errs []error
+		p, err := membership.ParseKubernetes(spec.GetMembershipSourceParams().AsMap())
+		if err != nil {
+			errs = append(errs, err)
+		}
+		s.Kubernetes = p
+		// Design Decision 4: a LEASED task's leases are granted and
+		// renewed by its own heartbeats, and the safety argument rests on
+		// them; Kubernetes membership says nothing about what a process may
+		// still serve.
+		if leasedSpec(spec) {
+			errs = append(errs, errors.New(`membership_source "kubernetes" cannot be used with consistency LEASED: a LEASED task's leases are granted and renewed by its own heartbeats (docs/design/kubernetes-membership.md)`))
+		}
+		return errs
+	default:
+		return []error{fmt.Errorf("membership_source %q is not supported (known: %q)", s.MembershipSource, membership.Known)}
+	}
+	return nil
 }
 
 // DefaultLeaseNum / DefaultLeaseDen is the default lease_duration as a
@@ -257,6 +293,20 @@ func Validate(spec *jobsv1.JobSpec, cfg *config.RangerConfig, env loadsource.Env
 		}
 		if s.TaskTTL <= 2*orDefault(cfg.GetHeartbeatInterval(), fallbackHeartbeat) && spec.GetTaskTtl() != nil {
 			return Settings{}, invalid(fmt.Errorf("task_ttl %s must exceed twice the server's heartbeat interval (%s)", s.TaskTTL, orDefault(cfg.GetHeartbeatInterval(), fallbackHeartbeat)))
+		}
+	}
+	if s.MembershipSource == MembershipHeartbeat && len(spec.GetMembershipSourceParams().GetFields()) > 0 {
+		return Settings{}, invalid(fmt.Errorf("membership_source %q takes no membership_source_params", MembershipHeartbeat))
+	}
+	if s.MembershipSource == MembershipKubernetes {
+		allow, err := membership.ParseAllowlist(cfg.GetKubernetesNamespaces())
+		switch {
+		case err != nil:
+			return Settings{}, invalid(err)
+		case !allow.Enabled():
+			return Settings{}, invalid(errors.New(`membership_source "kubernetes": this server has no Kubernetes membership configured (ranger.kubernetes_namespaces is empty)`))
+		case !allow.Allows(s.Kubernetes.Namespace):
+			return Settings{}, invalid(fmt.Errorf(`membership_source "kubernetes": namespace %q is not one this server may watch (ranger.kubernetes_namespaces)`, s.Kubernetes.Namespace))
 		}
 	}
 	if _, err := balancer.New(s.Balancer, s.BalancerParams); err != nil {

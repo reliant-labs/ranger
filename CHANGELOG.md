@@ -7,6 +7,53 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Kubernetes membership source (`membership_source: "kubernetes"`).** A job
+  can take its tasks from the EndpointSlices of a Service instead of from
+  heartbeats (`membership_source_params`: `namespace`, `service`, optional
+  `port` name, `address_type` and `managed_by`). Each pod endpoint is a task (id = pod name,
+  incarnation = pod UID, address = endpoint `IP:port`, zone from the
+  endpoint, capacity 1): ready is ACTIVE, terminating but still serving is
+  DRAINING, so a deleted, evicted or scaled-down pod's ranges move within
+  about a second instead of after `task_ttl`. No Rangelet or `ranger sidecar`
+  is needed: with `ranger extproc` and the `router` load source an unmodified
+  Deployment behind a Service is routed by key as is. The job's leader
+  watches the Service and mirrors the members into `tasks`, fenced on its job
+  lease, so `GetJobStatus` shows them. It fails static: no balancing before
+  the first sync, the cache kept through watch errors (and balancing paused
+  once the watch has been failing and silent for `task_ttl`), an emptied Service
+  leaves the assignment standing, and when more than half of the members leave
+  without draining within one `task_ttl` they are held for one `task_ttl`. Heartbeats on such
+  a job record only load reports and applied generations; `Deregister` is a
+  no-op. `consistency: LEASED` with it is refused (InvalidArgument). No wire
+  change: `JobSpec.membership_source` (8) and `membership_source_params` (9)
+  already existed; a `heartbeat` spec that carries `membership_source_params`
+  (which were ignored) is now refused when written. See [concepts](docs/concepts.md#membership-sources),
+  [docs/kubernetes.md](docs/kubernetes.md#kubernetes-membership),
+  [docs/envoy.md](docs/envoy.md#on-kubernetes-no-sidecar) and the
+  [design](docs/design/kubernetes-membership.md).
+  - Server config: `ranger.kubernetes_namespaces`
+    (`RANGER_KUBERNETES_NAMESPACES`, `--ranger-kubernetes-namespaces`), the
+    comma-separated namespaces jobs may watch, `*` for any; empty disables
+    the source, and specs naming it are refused. `ranger.kubeconfig`
+    (`RANGER_KUBECONFIG`, `--ranger-kubeconfig`) for development; in-cluster
+    configuration otherwise. The server's ServiceAccount needs only `list`
+    and `watch` on `discovery.k8s.io` `endpointslices`.
+  - Helm: `kubernetesMembership.enabled` creates a ServiceAccount for the
+    server (whose token is mounted only then) and a Role and RoleBinding in
+    each of `kubernetesMembership.namespaces` (default: the release
+    namespace), or, with `kubernetesMembership.clusterWide`, a ClusterRole
+    and ClusterRoleBinding and the allowlist `*`.
+  - Metrics: `ranger_membership_source_errors{source}`,
+    `ranger_membership_source_last_sync_age{job}`,
+    `ranger_membership_guard_holds`.
+  - Adds client-go to the server binary: +8.1 MB (+17%) built with the
+    release flags, through a REST client that registers only
+    `discovery/v1`; client-go's typed clients would have cost three times
+    as much (+33.7 MB against +11.4 MB, unstripped). The
+    public SDK packages (`pkg/...`) do not import it, which a test enforces.
+
 ### Fixed
 
 - **Secret settings are environment-only, and say so.** `DATABASE_URL`,

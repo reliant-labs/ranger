@@ -96,7 +96,10 @@ func TestValidateRejects(t *testing.T) {
 		{"lease under two heartbeats", &jobsv1.JobSpec{Consistency: sharedv1.ConsistencyMode_CONSISTENCY_MODE_LEASED, LeaseDuration: durationpb.New(9 * time.Second)}, "twice the heartbeat"},
 		{"lease under a second", &jobsv1.JobSpec{Consistency: sharedv1.ConsistencyMode_CONSISTENCY_MODE_LEASED, TaskTtl: durationpb.New(1200 * time.Millisecond), LeaseDuration: durationpb.New(500 * time.Millisecond)}, "at least 1s"},
 		{"negative lease", &jobsv1.JobSpec{Consistency: sharedv1.ConsistencyMode_CONSISTENCY_MODE_LEASED, LeaseDuration: durationpb.New(-time.Second)}, "lease_duration"},
-		{"membership source", &jobsv1.JobSpec{MembershipSource: "kubernetes"}, "membership_source"},
+		{"membership source", &jobsv1.JobSpec{MembershipSource: "consul"}, "membership_source"},
+		{"heartbeat params", &jobsv1.JobSpec{MembershipSourceParams: mustStruct(t, map[string]any{"namespace": "shop"})}, "takes no membership_source_params"},
+		{"kubernetes without params", &jobsv1.JobSpec{MembershipSource: "kubernetes"}, `"namespace" is required`},
+		{"kubernetes on a server without it", kubeSpec(t, "shop"), "no Kubernetes membership configured"},
 		{"load source", &jobsv1.JobSpec{LoadSource: "carrier-pigeon"}, "unknown load source"},
 		{"router source param", &jobsv1.JobSpec{LoadSource: "router", LoadSourceParams: mustStruct(t, map[string]any{"reporter_ttl": "1ms"})}, "reporter_ttl"},
 		{"load source param", &jobsv1.JobSpec{LoadSource: "none", LoadSourceParams: mustStruct(t, map[string]any{"x": 1.0})}, "unknown parameter"},
@@ -386,4 +389,61 @@ func TestValidateLeasedRouterSource(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "reporter_ttl") {
 		t.Errorf("LEASED with reporter_ttl 1ms = %v, want a reporter_ttl error", err)
 	}
+}
+
+func kubeSpec(t *testing.T, namespace string) *jobsv1.JobSpec {
+	t.Helper()
+	return &jobsv1.JobSpec{
+		MembershipSource:       "kubernetes",
+		MembershipSourceParams: mustStruct(t, map[string]any{"namespace": namespace, "service": "cart", "port": "http"}),
+		LoadSource:             "router",
+	}
+}
+
+func TestKubernetesMembershipSpec(t *testing.T) {
+	cfg := config.DefaultsRangerConfig()
+	cfg.KubernetesNamespaces = "shop, basket"
+	st, err := jobspec.Validate(kubeSpec(t, "shop"), cfg, loadsource.Env{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.MembershipSource != jobspec.MembershipKubernetes || st.Kubernetes.Namespace != "shop" ||
+		st.Kubernetes.Service != "cart" || st.Kubernetes.Port != "http" || st.Kubernetes.AddressType != "IPv4" {
+		t.Fatalf("settings = %+v", st)
+	}
+
+	for name, tc := range map[string]struct {
+		spec *jobsv1.JobSpec
+		want string
+	}{
+		"namespace not allowed": {kubeSpec(t, "kube-system"), `namespace "kube-system" is not one this server may watch`},
+		"leased":                {withLeased(kubeSpec(t, "shop")), "cannot be used with consistency LEASED"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := jobspec.Validate(tc.spec, cfg, loadsource.Env{})
+			if err == nil || !svcerr.IsInvalidArgument(err) || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v, want InvalidArgument mentioning %q", err, tc.want)
+			}
+		})
+	}
+
+	// The allowlist is a write-time check: a stored spec keeps resolving
+	// on a server that no longer allows its namespace (the assigner refuses
+	// the watch instead), but LEASED is refused by Resolve too.
+	if _, err := jobspec.Resolve(kubeSpec(t, "kube-system"), config.DefaultsRangerConfig()); err != nil {
+		t.Fatalf("Resolve of a stored kubernetes spec: %v", err)
+	}
+	if _, err := jobspec.Resolve(withLeased(kubeSpec(t, "shop")), cfg); err == nil {
+		t.Fatal("Resolve accepted kubernetes + LEASED")
+	}
+	// Wildcard allowlist.
+	cfg.KubernetesNamespaces = "*"
+	if _, err := jobspec.Validate(kubeSpec(t, "anything"), cfg, loadsource.Env{}); err != nil {
+		t.Fatalf("wildcard: %v", err)
+	}
+}
+
+func withLeased(spec *jobsv1.JobSpec) *jobsv1.JobSpec {
+	spec.Consistency = sharedv1.ConsistencyMode_CONSISTENCY_MODE_LEASED
+	return spec
 }

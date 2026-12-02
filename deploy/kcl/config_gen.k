@@ -9,7 +9,7 @@ schema ConfigSecretRef:
     key: str
 
 # forge:section schema AppConfigRanger
-# forge:hash=40dbaa7be7de58c771cdc49602f2500f197a541ce421c79a284fdb701c45abc4
+# forge:hash=0d0a45b5b1e1225c8ca78bda2cecf4af904a33d74a1efbb1c96be2c02ab0938d
 # AppConfigRanger is the ranger block (RangerConfig) — author its values in config.k as `ranger.<field> = ...`.
 schema AppConfigRanger:
     # Default interval between load-driven rebalances of a job (JobSpec.rebalance_interval overrides it). Membership changes are handled immediately regardless.
@@ -52,6 +52,10 @@ schema AppConfigRanger:
     prometheus_allowed_hosts: str = ""
     # Most distinct router incarnations (reporter_id plus incarnation) that may have a load report inside load_report_max_age for one job; a new one past that is refused with ResourceExhausted, so a leaking proxy deployment cannot grow router_load_reports without bound. 0 means the default. Routers are told to report every heartbeat_interval.
     max_load_reporters: int = 256
+    # Comma-separated Kubernetes namespaces whose Services a job with membership_source "kubernetes" may name, or * for any namespace. Empty disables the kubernetes membership source: a job spec naming it is refused. The server's ServiceAccount needs list and watch on discovery.k8s.io endpointslices in each (docs/design/kubernetes-membership.md).
+    kubernetes_namespaces: str = ""
+    # Kubeconfig file the kubernetes membership source uses, for development outside a cluster. Empty uses the in-cluster ServiceAccount ($KUBECONFIG is not read). Read only when kubernetes_namespaces is set.
+    kubeconfig: str = ""
 
     check:
         rebalance_interval != "", "rebalance_interval = \"\" cannot reach the process: an empty RANGER_REBALANCE_INTERVAL counts as unset, so it would load the default \"60s\" — set a value"
@@ -249,7 +253,7 @@ appConfigEnvMap = lambda c: AppConfig, config_secrets: [str] -> {str: str | forg
         "JWT_JWKS_SNAPSHOT_MAX_AGE" = c.jwt_jwks_snapshot_max_age
 
         # forge:section appConfigEnvMap values ranger
-        # forge:hash=6120da54b975f269b2093cb260aedc8ee3710636585e301b6fb8338a3da393a9
+        # forge:hash=e36321d6923703f602924e00d9ca978cbf4b1f264cfed39a7f280531a1b52cb1
         "RANGER_REBALANCE_INTERVAL" = c.ranger.rebalance_interval
         "RANGER_TASK_TTL" = c.ranger.task_ttl
         "RANGER_HEARTBEAT_INTERVAL" = c.ranger.heartbeat_interval
@@ -270,6 +274,8 @@ appConfigEnvMap = lambda c: AppConfig, config_secrets: [str] -> {str: str | forg
         "RANGER_MIN_MEMBERSHIP_PUBLISH_INTERVAL" = c.ranger.min_membership_publish_interval
         "RANGER_PROMETHEUS_ALLOWED_HOSTS" = c.ranger.prometheus_allowed_hosts
         "RANGER_MAX_LOAD_REPORTERS" = str(c.ranger.max_load_reporters)
+        "RANGER_KUBERNETES_NAMESPACES" = c.ranger.kubernetes_namespaces
+        "RANGER_KUBECONFIG" = c.ranger.kubeconfig
 
         # forge:section appConfigEnvMap values (end)
         # forge:hash=d49b0eae942542e8791a6bd32ce24f8d2f9424bb52768f41c484ed81f126c1f5
@@ -625,7 +631,7 @@ ROOTS: {str: Root} = {
             "JWT_JWKS_SNAPSHOT_MAX_AGE",
 
             # forge:section root server env ranger
-            # forge:hash=d82766eec4b21352a577e2cfd5417f07966af49ab399381aad5b1573fb4f9e6c
+            # forge:hash=1860aa667051e5a5dcb3b0fcf242d1a113577670118fb8af225d43aee8c02055
             "RANGER_REBALANCE_INTERVAL",
             "RANGER_TASK_TTL",
             "RANGER_HEARTBEAT_INTERVAL",
@@ -646,6 +652,8 @@ ROOTS: {str: Root} = {
             "RANGER_MIN_MEMBERSHIP_PUBLISH_INTERVAL",
             "RANGER_PROMETHEUS_ALLOWED_HOSTS",
             "RANGER_MAX_LOAD_REPORTERS",
+            "RANGER_KUBERNETES_NAMESPACES",
+            "RANGER_KUBECONFIG",
 
             # forge:section root server env (end)
             # forge:hash=5f9c6a7fdb9298baa6eec31c8014fe10314296caafa4ac98f639bc3bab744f8a

@@ -499,8 +499,10 @@ beside it:
   deployments therefore get EVENTUAL affinity; `ranger extproc` itself still
   routes LEASED jobs whose backends embed the Rangelet.
 
-Kubernetes-native membership (EndpointSlices) remains on the roadmap; it
-would make the sidecar unnecessary on Kubernetes but not elsewhere.
+Kubernetes-native membership (EndpointSlices) has since landed as the
+`kubernetes` membership source
+([kubernetes-membership.md](kubernetes-membership.md)): it makes the sidecar
+unnecessary on Kubernetes but not elsewhere.
 
 ## Decision 8 — deployment
 
@@ -634,8 +636,8 @@ backend to 33% / 32% / 35% within 15s, cache hit rates 85–97%.
 ## Roadmap after v0.2
 
 1. JSON body key extraction (BUFFERED body mode per route).
-2. Kubernetes membership source (EndpointSlices), retiring the sidecar on
-   Kubernetes.
+2. ~~Kubernetes membership source (EndpointSlices), retiring the sidecar on
+   Kubernetes.~~ Done ([kubernetes-membership.md](kubernetes-membership.md)).
 3. A WASM or native router once a second hash implementation exists.
 4. Load signals beyond request counts from the proxy: response-time-weighted
    cost from the `x-gateway-destination-endpoint-served` response path.

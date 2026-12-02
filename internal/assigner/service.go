@@ -18,6 +18,12 @@
 //   - every rebalance_interval: a full, load-driven balance;
 //   - RequestRebalance: a full balance now.
 //
+// A kubernetes job (membership_source "kubernetes") is the same loop with
+// one more step in front: the leader reads the members of the job's Service
+// from a shared EndpointSlice informer and mirrors them into the job's task
+// rows (kubernetes.go), so everything after reads rows as for heartbeats.
+// Informer events wake the runner like a heartbeat NOTIFY does.
+//
 // Membership changes are DETECTED by notification, not by polling: the tasks
 // handler (on whichever replica the heartbeat landed) calls store.NotifyJob
 // when a heartbeat changed membership or a task deregistered, and every
@@ -72,6 +78,12 @@ type Deps struct {
 	//
 	// forge:optional-dep
 	HTTPClient *http.Client
+	// Kubernetes is the kubernetes membership source; nil when this
+	// replica has none configured (ranger.kubernetes_namespaces empty), in
+	// which case kubernetes jobs it leads keep their assignment and say why.
+	//
+	// forge:optional-dep
+	Kubernetes KubernetesMembership
 }
 
 //forge:contract
@@ -93,6 +105,9 @@ type service struct {
 	leasedElsewhere map[string]bool
 	wg              sync.WaitGroup
 	poke            chan struct{} // asks the sweep loop for an early sweep
+	// incapable holds the jobs this replica cannot lead (cannotLead), with
+	// the reason last logged, so each is logged once per change.
+	incapable map[string]string
 }
 
 // knobs are the resolved server-wide timings.
@@ -147,6 +162,7 @@ func New(deps Deps) (Service, error) {
 		runners:         map[string]*runner{},
 		leasedElsewhere: map[string]bool{},
 		poke:            make(chan struct{}, 1),
+		incapable:       map[string]string{},
 	}, nil
 }
 
@@ -257,8 +273,17 @@ func (s *service) sweep(ctx context.Context) {
 		s.mu.Lock()
 		r, led := s.runners[job.ID]
 		s.mu.Unlock()
+		why := s.cannotLead(job)
+		s.noteCapability(ctx, job, why, led)
 		if led {
 			r.setJob(job)
+			if why != "" {
+				r.cancel() // the runner releases the lease as it stops
+			}
+			continue
+		}
+		if why != "" {
+			elsewhere[job.ID] = true // its events need no sweep here
 			continue
 		}
 		if cerr == nil && !canTake[job.ID] {
@@ -279,6 +304,11 @@ func (s *service) sweep(ctx context.Context) {
 		}
 	}
 	s.mu.Lock()
+	for id := range s.incapable {
+		if !seen[id] {
+			delete(s.incapable, id)
+		}
+	}
 	s.leasedElsewhere = elsewhere
 	var gone []*runner
 	for id, r := range s.runners {
@@ -290,6 +320,48 @@ func (s *service) sweep(ctx context.Context) {
 	for _, r := range gone {
 		s.deps.Logger.InfoContext(ctx, "assigner: job deleted; stopping", "job_id", r.jobID)
 		r.cancel()
+	}
+}
+
+// cannotLead says why this replica cannot drive job ("" when it can): a
+// kubernetes job whose Service it may not watch — no Kubernetes source
+// configured, or a namespace outside its ranger.kubernetes_namespaces
+// (replicas can disagree during a config rollout). Such a replica neither
+// takes nor keeps the job's lease, so a capable replica leads instead of an
+// incapable one freezing the job (design Decision 2).
+func (s *service) cannotLead(job store.Job) string {
+	st, err := jobspec.Resolve(job.Spec, s.deps.Config)
+	if err != nil || st.MembershipSource != jobspec.MembershipKubernetes {
+		return ""
+	}
+	switch {
+	case s.deps.Kubernetes == nil:
+		return "this replica has no Kubernetes membership configured (ranger.kubernetes_namespaces is empty)"
+	case !s.deps.Kubernetes.Allows(st.Kubernetes.Namespace):
+		return fmt.Sprintf("namespace %q is not in this replica's ranger.kubernetes_namespaces", st.Kubernetes.Namespace)
+	}
+	return ""
+}
+
+// noteCapability logs a change in whether this replica can lead job.
+func (s *service) noteCapability(ctx context.Context, job store.Job, why string, led bool) {
+	s.mu.Lock()
+	prev, known := s.incapable[job.ID]
+	if why == "" {
+		delete(s.incapable, job.ID)
+	} else {
+		s.incapable[job.ID] = why
+	}
+	s.mu.Unlock()
+	switch {
+	case why != "" && prev != why:
+		msg := "assigner: not leading a kubernetes job this replica cannot watch; another replica may"
+		if led {
+			msg = "assigner: stepping down from a kubernetes job this replica cannot watch; another replica may lead it"
+		}
+		s.deps.Logger.WarnContext(ctx, msg, "job_id", job.ID, "job", job.Namespace+"/"+job.Name, "reason", why)
+	case why == "" && known:
+		s.deps.Logger.InfoContext(ctx, "assigner: this replica can lead the kubernetes job again", "job_id", job.ID)
 	}
 }
 
