@@ -21,7 +21,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Deployment behind a Service is routed by key as is. The job's leader
   watches the Service and mirrors the members into `tasks`, fenced on its job
   lease, so `GetJobStatus` shows them. It fails static: no balancing before
-  the first sync, the cache kept through watch errors, an emptied Service
+  the first sync, the cache kept through watch errors (and balancing paused
+  once the watch has been failing and silent for `task_ttl`), an emptied Service
   leaves the assignment standing, and when more than half of the members leave
   without draining within one `task_ttl` they are held for one `task_ttl`. Heartbeats on such
   a job record only load reports and applied generations; `Deregister` is a

@@ -40,7 +40,8 @@ func (r *runner) closeKube() {
 // them into the job's task rows under this runner's lease
 // (docs/design/kubernetes-membership.md, Decision 2). It reports whether the
 // step may go on to balance: not when the source cannot be read or has never
-// synced, nor when the sync failed — the rows and the assignment then stand
+// synced, nor when the sync failed, nor when the watch has been failing and
+// silent for longer than task_ttl — the rows and the assignment then stand
 // (fail static). errFenced means the lease moved on.
 func (r *runner) syncKubernetes(ctx context.Context, log *slog.Logger, st jobspec.Settings) (bool, error) {
 	r.refreshIn = max(st.HeartbeatInterval, minMemberRefresh)
@@ -101,6 +102,14 @@ func (r *runner) syncKubernetes(ctx context.Context, log *slog.Logger, st jobspe
 		if ctx.Err() == nil {
 			r.kubeTrouble(ctx, log, "writing the job's members failed; the job's assignment stands", err)
 		}
+		return false, nil
+	}
+	if status.Err != nil && !status.LastHeard.IsZero() && r.s.now().Sub(status.LastHeard) >= st.TaskTTL {
+		// The cache has been frozen for longer than a heartbeat job's
+		// silent task would be tolerated: keep its rows (refreshed above,
+		// so nothing ages out) but do not balance on members that may be
+		// long gone, as before the first sync (design Decision 5).
+		r.kubeTrouble(ctx, log, "the job's Service watch has been failing and silent for longer than task_ttl; keeping the last known members and not balancing", status.Err)
 		return false, nil
 	}
 	if r.kubeProblem != "" {

@@ -111,7 +111,10 @@ It fails static, as everything else does:
   because the API server is". `ranger_membership_source_last_sync_age{job}`
   (seconds since the watch last heard from the API server, bookmarks
   included; within a few minutes when healthy) is the alert; failures count in
-  `ranger_membership_source_errors{source="kubernetes"}`.
+  `ranger_membership_source_errors{source="kubernetes"}`. Once the watch has
+  been failing and silent for longer than `task_ttl`, the leader keeps the
+  rows but stops balancing (the assignment stands) until it recovers: a
+  frozen cache is not a membership to balance on.
 - A Service that empties (a selector typo) leaves no eligible task, and the
   last assignment stands.
 - **The guard.** Departures are judged over one `task_ttl`, not sync by sync:

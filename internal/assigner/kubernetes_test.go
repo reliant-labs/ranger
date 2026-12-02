@@ -538,3 +538,49 @@ func TestKubernetesTakeoverReseedsTheGuard(t *testing.T) {
 		t.Fatal("no sync after the takeover")
 	}
 }
+
+// TestKubernetesStaleWatchStopsBalancing covers M4: after the first sync, a
+// watch that has been failing and silent for longer than task_ttl still
+// returns its cache; the rows are kept (fail static) but nothing is balanced
+// on members that may be long gone.
+func TestKubernetesStaleWatchStopsBalancing(t *testing.T) {
+	w, leases := kubeWorld()
+	k := &fakeKube{}
+	k.set(pod("a", store.TaskStateActive), pod("b", store.TaskStateActive))
+	r := newKubeRunner(t, w, k, kubeSpec("cart"))
+	if err := r.step(t.Context(), trigMembership); err != nil {
+		t.Fatal(err)
+	}
+	published, synced := len(w.published), len(*leases)
+
+	k.set(pod("a", store.TaskStateActive), pod("b", store.TaskStateActive), pod("c", store.TaskStateActive))
+	k.mu.Lock()
+	k.status.Err = errors.New("watch: connection refused")
+	k.status.LastHeard = time.Now().Add(-2 * testTTL)
+	k.mu.Unlock()
+	for _, trig := range []trigger{trigMembership, trigRebalance, trigRequested} {
+		if err := r.step(t.Context(), trig); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(w.published) != published {
+		t.Fatalf("published %d generations on a watch silent for 2x task_ttl", len(w.published)-published)
+	}
+	if len(*leases) == synced {
+		t.Fatal("rows were not kept fresh from the cache (fail static)")
+	}
+	if r.kubeProblem == "" {
+		t.Fatal("the stale watch was not reported")
+	}
+
+	// A recent failure is fine: the cache is still current enough.
+	k.mu.Lock()
+	k.status.LastHeard = time.Now()
+	k.mu.Unlock()
+	if err := r.step(t.Context(), trigMembership); err != nil {
+		t.Fatal(err)
+	}
+	if len(w.published) == published {
+		t.Fatal("no publish once the watch was heard from again")
+	}
+}
