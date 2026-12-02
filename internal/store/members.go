@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"time"
 
 	"google.golang.org/protobuf/proto"
 
@@ -159,9 +160,19 @@ func (s *service) SyncMembers(ctx context.Context, lease Lease, members []Member
 // (membership_source "kubernetes") reports in a heartbeat — its applied
 // generation and, when load is non-nil, its load report — without touching
 // membership: no row is inserted and no address, zone, state or incarnation
-// changes. found is false, and nothing is written, when the job's leader has
-// not made taskID a member. Malformed input is ErrInvalid.
-func (s *service) RecordMemberReport(ctx context.Context, jobID, taskID string, appliedGeneration uint64, load *sharedv1.LoadReport) (bool, error) {
+// changes. Malformed input is ErrInvalid.
+//
+// Reports are keyed by task id, which a StatefulSet reuses across a
+// recreate, so they are ordered by the reporting process's startedAt (zero:
+// it did not say), as heartbeats order incarnations: the row keeps the
+// newest startedAt reported for its current incarnation (SyncMembers resets
+// it when the pod UID changes), and a report from a process that started
+// earlier — the dying predecessor's late heartbeat — or without a startedAt
+// once one is known is ignored.
+//
+// recorded is false, and nothing is written, when the job's leader has not
+// made taskID a member or the report is from an older process.
+func (s *service) RecordMemberReport(ctx context.Context, jobID, taskID string, startedAt time.Time, appliedGeneration uint64, load *sharedv1.LoadReport) (recorded bool, err error) {
 	if jobID == "" || taskID == "" {
 		return false, invalidf("member report needs a job id and a task id")
 	}
@@ -178,13 +189,21 @@ func (s *service) RecordMemberReport(ctx context.Context, jobID, taskID string, 
 			return false, invalidf("encode load report: %v", err)
 		}
 	}
+	var started any
+	if !startedAt.IsZero() {
+		started = startedAt
+	}
 	found := false
 	// READ COMMITTED: the task row is locked (FOR UPDATE through the UPDATE)
 	// before its load reports are written, as in Heartbeat.
-	err := s.deps.DB.RunTx(ctx, orm.ReadCommitted, func(ctx context.Context) error {
+	err = s.deps.DB.RunTx(ctx, orm.ReadCommitted, func(ctx context.Context) error {
 		var one int
-		err := s.deps.DB.QueryRow(ctx, `UPDATE tasks SET applied_generation = $3
-			WHERE job_id = $1 AND task_id = $2 RETURNING 1`, jobID, taskID, int64(appliedGeneration)).Scan(&one)
+		// GREATEST ignores NULLs: the row keeps the newest started_at.
+		err := s.deps.DB.QueryRow(ctx, `UPDATE tasks SET applied_generation = $3,
+				started_at = GREATEST(started_at, $4::timestamptz)
+			WHERE job_id = $1 AND task_id = $2
+				AND (started_at IS NULL OR $4::timestamptz >= started_at)
+			RETURNING 1`, jobID, taskID, int64(appliedGeneration), started).Scan(&one)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}

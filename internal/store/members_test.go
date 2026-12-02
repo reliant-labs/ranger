@@ -35,7 +35,7 @@ func TestSyncMembers(t *testing.T) {
 		t.Fatalf("rows = %+v", tasks)
 	}
 	// A Rangelet in pod-a reports what it applied; a refresh keeps it.
-	if found, err := h.st.RecordMemberReport(h.ctx, job, "pod-a", 4, load(4, 0, 100, 2)); err != nil || !found {
+	if found, err := h.st.RecordMemberReport(h.ctx, job, "pod-a", time.Time{}, 4, load(4, 0, 100, 2)); err != nil || !found {
 		t.Fatalf("member report = %v, %v", found, err)
 	}
 	seqA, registeredA := tasks[0].IncarnationSeq, tasks[0].RegisteredAt
@@ -73,7 +73,7 @@ func TestSyncMembers(t *testing.T) {
 	}
 
 	// pod-b is gone: its row and load reports go.
-	if _, err := h.st.RecordMemberReport(h.ctx, job, "pod-b", 0, load(1, 0, 100, 1)); err != nil {
+	if _, err := h.st.RecordMemberReport(h.ctx, job, "pod-b", time.Time{}, 0, load(1, 0, 100, 1)); err != nil {
 		t.Fatal(err)
 	}
 	res, err = h.st.SyncMembers(h.ctx, lease, []store.Member{
@@ -136,11 +136,62 @@ func TestSyncMembersRefusesMalformedInput(t *testing.T) {
 func TestRecordMemberReportNeverAddsMembers(t *testing.T) {
 	h := newHarness(t)
 	job := h.seedJob(t, "", "kv", "")
-	found, err := h.st.RecordMemberReport(h.ctx, job, "stranger", 3, load(3, 0, 100, 1))
+	found, err := h.st.RecordMemberReport(h.ctx, job, "stranger", time.Time{}, 3, load(3, 0, 100, 1))
 	if err != nil || found {
 		t.Fatalf("report from a non-member = %v, %v; want not found", found, err)
 	}
 	if tasks, _ := h.st.ListTasks(h.ctx, job); len(tasks) != 0 {
 		t.Fatalf("a member report inserted a row: %+v", tasks)
+	}
+}
+
+// TestRecordMemberReportOrdersProcesses covers L1: a StatefulSet pod keeps
+// its name across a recreate, so a late heartbeat of the dying process must
+// not overwrite what its successor reports.
+func TestRecordMemberReportOrdersProcesses(t *testing.T) {
+	h := newHarness(t)
+	job := h.seedJob(t, "", "kv", "")
+	lease := mustAcquire(t, h, job, "leader", time.Minute)
+	sync := func(uid string) {
+		t.Helper()
+		if _, err := h.st.SyncMembers(h.ctx, lease, []store.Member{member("db-0", uid, "10.0.0.1:80", store.TaskStateActive)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	applied := func() uint64 {
+		t.Helper()
+		tasks, err := h.st.ListTasks(h.ctx, job)
+		if err != nil || len(tasks) != 1 {
+			t.Fatalf("tasks = %v, %v", tasks, err)
+		}
+		return tasks[0].AppliedGeneration
+	}
+	report := func(started time.Time, gen uint64) bool {
+		t.Helper()
+		ok, err := h.st.RecordMemberReport(h.ctx, job, "db-0", started, gen, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ok
+	}
+	old, cur := time.Now().Add(-time.Hour).UTC(), time.Now().Add(-time.Minute).UTC()
+
+	sync("uid-1")
+	if !report(cur, 5) || applied() != 5 {
+		t.Fatal("the current process's report was not recorded")
+	}
+	if report(old, 9) || applied() != 5 {
+		t.Fatalf("a report from a process that started earlier was recorded (applied %d)", applied())
+	}
+	if report(time.Time{}, 9) || applied() != 5 {
+		t.Fatal("a report without started_at was recorded once one is known")
+	}
+	if !report(cur.Add(time.Second), 6) || applied() != 6 {
+		t.Fatal("a newer process's report was refused")
+	}
+	// A recreated pod (new UID) starts over: its first report is accepted.
+	sync("uid-2")
+	if !report(old, 1) || applied() != 1 {
+		t.Fatal("the first report after a recreate was refused")
 	}
 }

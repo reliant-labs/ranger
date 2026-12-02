@@ -3,6 +3,7 @@ package tasks_test
 import (
 	"context"
 	"testing"
+	"time"
 
 	"google.golang.org/protobuf/types/known/structpb"
 
@@ -32,7 +33,7 @@ func TestHeartbeatKubernetesRecordsLoadOnly(t *testing.T) {
 	var gotTask string
 	var gotApplied uint64
 	var gotLoad *sharedv1.LoadReport
-	st.RecordMemberReportFunc = func(_ context.Context, _ string, taskID string, applied uint64, load *sharedv1.LoadReport) (bool, error) {
+	st.RecordMemberReportFunc = func(_ context.Context, _ string, taskID string, _ time.Time, applied uint64, load *sharedv1.LoadReport) (bool, error) {
 		gotTask, gotApplied, gotLoad = taskID, applied, load
 		return true, nil
 	}
@@ -56,7 +57,9 @@ func TestHeartbeatKubernetesRecordsLoadOnly(t *testing.T) {
 	}
 
 	// A task that is not a member is answered normally; nothing is stored.
-	st.RecordMemberReportFunc = func(context.Context, string, string, uint64, *sharedv1.LoadReport) (bool, error) { return false, nil }
+	st.RecordMemberReportFunc = func(context.Context, string, string, time.Time, uint64, *sharedv1.LoadReport) (bool, error) {
+		return false, nil
+	}
 	if _, err := newSvc(t, st).Heartbeat(adminCtx(t), req); err != nil {
 		t.Fatalf("non-member heartbeat: %v", err)
 	}

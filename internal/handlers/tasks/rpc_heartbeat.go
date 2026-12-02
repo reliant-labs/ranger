@@ -81,7 +81,7 @@ func (s *Service) Heartbeat(
 		return nil, svcerr.Wrap(err)
 	}
 	if settings.MembershipSource == jobspec.MembershipKubernetes {
-		return s.memberHeartbeat(ctx, job, req, settings, meta)
+		return s.memberHeartbeat(ctx, job, req, startedAt, settings, meta)
 	}
 
 	res, err := s.deps.Store.Heartbeat(ctx, job.ID, store.HeartbeatInput{
@@ -146,13 +146,15 @@ func (s *Service) Heartbeat(
 // owns its membership (docs/design/kubernetes-membership.md, Decision 3), so
 // only the applied generation and the load report are recorded, and only
 // for a task the leader has made a member (the Rangelet's task id must be
-// its pod name). Nothing here can add, move, drain or restart a task, and a
+// its pod name), and only from the newest process reporting under that
+// name (see store.RecordMemberReport). Nothing here can add, move, drain or
+// restart a task, and a
 // heartbeat from a task that is not a member is answered normally and
 // records nothing: Kubernetes does not consider it a backend, so its load
 // could not be balanced anyway, and refusing it would only make its
 // Rangelet back off as if Ranger were down.
-func (s *Service) memberHeartbeat(ctx context.Context, job store.Job, req *pb.HeartbeatRequest, settings jobspec.Settings, meta store.AssignmentMeta) (*pb.HeartbeatResponse, error) {
-	found, err := s.deps.Store.RecordMemberReport(ctx, job.ID, req.GetTaskId(), req.GetAppliedGeneration(), req.GetLoad())
+func (s *Service) memberHeartbeat(ctx context.Context, job store.Job, req *pb.HeartbeatRequest, startedAt time.Time, settings jobspec.Settings, meta store.AssignmentMeta) (*pb.HeartbeatResponse, error) {
+	found, err := s.deps.Store.RecordMemberReport(ctx, job.ID, req.GetTaskId(), startedAt, req.GetAppliedGeneration(), req.GetLoad())
 	if err != nil {
 		return nil, svcerr.Wrap(err)
 	}
