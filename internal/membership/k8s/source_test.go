@@ -188,6 +188,48 @@ func TestSourceTrustsOnlyTheControllersSlices(t *testing.T) {
 	}
 }
 
+// TestSourceNotifiesEverySubscriber pins the notification contract: it is
+// level-triggered — onChange means "something may have changed since you
+// last read" — so a subscriber that has never read is always told at least
+// once, however its Subscribe interleaves with the watch's own events. A
+// notification the watch sent before the subscriber registered (its sync, or
+// the initial list's events) must not be the only one: the old source sent
+// the sync notification to whoever was registered then, and a subscriber
+// joining a synced, quiet Service was never told at all.
+func TestSourceNotifiesEverySubscriber(t *testing.T) {
+	cs := fake.NewClientset(cartSlice(ep("cart-1", "u1", "10.0.0.1", yes, yes, no)))
+	src := newSource(t, cs, "shop")
+	var firstTold atomic.Int32
+	first, err := src.Subscribe(cartParams, func() { firstTold.Add(1) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Close()
+	waitMembers(t, first, func(m []store.Member, st membership.Status) bool { return st.Synced && len(m) == 1 })
+	// Every notification the initial list causes (its Add event, and the
+	// sync) has been delivered: at least two beyond Subscribe's own.
+	waitFor(t, "the initial list's notifications", func() bool { return firstTold.Load() >= 2 })
+
+	// The watch is synced and the Service quiet: nothing will happen on its
+	// own, so only Subscribe itself can tell the newcomer.
+	told := make(chan struct{}, 1)
+	late, err := src.Subscribe(cartParams, func() {
+		select {
+		case told <- struct{}{}:
+		default:
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer late.Close()
+	select {
+	case <-told:
+	case <-time.After(5 * time.Second):
+		t.Fatal("a subscriber that joined a synced Service was never notified")
+	}
+}
+
 func TestSourceNeverSyncedReportsNothing(t *testing.T) {
 	cs := fake.NewClientset(cartSlice(ep("cart-1", "u1", "10.0.0.1", yes, yes, no)))
 	var failing atomic.Bool

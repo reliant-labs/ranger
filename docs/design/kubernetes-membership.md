@@ -156,6 +156,15 @@ job. If no replica can, the job is unled and its assignment stands. A replica ke
 one replica cost one watch. On losing the lease, the runner closes its
 subscription and the informer stops with the last reference.
 
+Change notifications are **level-triggered**: a subscriber's callback means
+"the members may have changed since you last read them" and carries no
+state; the subscriber reads `Members` after it. A subscriber is registered
+before a new watch's informer starts, and `Subscribe` itself notifies once
+(the subscriber has never read), so no change can fall between a
+notification the watch sent and the subscriber's registration. The first
+version started the informer before registering, and a subscriber whose
+watch listed and synced in that gap was not told until the next refresh.
+
 Rejected: **every replica watches every job's Service.** N replicas times M
 Services watches for one consumer each; the API server pays for all of them,
 and the non-leaders have nothing to do with what they see.

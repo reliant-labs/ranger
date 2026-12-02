@@ -154,24 +154,38 @@ type Subscription struct {
 	once   sync.Once
 }
 
-// Subscribe starts (or joins) the watch of p's Service. onChange is called,
-// without blocking and from the informer's goroutine, whenever the Service's
-// slices change and once when the watch first syncs; it must not block.
+// Subscribe starts (or joins) the watch of p's Service.
+//
+// onChange is level-triggered: a call means "the members may have changed
+// since you last read them", never what changed, so the subscriber reads
+// Members after it. It is called once from Subscribe itself (the subscriber
+// has not read yet), then from the informer's goroutines whenever the
+// Service's slices change and when the watch first syncs. It must not block.
+//
+// The subscriber is registered before a new watch's informer starts, so no
+// event of the watch can be delivered before the subscriber is there to be
+// told; one joining a running watch is told by the call from Subscribe,
+// whatever the watch delivered before it.
 func (s *Source) Subscribe(p membership.KubernetesParams, onChange func()) (membership.Subscription, error) {
 	if !s.allow.Allows(p.Namespace) {
 		return nil, fmt.Errorf("kubernetes membership: %q: %w", p.Namespace, ErrNotAllowed)
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	w := s.watches[p.Key()]
-	if w == nil {
-		w = s.start(p)
+	fresh := w == nil
+	if fresh {
+		w = s.newWatch(p)
 		s.watches[p.Key()] = w
 	}
 	sub := &Subscription{src: s, w: w, params: p}
 	w.mu.Lock()
 	w.subs[sub] = onChange
 	w.mu.Unlock()
+	if fresh {
+		w.run()
+	}
+	s.mu.Unlock()
+	onChange()
 	return sub, nil
 }
 
@@ -241,6 +255,7 @@ type sharedWatch struct {
 	log      *slog.Logger
 	now      func() time.Time
 	informer cache.SharedIndexInformer
+	ctx      context.Context // the informer's; canceled with the last subscription
 	cancel   context.CancelFunc
 
 	mu   sync.Mutex
@@ -259,10 +274,12 @@ type sharedWatch struct {
 	maxTerminating  int
 }
 
-func (s *Source) start(p membership.KubernetesParams) *sharedWatch {
+// newWatch builds the watch of p's Service; run starts it.
+func (s *Source) newWatch(p membership.KubernetesParams) *sharedWatch {
 	klogOnce.Do(func() { klog.SetSlogLogger(s.log.With("component", "client-go")) })
 	ctx, cancel := context.WithCancel(context.Background())
 	w := &sharedWatch{
+		ctx:    ctx,
 		key:    p.Key(),
 		log:    s.log.With("namespace", p.Namespace, "service", p.Service),
 		now:    s.now,
@@ -304,16 +321,21 @@ func (s *Source) start(p membership.KubernetesParams) *sharedWatch {
 		UpdateFunc: func(_, obj any) { w.sawTerminating(obj); w.notify() },
 		DeleteFunc: func(any) { w.notify() },
 	})
-	go w.informer.RunWithContext(ctx)
+	return w
+}
+
+// run starts the informer. Call it once, after registering the subscriber
+// that created the watch.
+func (w *sharedWatch) run() {
+	go w.informer.RunWithContext(w.ctx)
 	go func() {
 		// An empty Service yields no events: tell the subscribers when
 		// the first list is in, so they need not wait for a poll.
-		if cache.WaitForCacheSync(ctx.Done(), w.informer.HasSynced) {
+		if cache.WaitForCacheSync(w.ctx.Done(), w.informer.HasSynced) {
 			w.log.Info("kubernetes membership: watching endpointslices")
 			w.notify()
 		}
 	}()
-	return w
 }
 
 // sawTerminating remembers the terminating pods of a slice the informer
