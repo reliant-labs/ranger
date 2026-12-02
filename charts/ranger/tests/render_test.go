@@ -215,7 +215,7 @@ func checkEndpointSlicesRule(t *testing.T, doc map[string]any) {
 	if got := toStrings(r["resources"]); strings.Join(got, ",") != "endpointslices" {
 		t.Fatalf("resources = %v", got)
 	}
-	if got := toStrings(r["verbs"]); strings.Join(got, ",") != "get,list,watch" {
+	if got := toStrings(r["verbs"]); strings.Join(got, ",") != "list,watch" {
 		t.Fatalf("verbs = %v", got)
 	}
 }

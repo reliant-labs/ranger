@@ -38,8 +38,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     comma-separated namespaces jobs may watch, `*` for any; empty disables
     the source, and specs naming it are refused. `ranger.kubeconfig`
     (`RANGER_KUBECONFIG`, `--ranger-kubeconfig`) for development; in-cluster
-    configuration otherwise. The server's ServiceAccount needs only `get`,
-    `list` and `watch` on `discovery.k8s.io` `endpointslices`.
+    configuration otherwise. The server's ServiceAccount needs only `list`
+    and `watch` on `discovery.k8s.io` `endpointslices`.
   - Helm: `kubernetesMembership.enabled` creates a ServiceAccount for the
     server (whose token is mounted only then) and a Role and RoleBinding in
     each of `kubernetesMembership.namespaces` (default: the release

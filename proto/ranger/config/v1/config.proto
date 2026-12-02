@@ -560,7 +560,7 @@ message RangerConfig {
   string kubernetes_namespaces = 21 [(forge.v1.config) = {
     env_var: "RANGER_KUBERNETES_NAMESPACES"
     flag: "ranger-kubernetes-namespaces"
-    description: "Comma-separated Kubernetes namespaces whose Services a job with membership_source \"kubernetes\" may name, or * for any namespace. Empty disables the kubernetes membership source: a job spec naming it is refused. The server's ServiceAccount needs get, list and watch on discovery.k8s.io endpointslices in each (docs/design/kubernetes-membership.md)."
+    description: "Comma-separated Kubernetes namespaces whose Services a job with membership_source \"kubernetes\" may name, or * for any namespace. Empty disables the kubernetes membership source: a job spec naming it is refused. The server's ServiceAccount needs list and watch on discovery.k8s.io endpointslices in each (docs/design/kubernetes-membership.md)."
   }];
 
   string kubeconfig = 22 [(forge.v1.config) = {

@@ -163,6 +163,7 @@ kubectl -n ranger rollout status deployment/k8s-ranger --timeout=120s
 # else: no pods, and nowhere outside its allowlist.
 sa=system:serviceaccount:ranger:k8s-ranger
 [[ $(kubectl auth can-i watch endpointslices.discovery.k8s.io -n shop --as "$sa") == yes ]]
+[[ $(kubectl auth can-i get endpointslices.discovery.k8s.io -n shop --as "$sa" || true) == no ]]
 [[ $(kubectl auth can-i list pods -n shop --as "$sa" || true) == no ]]
 [[ $(kubectl auth can-i list endpointslices.discovery.k8s.io -n default --as "$sa" || true) == no ]]
 

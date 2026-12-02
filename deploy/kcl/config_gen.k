@@ -9,7 +9,7 @@ schema ConfigSecretRef:
     key: str
 
 # forge:section schema AppConfigRanger
-# forge:hash=7ee44629b17765e851e28e56885fe1409aefbba2283318b9e70d18802f3c26d2
+# forge:hash=0d0a45b5b1e1225c8ca78bda2cecf4af904a33d74a1efbb1c96be2c02ab0938d
 # AppConfigRanger is the ranger block (RangerConfig) — author its values in config.k as `ranger.<field> = ...`.
 schema AppConfigRanger:
     # Default interval between load-driven rebalances of a job (JobSpec.rebalance_interval overrides it). Membership changes are handled immediately regardless.
@@ -52,7 +52,7 @@ schema AppConfigRanger:
     prometheus_allowed_hosts: str = ""
     # Most distinct router incarnations (reporter_id plus incarnation) that may have a load report inside load_report_max_age for one job; a new one past that is refused with ResourceExhausted, so a leaking proxy deployment cannot grow router_load_reports without bound. 0 means the default. Routers are told to report every heartbeat_interval.
     max_load_reporters: int = 256
-    # Comma-separated Kubernetes namespaces whose Services a job with membership_source "kubernetes" may name, or * for any namespace. Empty disables the kubernetes membership source: a job spec naming it is refused. The server's ServiceAccount needs get, list and watch on discovery.k8s.io endpointslices in each (docs/design/kubernetes-membership.md).
+    # Comma-separated Kubernetes namespaces whose Services a job with membership_source "kubernetes" may name, or * for any namespace. Empty disables the kubernetes membership source: a job spec naming it is refused. The server's ServiceAccount needs list and watch on discovery.k8s.io endpointslices in each (docs/design/kubernetes-membership.md).
     kubernetes_namespaces: str = ""
     # Kubeconfig file the kubernetes membership source uses, for development outside a cluster. Empty uses the in-cluster ServiceAccount ($KUBECONFIG is not read). Read only when kubernetes_namespaces is set.
     kubeconfig: str = ""
