@@ -835,7 +835,7 @@ func (m *MockPublisher) PublishLeasedAssignmentCalls() []MockPublisherPublishLea
 var _ Publisher = (*MockPublisher)(nil)
 
 // forge:section MockKubernetesMembership
-// forge:hash=cf55e0d931f3bb3e033c0aa39b2a53ee106f1d46396cb771d07559cbcb714923
+// forge:hash=9d7d83d8bf0d796ff4cf44b79e0e95f6be1efef8d19cf01da08c95dd06ac5f0d
 
 // MockKubernetesMembership is a test mock for the KubernetesMembership interface.
 //
@@ -847,6 +847,7 @@ var _ Publisher = (*MockPublisher)(nil)
 type MockKubernetesMembership struct {
 	contractkit.Recorder
 	SubscribeFunc func(membership.KubernetesParams, func()) (membership.Subscription, error)
+	AllowsFunc    func(string) bool
 }
 
 // Subscribe records the call and delegates to SubscribeFunc when set.
@@ -856,6 +857,15 @@ func (m *MockKubernetesMembership) Subscribe(p membership.KubernetesParams, onCh
 		return m.SubscribeFunc(p, onChange)
 	}
 	return *new(membership.Subscription), contractkit.MockNotSet("MockKubernetesMembership", "Subscribe")
+}
+
+// Allows records the call and delegates to AllowsFunc when set.
+func (m *MockKubernetesMembership) Allows(namespace string) bool {
+	m.Recorder.Record("Allows", namespace)
+	if m.AllowsFunc != nil {
+		return m.AllowsFunc(namespace)
+	}
+	return false
 }
 
 // MockKubernetesMembershipSubscribeCall is one recorded call of MockKubernetesMembership.Subscribe, one
@@ -873,6 +883,24 @@ func (m *MockKubernetesMembership) SubscribeCalls() []MockKubernetesMembershipSu
 		var r MockKubernetesMembershipSubscribeCall
 		r.P, _ = c.Args[0].(membership.KubernetesParams)
 		r.OnChange, _ = c.Args[1].(func())
+		out = append(out, r)
+	}
+	return out
+}
+
+// MockKubernetesMembershipAllowsCall is one recorded call of MockKubernetesMembership.Allows, one
+// field per parameter.
+type MockKubernetesMembershipAllowsCall struct {
+	Namespace string
+}
+
+// AllowsCalls returns every recorded Allows call, oldest first, with
+// its arguments typed. It reads the same log as Calls("Allows").
+func (m *MockKubernetesMembership) AllowsCalls() []MockKubernetesMembershipAllowsCall {
+	var out []MockKubernetesMembershipAllowsCall
+	for _, c := range m.Recorder.Calls("Allows") {
+		var r MockKubernetesMembershipAllowsCall
+		r.Namespace, _ = c.Args[0].(string)
 		out = append(out, r)
 	}
 	return out

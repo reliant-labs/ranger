@@ -27,7 +27,11 @@ type fakeKube struct {
 	err     error
 	subErr  error
 	subs    []*fakeSub
+	// allowed is the namespaces it may watch; nil allows every one.
+	allowed map[string]bool
 }
+
+func (k *fakeKube) Allows(ns string) bool { return k.allowed == nil || k.allowed[ns] }
 
 type fakeSub struct {
 	k        *fakeKube
@@ -630,4 +634,53 @@ func TestKubernetesSkipsIdenticalWrites(t *testing.T) {
 	if n := len(*leases); n != 4 {
 		t.Fatalf("writes = %d after a takeover, want 4", n)
 	}
+}
+
+// TestSweepSkipsKubernetesJobsItCannotWatch covers M3: a replica with no
+// Kubernetes source, or whose allowlist excludes the job's namespace, must
+// neither take a kubernetes job's lease nor keep it, or it freezes the job
+// while a capable replica stands by.
+func TestSweepSkipsKubernetesJobsItCannotWatch(t *testing.T) {
+	kubeJob := testJob(kubeSpec("cart"))
+	t.Run("no source configured", func(t *testing.T) {
+		lw := newLeaderWorld()
+		lw.setJobs(kubeJob)
+		s, stop := runAssigner(t, lw, nil)
+		time.Sleep(200 * time.Millisecond) // twenty sweeps
+		stop()
+		if n := lw.acquires.Load(); n != 0 || len(s.LedJobs()) != 0 {
+			t.Fatalf("acquired %d times; led %v", n, s.LedJobs())
+		}
+	})
+	t.Run("namespace not allowed", func(t *testing.T) {
+		lw := newLeaderWorld()
+		lw.setJobs(kubeJob)
+		_, stop := runAssignerWith(t, lw, nil, func(s *service) {
+			s.deps.Kubernetes = &fakeKube{allowed: map[string]bool{"other": true}}
+		})
+		time.Sleep(200 * time.Millisecond)
+		stop()
+		if n := lw.acquires.Load(); n != 0 {
+			t.Fatalf("acquired %d times for a namespace this replica may not watch", n)
+		}
+	})
+	t.Run("allowed", func(t *testing.T) {
+		lw := newLeaderWorld()
+		lw.setJobs(kubeJob)
+		k := &fakeKube{allowed: map[string]bool{"shop": true}}
+		k.set(pod("a", store.TaskStateActive))
+		lw.m.SyncMembersFunc = func(context.Context, store.Lease, []store.Member) (store.SyncResult, error) {
+			return store.SyncResult{}, nil
+		}
+		s, _ := runAssignerWith(t, lw, nil, func(s *service) { s.deps.Kubernetes = k })
+		eventually(t, "the job led", func() bool { return len(s.LedJobs()) == 1 })
+	})
+	t.Run("led, then the spec turns kubernetes", func(t *testing.T) {
+		lw := newLeaderWorld()
+		s, _ := runAssigner(t, lw, nil) // a heartbeat job: led
+		eventually(t, "the job led", func() bool { return len(s.LedJobs()) == 1 })
+		lw.setJobs(kubeJob)
+		testkit.Receive(t, "lease release", lw.released, testkit.Within(5*time.Second))
+		eventually(t, "the job let go", func() bool { return len(s.LedJobs()) == 0 })
+	})
 }

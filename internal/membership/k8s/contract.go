@@ -15,4 +15,8 @@ type Service interface {
 	Subscribe(p membership.KubernetesParams, onChange func()) (membership.Subscription, error)
 	// Watching returns how many Services this replica watches.
 	Watching() int
+	// Allows reports whether this replica may watch Services in namespace
+	// (ranger.kubernetes_namespaces). A replica that may not must not lead
+	// a job that names one.
+	Allows(namespace string) bool
 }

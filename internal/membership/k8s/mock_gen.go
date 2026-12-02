@@ -14,7 +14,7 @@ import (
 )
 
 // forge:section MockService
-// forge:hash=f5b381b447e054b1daeb442cacdfe7a59539cda5c4e5b258c5517fdb41b3aee3
+// forge:hash=bc9208e9ea99e88b5afe1f05e86bd6a0c5f1c947bf9779a467882e9d40029511
 
 // MockService is a test mock for the Service interface.
 //
@@ -27,6 +27,7 @@ type MockService struct {
 	contractkit.Recorder
 	SubscribeFunc func(membership.KubernetesParams, func()) (membership.Subscription, error)
 	WatchingFunc  func() int
+	AllowsFunc    func(string) bool
 }
 
 // Subscribe records the call and delegates to SubscribeFunc when set.
@@ -45,6 +46,15 @@ func (m *MockService) Watching() int {
 		return m.WatchingFunc()
 	}
 	return 0
+}
+
+// Allows records the call and delegates to AllowsFunc when set.
+func (m *MockService) Allows(namespace string) bool {
+	m.Recorder.Record("Allows", namespace)
+	if m.AllowsFunc != nil {
+		return m.AllowsFunc(namespace)
+	}
+	return false
 }
 
 // MockServiceSubscribeCall is one recorded call of MockService.Subscribe, one
@@ -78,6 +88,24 @@ func (m *MockService) WatchingCalls() []MockServiceWatchingCall {
 	var out []MockServiceWatchingCall
 	for range m.Recorder.Calls("Watching") {
 		var r MockServiceWatchingCall
+		out = append(out, r)
+	}
+	return out
+}
+
+// MockServiceAllowsCall is one recorded call of MockService.Allows, one
+// field per parameter.
+type MockServiceAllowsCall struct {
+	Namespace string
+}
+
+// AllowsCalls returns every recorded Allows call, oldest first, with
+// its arguments typed. It reads the same log as Calls("Allows").
+func (m *MockService) AllowsCalls() []MockServiceAllowsCall {
+	var out []MockServiceAllowsCall
+	for _, c := range m.Recorder.Calls("Allows") {
+		var r MockServiceAllowsCall
+		r.Namespace, _ = c.Args[0].(string)
 		out = append(out, r)
 	}
 	return out

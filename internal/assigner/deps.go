@@ -53,4 +53,7 @@ type Publisher interface {
 // names and reads the members from the source's cache.
 type KubernetesMembership interface {
 	Subscribe(p membership.KubernetesParams, onChange func()) (membership.Subscription, error)
+	// Allows reports whether this replica may watch Services in
+	// namespace; a replica that may not does not lead the job.
+	Allows(namespace string) bool
 }

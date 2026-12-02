@@ -223,6 +223,9 @@ func (sub *Subscription) Close() {
 	})
 }
 
+// Allows reports whether namespace is in the allowlist.
+func (s *Source) Allows(namespace string) bool { return s.allow.Allows(namespace) }
+
 // Watching returns how many Services this replica watches (for tests and
 // diagnostics).
 func (s *Source) Watching() int {
