@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/reliant-labs/ranger/internal/jobspec"
@@ -26,6 +27,11 @@ type kubeState struct {
 	// seeded: the guard's baseline has been set (from the rows the
 	// previous leader wrote, on the first sync after taking the job).
 	seeded bool
+	// written is what the last successful SyncMembers wrote (memberPrint)
+	// and writtenAt when it started, by the runner's clock; "" forces the
+	// next write.
+	written   string
+	writtenAt time.Time
 }
 
 // closeKube ends the runner's Service subscription, if any.
@@ -92,17 +98,30 @@ func (r *runner) syncKubernetes(ctx context.Context, log *slog.Logger, st jobspe
 		log.WarnContext(ctx, "assigner: members held by the mass-eviction guard are still gone after task_ttl; removing them", "released", held.released)
 	}
 
-	res, err := r.s.deps.Store.SyncMembers(ctx, r.currentLease(), members)
-	switch {
-	case errors.Is(err, store.ErrFenced):
-		metrics.RecordFenced(ctx)
-		log.WarnContext(ctx, "assigner: member sync fenced; another replica leads the job now")
-		return false, errFenced
-	case err != nil:
-		if ctx.Err() == nil {
-			r.kubeTrouble(ctx, log, "writing the job's members failed; the job's assignment stands", err)
+	// Every timer runs a step, and each would rewrite all N rows. Members
+	// identical to the last write, less than a heartbeat interval after it,
+	// are not written again: rows that young stay live for at least two more
+	// intervals (task_ttl exceeds twice the interval), so the skip never
+	// ages a member out.
+	var res store.SyncResult
+	print, now := memberPrint(members), r.s.now()
+	if print != r.kube.written || now.Sub(r.kube.writtenAt) >= st.HeartbeatInterval {
+		var err error
+		res, err = r.s.deps.Store.SyncMembers(ctx, r.currentLease(), members)
+		switch {
+		case errors.Is(err, store.ErrFenced):
+			r.kube.written = ""
+			metrics.RecordFenced(ctx)
+			log.WarnContext(ctx, "assigner: member sync fenced; another replica leads the job now")
+			return false, errFenced
+		case err != nil:
+			r.kube.written = ""
+			if ctx.Err() == nil {
+				r.kubeTrouble(ctx, log, "writing the job's members failed; the job's assignment stands", err)
+			}
+			return false, nil
 		}
-		return false, nil
+		r.kube.written, r.kube.writtenAt = print, now
 	}
 	if status.Err != nil && !status.LastHeard.IsZero() && r.s.now().Sub(status.LastHeard) >= st.TaskTTL {
 		// The cache has been frozen for longer than a heartbeat job's
@@ -123,6 +142,19 @@ func (r *runner) syncKubernetes(ctx context.Context, log *slog.Logger, st jobspe
 			"not_serving", status.Skipped.NotServing)
 	}
 	return true, nil
+}
+
+// memberPrint identifies a member list as SyncMembers writes it.
+func memberPrint(ms []store.Member) string {
+	var b strings.Builder
+	for _, m := range ms {
+		for _, f := range []string{m.TaskID, m.Incarnation, m.Address, m.Zone, string(m.State)} {
+			b.WriteString(f)
+			b.WriteByte(0)
+		}
+		b.WriteByte(1)
+	}
+	return b.String()
 }
 
 // kubeTrouble logs a kubernetes job's membership problem once per change of

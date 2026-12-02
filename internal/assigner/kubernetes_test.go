@@ -584,3 +584,50 @@ func TestKubernetesStaleWatchStopsBalancing(t *testing.T) {
 		t.Fatal("no publish once the watch was heard from again")
 	}
 }
+
+// TestKubernetesSkipsIdenticalWrites covers L3: every timer runs a step, and
+// each would rewrite all N rows; a sync identical to the last write within
+// one heartbeat interval is skipped, without letting the rows age out.
+func TestKubernetesSkipsIdenticalWrites(t *testing.T) {
+	w, leases := kubeWorld()
+	k := &fakeKube{}
+	k.set(pod("a", store.TaskStateActive), pod("b", store.TaskStateActive))
+	r := newKubeRunner(t, w, k, kubeSpec("cart"))
+	now := time.Now()
+	r.s.now = func() time.Time { return now }
+	hb := 5 * time.Second // the default heartbeat interval tasks are told
+	for _, trig := range []trigger{trigMembership, trigPoll, trigRebalance} {
+		if err := r.step(t.Context(), trig); err != nil {
+			t.Fatal(err)
+		}
+		now = now.Add(hb / 10)
+	}
+	if n := len(*leases); n != 1 {
+		t.Fatalf("%d writes of unchanged members within one heartbeat interval, want 1", n)
+	}
+	// A change is written at once.
+	k.set(pod("a", store.TaskStateActive), pod("b", store.TaskStateDraining))
+	if err := r.step(t.Context(), trigMembership); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(*leases); n != 2 {
+		t.Fatalf("writes = %d after a change, want 2", n)
+	}
+	// Unchanged, but a heartbeat interval later: refreshed, so the rows
+	// stay live.
+	now = now.Add(hb)
+	if err := r.step(t.Context(), trigPoll); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(*leases); n != 3 {
+		t.Fatalf("writes = %d a heartbeat interval later, want 3 (the liveness refresh)", n)
+	}
+	// After a takeover nothing remembered is trusted: the next sync writes.
+	r.forgetForTakeover()
+	if err := r.step(t.Context(), trigMembership); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(*leases); n != 4 {
+		t.Fatalf("writes = %d after a takeover, want 4", n)
+	}
+}

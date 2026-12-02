@@ -443,7 +443,7 @@ func (r *runner) loop(ctx context.Context) stopReason {
 func (r *runner) forgetForTakeover() {
 	r.prevLoaded, r.lastFP = false, ""
 	if r.kube != nil {
-		r.kube.seeded = false
+		r.kube.seeded, r.kube.written = false, ""
 	}
 }
 
