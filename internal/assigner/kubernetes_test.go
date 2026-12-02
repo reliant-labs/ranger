@@ -69,6 +69,16 @@ func (k *fakeKube) set(members ...store.Member) {
 	k.mu.Unlock()
 }
 
+// terminating marks pods as reported terminating by the source.
+func (k *fakeKube) terminating(ids ...string) {
+	k.mu.Lock()
+	k.status.Terminating = map[string]bool{}
+	for _, id := range ids {
+		k.status.Terminating[id] = true
+	}
+	k.mu.Unlock()
+}
+
 func pod(id string, state store.TaskState) store.Member {
 	return store.Member{TaskID: id, Incarnation: "uid-" + id, Address: id + ":8000", State: state}
 }
@@ -455,5 +465,29 @@ func TestKubernetesGuardHoldsAGradualFailure(t *testing.T) {
 	}
 	if n := len(w.currentTasks()); n != 6 {
 		t.Fatalf("rows = %d after four of six pods left one by one, want all six held", n)
+	}
+}
+
+// TestKubernetesDrainedScaleDownIsNotHeld covers M1: an HPA scaling in at
+// night takes six of ten pods away; apps exit on SIGTERM, so between two
+// syncs each goes from ACTIVE to terminating-and-not-serving to gone and no
+// sync ever sees it DRAINING. The source reported them terminating: they
+// drained, and must leave at once rather than be held.
+func TestKubernetesDrainedScaleDownIsNotHeld(t *testing.T) {
+	w, _ := kubeWorld()
+	k := &fakeKube{}
+	all := fleet(10)
+	k.set(all...)
+	r := newKubeRunner(t, w, k, kubeSpec("cart"))
+	if err := r.step(t.Context(), trigMembership); err != nil {
+		t.Fatal(err)
+	}
+	k.set(all[6:]...)
+	k.terminating("p00", "p01", "p02", "p03", "p04", "p05")
+	if err := r.step(t.Context(), trigMembership); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(w.currentTasks()); n != 4 {
+		t.Fatalf("rows = %d after a drained scale-down to 4, want 4 (nothing held)", n)
 	}
 }

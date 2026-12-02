@@ -120,6 +120,35 @@ func TestSourceFollowsTheService(t *testing.T) {
 	waitMembers(t, sub, func(m []store.Member, st membership.Status) bool { return st.Synced && len(m) == 0 })
 }
 
+// TestSourceRemembersTerminatingPods covers M1: a pod that goes from ready to
+// terminating-and-not-serving to gone between two reads still counts as
+// drained, because every slice update the informer delivered is inspected.
+func TestSourceRemembersTerminatingPods(t *testing.T) {
+	cs := fake.NewClientset(cartSlice(ep("cart-1", "u1", "10.0.0.1", yes, yes, no), ep("cart-2", "u2", "10.0.0.2", yes, yes, no)))
+	src := newSource(t, cs, "shop")
+	var changes atomic.Int32
+	sub, err := src.Subscribe(cartParams, func() { changes.Add(1) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sub.Close()
+	waitMembers(t, sub, func(m []store.Member, st membership.Status) bool { return st.Synced && len(m) == 2 })
+
+	ctx := context.Background()
+	slices := cs.DiscoveryV1().EndpointSlices("shop")
+	before := changes.Load()
+	if _, err := slices.Update(ctx, cartSlice(ep("cart-1", "u1", "10.0.0.1", yes, yes, no), ep("cart-2", "u2", "10.0.0.2", no, no, yes)), metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := slices.Update(ctx, cartSlice(ep("cart-1", "u1", "10.0.0.1", yes, yes, no)), metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "both updates delivered", func() bool { return changes.Load() >= before+2 })
+	waitMembers(t, sub, func(m []store.Member, st membership.Status) bool {
+		return len(m) == 1 && st.Terminating["cart-2"] && !st.Terminating["cart-1"]
+	})
+}
+
 func TestSourceNeverSyncedReportsNothing(t *testing.T) {
 	cs := fake.NewClientset(cartSlice(ep("cart-1", "u1", "10.0.0.1", yes, yes, no)))
 	var failing atomic.Bool

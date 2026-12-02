@@ -70,6 +70,25 @@ func Derive(slices []*discoveryv1.EndpointSlice, p membership.KubernetesParams) 
 	return out, skipped
 }
 
+// Terminating returns the pods with a terminating endpoint (serving or not)
+// in any of slices, whatever their address family or ports: such a pod is
+// shutting down by Kubernetes' own hand.
+func Terminating(slices []*discoveryv1.EndpointSlice) []string {
+	var out []string
+	for _, s := range slices {
+		if s == nil {
+			continue
+		}
+		for i := range s.Endpoints {
+			ep := &s.Endpoints[i]
+			if ref := ep.TargetRef; boolOr(ep.Conditions.Terminating, false) && ref != nil && ref.Kind == "Pod" && ref.Name != "" {
+				out = append(out, ref.Name)
+			}
+		}
+	}
+	return out
+}
+
 type skipReason int
 
 const (

@@ -42,6 +42,11 @@ const DefaultMaxMembers = 10_000
 // errorLogEvery spaces repeated warnings about one failing watch.
 const errorLogEvery = time.Minute
 
+// terminatingMemory is how long a pod seen terminating in a slice update is
+// still reported terminating (membership.Status.Terminating): longer than
+// any sync interval and any task_ttl the guard judges over.
+const terminatingMemory = 5 * time.Minute
+
 // klogOnce routes client-go's logging (klog, a process global) into the
 // first Source's logger. It runs before the first informer starts, so no
 // client-go goroutine can be reading klog's logger while it is replaced.
@@ -192,6 +197,7 @@ func (sub *Subscription) Members() ([]store.Member, membership.Status, error) {
 	}
 	members, skipped := Derive(slices, sub.params)
 	st.Skipped = skipped
+	st.Terminating = sub.w.terminating(Terminating(slices))
 	if len(members) > sub.src.maxMembers {
 		return nil, st, fmt.Errorf("kubernetes membership: service %s has %d members, more than the %d allowed", sub.params.Key(), len(members), sub.src.maxMembers)
 	}
@@ -241,6 +247,12 @@ type sharedWatch struct {
 	errMu     sync.Mutex
 	err       error
 	errLogged time.Time
+
+	// termMu guards seenTerminating: pod name -> when a slice update last
+	// showed it terminating (see membership.Status.Terminating).
+	termMu          sync.Mutex
+	seenTerminating map[string]time.Time
+	maxTerminating  int
 }
 
 func (s *Source) start(p membership.KubernetesParams) *sharedWatch {
@@ -252,6 +264,9 @@ func (s *Source) start(p membership.KubernetesParams) *sharedWatch {
 		now:    s.now,
 		cancel: cancel,
 		subs:   map[*Subscription]func(){},
+
+		seenTerminating: map[string]time.Time{},
+		maxTerminating:  2 * s.maxMembers,
 	}
 	client, ns := s.client, p.Namespace
 	selector := discoveryv1.LabelServiceName + "=" + p.Service
@@ -278,8 +293,8 @@ func (s *Source) start(p membership.KubernetesParams) *sharedWatch {
 	_ = w.informer.SetTransform(stripManagedFields)
 	_ = w.informer.SetWatchErrorHandlerWithContext(func(_ context.Context, _ *cache.Reflector, err error) { w.failed(err) })
 	_, _ = w.informer.AddEventHandler(cache.ResourceEventHandlerFuncs{
-		AddFunc:    func(any) { w.notify() },
-		UpdateFunc: func(any, any) { w.notify() },
+		AddFunc:    func(obj any) { w.sawTerminating(obj); w.notify() },
+		UpdateFunc: func(_, obj any) { w.sawTerminating(obj); w.notify() },
 		DeleteFunc: func(any) { w.notify() },
 	})
 	go w.informer.RunWithContext(ctx)
@@ -292,6 +307,51 @@ func (s *Source) start(p membership.KubernetesParams) *sharedWatch {
 		}
 	}()
 	return w
+}
+
+// sawTerminating remembers the terminating pods of a slice the informer
+// delivered, so a state that lasted less than a sync is not missed.
+func (w *sharedWatch) sawTerminating(obj any) {
+	es, ok := obj.(*discoveryv1.EndpointSlice)
+	if !ok {
+		return
+	}
+	ids := Terminating([]*discoveryv1.EndpointSlice{es})
+	if len(ids) == 0 {
+		return
+	}
+	now := w.now()
+	w.termMu.Lock()
+	defer w.termMu.Unlock()
+	for id, at := range w.seenTerminating {
+		if now.Sub(at) >= terminatingMemory {
+			delete(w.seenTerminating, id)
+		}
+	}
+	for _, id := range ids {
+		if _, known := w.seenTerminating[id]; !known && len(w.seenTerminating) >= w.maxTerminating {
+			continue // bounded; the current slices still report it
+		}
+		w.seenTerminating[id] = now
+	}
+}
+
+// terminating is the pods seen terminating within terminatingMemory, plus
+// those terminating in current.
+func (w *sharedWatch) terminating(current []string) map[string]bool {
+	out := make(map[string]bool, len(current))
+	for _, id := range current {
+		out[id] = true
+	}
+	now := w.now()
+	w.termMu.Lock()
+	for id, at := range w.seenTerminating {
+		if now.Sub(at) < terminatingMemory {
+			out[id] = true
+		}
+	}
+	w.termMu.Unlock()
+	return out
 }
 
 func (w *sharedWatch) notify() {

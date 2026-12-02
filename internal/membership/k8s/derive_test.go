@@ -2,6 +2,7 @@ package k8s
 
 import (
 	"reflect"
+	"sort"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -159,5 +160,20 @@ func TestDerivePublishNotReadyAddresses(t *testing.T) {
 	}
 	if skipped.NotServing != 2 {
 		t.Fatalf("skipped = %+v, want the starting and the stopping pod not serving", skipped)
+	}
+}
+
+func TestTerminating(t *testing.T) {
+	s := slice("cart-a", discoveryv1.AddressTypeIPv4, []discoveryv1.EndpointPort{port("http", 8000)},
+		ep("ready", "u1", "10.0.0.1", yes, yes, no),
+		ep("draining", "u2", "10.0.0.2", no, yes, yes),
+		ep("stopping", "u3", "10.0.0.3", no, no, yes),
+		ep("", "", "10.0.0.4", no, no, yes), // no pod: no task to speak of
+	)
+	v6 := slice("cart-b", discoveryv1.AddressTypeIPv6, nil, ep("other-family", "u5", "fd00::5", no, no, yes))
+	got := Terminating([]*discoveryv1.EndpointSlice{s, v6})
+	sort.Strings(got)
+	if want := []string{"draining", "other-family", "stopping"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("Terminating = %v, want %v (any family or port: the pod is shutting down)", got, want)
 	}
 }

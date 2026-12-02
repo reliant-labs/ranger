@@ -206,6 +206,13 @@ type Status struct {
 	Err error
 	// Skipped is what the last Members call left out.
 	Skipped Skipped
+	// Terminating names the pods whose endpoint is terminating (serving or
+	// not) now, or was in any update the source received in the last few
+	// minutes. A pod that leaves after being reported here left through
+	// Kubernetes' shutdown path — drained, not lost — even if no read ever
+	// saw it DRAINING (an app exiting on SIGTERM can go from ready to gone
+	// between two reads). The mass-eviction guard never counts it.
+	Terminating map[string]bool
 }
 
 // Subscription is one job leader's interest in a Service's members.

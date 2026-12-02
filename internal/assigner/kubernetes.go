@@ -81,7 +81,7 @@ func (r *runner) syncKubernetes(ctx context.Context, log *slog.Logger, st jobspe
 			return false, nil
 		}
 	}
-	members, held := r.kube.guard.apply(members, nil, r.s.now(), st.TaskTTL)
+	members, held := r.kube.guard.apply(members, status.Terminating, r.s.now(), st.TaskTTL)
 	if held.newly > 0 {
 		metrics.RecordMembershipGuardHolds(ctx, held.newly)
 		log.WarnContext(ctx, "assigner: more than half of the job's members left its Service within task_ttl without draining; keeping them for one task_ttl",
