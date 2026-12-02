@@ -42,6 +42,11 @@ const DefaultMaxMembers = 10_000
 // errorLogEvery spaces repeated warnings about one failing watch.
 const errorLogEvery = time.Minute
 
+// klogOnce routes client-go's logging (klog, a process global) into the
+// first Source's logger. It runs before the first informer starts, so no
+// client-go goroutine can be reading klog's logger while it is replaced.
+var klogOnce sync.Once
+
 // ErrNotAllowed is returned by Subscribe for a namespace the server's
 // allowlist (ranger.kubernetes_namespaces) does not name.
 var ErrNotAllowed = errors.New("namespace is not in ranger.kubernetes_namespaces")
@@ -77,8 +82,6 @@ func New(deps Deps) (Service, error) {
 	if err != nil {
 		return nil, err
 	}
-	// client-go logs through klog; route it into the process logger.
-	klog.SetSlogLogger(deps.Logger.With("component", "client-go"))
 	client, err := NewSliceClient(rc)
 	if err != nil {
 		return nil, err
@@ -241,6 +244,7 @@ type sharedWatch struct {
 }
 
 func (s *Source) start(p membership.KubernetesParams) *sharedWatch {
+	klogOnce.Do(func() { klog.SetSlogLogger(s.log.With("component", "client-go")) })
 	ctx, cancel := context.WithCancel(context.Background())
 	w := &sharedWatch{
 		key:    p.Key(),

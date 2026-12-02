@@ -56,6 +56,18 @@ func waitMembers(t *testing.T, sub membership.Subscription, ok func([]store.Memb
 	}
 }
 
+// waitFor polls cond until it holds.
+func waitFor(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 func cartSlice(eps ...discoveryv1.Endpoint) *discoveryv1.EndpointSlice {
 	return slice("cart-abc", discoveryv1.AddressTypeIPv4, []discoveryv1.EndpointPort{port("http", 8000)}, eps...)
 }
@@ -76,9 +88,8 @@ func TestSourceFollowsTheService(t *testing.T) {
 	if got[0].TaskID != "cart-1" || got[1].TaskID != "cart-2" {
 		t.Fatalf("members = %+v (another Service's slice must not count)", got)
 	}
-	if changes.Load() == 0 {
-		t.Fatal("no change notification on sync")
-	}
+	// Notifications are delivered asynchronously, after the cache is filled.
+	waitFor(t, "a change notification on sync", func() bool { return changes.Load() > 0 })
 	_, st, _ := sub.Members()
 	if st.LastHeard.IsZero() || st.Err != nil {
 		t.Fatalf("status = %+v", st)
@@ -95,9 +106,7 @@ func TestSourceFollowsTheService(t *testing.T) {
 	waitMembers(t, sub, func(m []store.Member, _ membership.Status) bool {
 		return len(m) == 2 && m[1].State == store.TaskStateDraining
 	})
-	if changes.Load() == before {
-		t.Fatal("no change notification on update")
-	}
+	waitFor(t, "a change notification on update", func() bool { return changes.Load() > before })
 	if _, err := slices.Update(ctx, cartSlice(ep("cart-1", "u1b", "10.0.0.7", yes, yes, no)), metav1.UpdateOptions{}); err != nil {
 		t.Fatal(err)
 	}
