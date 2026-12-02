@@ -85,6 +85,14 @@ func assignment(gen uint64, taskIDs ...string) *sharedv1.Assignment {
 	return a
 }
 
+// testLeaseTTL is the lease a test holds as a precondition. A lease lapses
+// by the database's clock, so a test that takes longer than its TTL is
+// fenced for a reason it does not test: TestPublishAssignmentSkipsAhead once
+// ran for 148s on a starved machine and its first publish failed "lease
+// fenced" on a one-minute lease. No test runs for a day; a test about expiry
+// lapses its lease on purpose (expireLease, or a short TTL of its own).
+const testLeaseTTL = 24 * time.Hour
+
 func mustAcquire(t *testing.T, h *harness, jobID, holder string, ttl time.Duration) store.Lease {
 	t.Helper()
 	l, ok, err := h.st.AcquireLease(h.ctx, jobID, holder, ttl)

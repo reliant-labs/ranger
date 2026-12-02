@@ -283,7 +283,7 @@ func TestDeleteStaleTasks(t *testing.T) {
 	}
 	h.exec(t, `UPDATE tasks SET last_heartbeat_at = now() - interval '2 hours' WHERE task_id = 'dead'`)
 
-	lease := mustAcquire(t, h, job, "leader", time.Minute)
+	lease := mustAcquire(t, h, job, "leader", testLeaseTTL)
 	// A Go clock far in the future must not matter: the age is judged by the
 	// database's clock (review fix 15).
 	n, err := h.st.DeleteStaleTasks(h.ctx, lease, time.Hour)

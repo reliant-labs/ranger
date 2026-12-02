@@ -92,9 +92,9 @@ func TestLeaseCandidates(t *testing.T) {
 	mine := h.seedJob(t, "", "mine", "")
 	theirs := h.seedJob(t, "", "theirs", "")
 	expired := h.seedJob(t, "", "expired", "")
-	mustAcquire(t, h, mine, "me", time.Minute)
-	mustAcquire(t, h, theirs, "them", time.Minute)
-	mustAcquire(t, h, expired, "them", time.Minute)
+	mustAcquire(t, h, mine, "me", testLeaseTTL)
+	mustAcquire(t, h, theirs, "them", testLeaseTTL)
+	mustAcquire(t, h, expired, "them", testLeaseTTL)
 	h.expireLease(t, expired)
 
 	got, err := h.st.LeaseCandidates(h.ctx, "me")

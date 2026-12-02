@@ -41,7 +41,7 @@ func startListener(t *testing.T, h *harness) <-chan notice {
 func TestListenReceivesPublish(t *testing.T) {
 	h := newHarness(t)
 	job := h.seedJob(t, "", "kv", "")
-	lease := mustAcquire(t, h, job, "a", time.Minute)
+	lease := mustAcquire(t, h, job, "a", testLeaseTTL)
 	ch := startListener(t, h)
 
 	// The first signal is the synthetic resync marker, once LISTEN is live.
@@ -73,7 +73,7 @@ func TestListenReceivesPublish(t *testing.T) {
 func TestListenReconnectsAndResyncs(t *testing.T) {
 	h := newHarness(t)
 	job := h.seedJob(t, "", "kv", "")
-	lease := mustAcquire(t, h, job, "a", time.Minute)
+	lease := mustAcquire(t, h, job, "a", testLeaseTTL)
 	ch := startListener(t, h)
 	testkit.Receive(t, "initial resync", ch, testkit.Within(10*time.Second))
 

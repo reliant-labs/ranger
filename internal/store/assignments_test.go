@@ -20,7 +20,7 @@ func TestPublishAssignment(t *testing.T) {
 		t.Fatalf("LatestGeneration on empty = %d, %v", g, err)
 	}
 
-	lease := mustAcquire(t, h, job, "a", time.Minute)
+	lease := mustAcquire(t, h, job, "a", testLeaseTTL)
 
 	if _, err := h.st.LatestAssignmentMeta(h.ctx, job); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("LatestAssignmentMeta on empty = %v, want ErrNotFound", err)
@@ -81,14 +81,14 @@ func TestPublishAssignment(t *testing.T) {
 func TestPublishAssignmentFencing(t *testing.T) {
 	h := newHarness(t)
 	job := h.seedJob(t, "", "kv", "")
-	old := mustAcquire(t, h, job, "a", time.Minute)
+	old := mustAcquire(t, h, job, "a", testLeaseTTL)
 	if _, err := h.st.PublishAssignment(h.ctx, old, assignment(1, "t0"), 10); err != nil {
 		t.Fatal(err)
 	}
 
 	// b takes over after a's lease lapses: a is now deposed.
 	h.expireLease(t, job)
-	cur := mustAcquire(t, h, job, "b", time.Minute)
+	cur := mustAcquire(t, h, job, "b", testLeaseTTL)
 
 	_, err := h.st.PublishAssignment(h.ctx, old, assignment(2, "t0"), 10)
 	if !errors.Is(err, store.ErrFenced) {
@@ -124,8 +124,8 @@ func TestPublishAssignmentPrunesHistory(t *testing.T) {
 	h := newHarness(t)
 	job := h.seedJob(t, "", "kv", "")
 	other := h.seedJob(t, "", "other", "")
-	lease := mustAcquire(t, h, job, "a", time.Minute)
-	otherLease := mustAcquire(t, h, other, "a", time.Minute)
+	lease := mustAcquire(t, h, job, "a", testLeaseTTL)
+	otherLease := mustAcquire(t, h, other, "a", testLeaseTTL)
 	if _, err := h.st.PublishAssignment(h.ctx, otherLease, assignment(1, "t0"), 2); err != nil {
 		t.Fatal(err)
 	}
@@ -165,7 +165,7 @@ func TestPublishAssignmentPrunesHistory(t *testing.T) {
 func TestPublishAssignmentRacersCannotBothWin(t *testing.T) {
 	h := newHarness(t)
 	job := h.seedJob(t, "", "kv", "")
-	lease := mustAcquire(t, h, job, "a", time.Minute)
+	lease := mustAcquire(t, h, job, "a", testLeaseTTL)
 
 	const n = 8
 	var (
@@ -196,7 +196,7 @@ func TestPublishAssignmentRacersCannotBothWin(t *testing.T) {
 func TestPublishAssignmentSkipsAhead(t *testing.T) {
 	h := newHarness(t)
 	job := h.seedJob(t, "", "kv", "")
-	lease := mustAcquire(t, h, job, "a", time.Minute)
+	lease := mustAcquire(t, h, job, "a", testLeaseTTL)
 	if _, err := h.st.PublishAssignment(h.ctx, lease, assignment(5, "t0"), 10); err != nil {
 		t.Fatalf("first publish at 5: %v", err)
 	}
@@ -217,7 +217,7 @@ func TestLatestGenerations(t *testing.T) {
 	h := newHarness(t)
 	a := h.seedJob(t, "", "a", "")
 	b := h.seedJob(t, "", "b", "")
-	lease := mustAcquire(t, h, a, "x", time.Minute)
+	lease := mustAcquire(t, h, a, "x", testLeaseTTL)
 	for g := uint64(1); g <= 3; g++ {
 		if _, err := h.st.PublishAssignment(h.ctx, lease, assignment(g, "t0"), 10); err != nil {
 			t.Fatal(err)
