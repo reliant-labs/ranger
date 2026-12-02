@@ -18,6 +18,12 @@
 //   - every rebalance_interval: a full, load-driven balance;
 //   - RequestRebalance: a full balance now.
 //
+// A kubernetes job (membership_source "kubernetes") is the same loop with
+// one more step in front: the leader reads the members of the job's Service
+// from a shared EndpointSlice informer and mirrors them into the job's task
+// rows (kubernetes.go), so everything after reads rows as for heartbeats.
+// Informer events wake the runner like a heartbeat NOTIFY does.
+//
 // Membership changes are DETECTED by notification, not by polling: the tasks
 // handler (on whichever replica the heartbeat landed) calls store.NotifyJob
 // when a heartbeat changed membership or a task deregistered, and every
@@ -72,6 +78,12 @@ type Deps struct {
 	//
 	// forge:optional-dep
 	HTTPClient *http.Client
+	// Kubernetes is the kubernetes membership source; nil when this
+	// replica has none configured (ranger.kubernetes_namespaces empty), in
+	// which case kubernetes jobs it leads keep their assignment and say why.
+	//
+	// forge:optional-dep
+	Kubernetes KubernetesMembership
 }
 
 //forge:contract

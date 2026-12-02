@@ -191,6 +191,16 @@ func (r *runner) step(ctx context.Context, trig trigger) error {
 	if trig == trigPoll {
 		r.checkRegress(ctx, log)
 	}
+	if st.MembershipSource == jobspec.MembershipKubernetes {
+		// The job's rows are what its Service says, mirrored now; a
+		// source that cannot be read leaves rows and assignment as they
+		// are (fail static).
+		if ok, err := r.syncKubernetes(ctx, log, st); !ok {
+			return err
+		}
+	} else {
+		r.closeKube() // the spec switched back to heartbeats
+	}
 
 	tasks, err := r.s.deps.Store.ListTasks(ctx, r.jobID)
 	if err != nil {
@@ -217,7 +227,7 @@ func (r *runner) step(ctx context.Context, trig trigger) error {
 
 	fp := fingerprint(eligible)
 	if st.Leased {
-		return r.stepLeased(ctx, log, job, st, trig, membership{tasks: tasks, eligible: eligible, live: live, fp: fp})
+		return r.stepLeased(ctx, log, job, st, trig, memberView{tasks: tasks, eligible: eligible, live: live, fp: fp})
 	}
 	if trig == trigHandoff {
 		return nil // only LEASED jobs have handoffs

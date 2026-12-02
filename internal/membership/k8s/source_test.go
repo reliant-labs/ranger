@@ -1,0 +1,224 @@
+package k8s
+
+import (
+	"context"
+	"errors"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	discoveryv1 "k8s.io/api/discovery/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/watch"
+	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
+
+	"github.com/reliant-labs/ranger/internal/membership"
+	"github.com/reliant-labs/ranger/internal/store"
+)
+
+// typed adapts client-go's fake Clientset to SliceClient.
+type typed struct{ cs *fake.Clientset }
+
+func (c typed) List(ctx context.Context, ns string, opts metav1.ListOptions) (*discoveryv1.EndpointSliceList, error) {
+	return c.cs.DiscoveryV1().EndpointSlices(ns).List(ctx, opts)
+}
+
+func (c typed) Watch(ctx context.Context, ns string, opts metav1.ListOptions) (watch.Interface, error) {
+	return c.cs.DiscoveryV1().EndpointSlices(ns).Watch(ctx, opts)
+}
+
+var cartParams = membership.KubernetesParams{Namespace: "shop", Service: "cart", Port: "http", AddressType: membership.AddressIPv4}
+
+func newSource(t *testing.T, cs *fake.Clientset, allow string) *Source {
+	t.Helper()
+	a, err := membership.ParseAllowlist(allow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return NewForClient(typed{cs}, a, nil, 0)
+}
+
+// waitMembers polls sub until its members satisfy ok.
+func waitMembers(t *testing.T, sub membership.Subscription, ok func([]store.Member, membership.Status) bool) []store.Member {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		m, st, err := sub.Members()
+		if err == nil && ok(m, st) {
+			return m
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("members never matched: last %+v %+v %v", m, st, err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func cartSlice(eps ...discoveryv1.Endpoint) *discoveryv1.EndpointSlice {
+	return slice("cart-abc", discoveryv1.AddressTypeIPv4, []discoveryv1.EndpointPort{port("http", 8000)}, eps...)
+}
+
+func TestSourceFollowsTheService(t *testing.T) {
+	other := slice("other-x", discoveryv1.AddressTypeIPv4, []discoveryv1.EndpointPort{port("http", 8000)}, ep("other", "u9", "10.0.9.9", yes, yes, no))
+	other.Labels[discoveryv1.LabelServiceName] = "other"
+	cs := fake.NewClientset(cartSlice(ep("cart-1", "u1", "10.0.0.1", yes, yes, no), ep("cart-2", "u2", "10.0.0.2", yes, yes, no)), other)
+	src := newSource(t, cs, "shop")
+	var changes atomic.Int32
+	sub, err := src.Subscribe(cartParams, func() { changes.Add(1) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sub.Close()
+
+	got := waitMembers(t, sub, func(m []store.Member, st membership.Status) bool { return st.Synced && len(m) == 2 })
+	if got[0].TaskID != "cart-1" || got[1].TaskID != "cart-2" {
+		t.Fatalf("members = %+v (another Service's slice must not count)", got)
+	}
+	if changes.Load() == 0 {
+		t.Fatal("no change notification on sync")
+	}
+	_, st, _ := sub.Members()
+	if st.LastHeard.IsZero() || st.Err != nil {
+		t.Fatalf("status = %+v", st)
+	}
+
+	// cart-2 is deleted: terminating and serving, then gone; cart-1 is
+	// recreated under a new UID.
+	ctx := context.Background()
+	slices := cs.DiscoveryV1().EndpointSlices("shop")
+	before := changes.Load()
+	if _, err := slices.Update(ctx, cartSlice(ep("cart-1", "u1", "10.0.0.1", yes, yes, no), ep("cart-2", "u2", "10.0.0.2", no, yes, yes)), metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	waitMembers(t, sub, func(m []store.Member, _ membership.Status) bool {
+		return len(m) == 2 && m[1].State == store.TaskStateDraining
+	})
+	if changes.Load() == before {
+		t.Fatal("no change notification on update")
+	}
+	if _, err := slices.Update(ctx, cartSlice(ep("cart-1", "u1b", "10.0.0.7", yes, yes, no)), metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	got = waitMembers(t, sub, func(m []store.Member, _ membership.Status) bool { return len(m) == 1 && m[0].Incarnation == "u1b" })
+	if got[0].Address != "10.0.0.7:8000" {
+		t.Fatalf("recreated member = %+v", got[0])
+	}
+	if err := slices.Delete(ctx, "cart-abc", metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	waitMembers(t, sub, func(m []store.Member, st membership.Status) bool { return st.Synced && len(m) == 0 })
+}
+
+func TestSourceNeverSyncedReportsNothing(t *testing.T) {
+	cs := fake.NewClientset(cartSlice(ep("cart-1", "u1", "10.0.0.1", yes, yes, no)))
+	var failing atomic.Bool
+	failing.Store(true)
+	cs.PrependReactor("list", "endpointslices", func(k8stesting.Action) (bool, runtime.Object, error) {
+		if failing.Load() {
+			return true, nil, errors.New("connection refused")
+		}
+		return false, nil, nil
+	})
+	src := newSource(t, cs, "shop")
+	sub, err := src.Subscribe(cartParams, func() {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sub.Close()
+	// Fail static: no members, not synced, and the error is visible.
+	waitMembers(t, sub, func(m []store.Member, st membership.Status) bool { return !st.Synced && m == nil && st.Err != nil })
+	failing.Store(false)
+	waitMembers(t, sub, func(m []store.Member, st membership.Status) bool { return st.Synced && len(m) == 1 && st.Err == nil })
+}
+
+func TestSourceKeepsCacheWhenTheAPIFails(t *testing.T) {
+	cs := fake.NewClientset(cartSlice(ep("cart-1", "u1", "10.0.0.1", yes, yes, no), ep("cart-2", "u2", "10.0.0.2", yes, yes, no)))
+	var failing atomic.Bool
+	cs.PrependReactor("list", "endpointslices", func(k8stesting.Action) (bool, runtime.Object, error) {
+		if failing.Load() {
+			return true, nil, errors.New("apiserver unavailable")
+		}
+		return false, nil, nil
+	})
+	watches := make(chan *watch.FakeWatcher, 8)
+	cs.PrependWatchReactor("endpointslices", func(k8stesting.Action) (bool, watch.Interface, error) {
+		w := watch.NewFake()
+		watches <- w
+		return true, w, nil
+	})
+	src := newSource(t, cs, "shop")
+	sub, err := src.Subscribe(cartParams, func() {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sub.Close()
+	waitMembers(t, sub, func(m []store.Member, st membership.Status) bool { return st.Synced && len(m) == 2 })
+
+	// The API server goes away: the watch ends and every relist fails.
+	failing.Store(true)
+	(<-watches).Stop()
+	got := waitMembers(t, sub, func(m []store.Member, st membership.Status) bool { return st.Err != nil })
+	if len(got) != 2 {
+		t.Fatalf("members after the API failed = %+v, want the last known two", got)
+	}
+}
+
+func TestSourceSharesOneWatchPerService(t *testing.T) {
+	cs := fake.NewClientset()
+	src := newSource(t, cs, "shop")
+	a, err := src.Subscribe(cartParams, func() {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := src.Subscribe(cartParams, func() {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := src.Watching(); n != 1 {
+		t.Fatalf("watching %d, want 1 shared", n)
+	}
+	a.Close()
+	a.Close() // idempotent
+	if n := src.Watching(); n != 1 {
+		t.Fatalf("watching %d after one close, want 1", n)
+	}
+	// An empty Service syncs, and is empty: not the same as unsynced.
+	waitMembers(t, b, func(m []store.Member, st membership.Status) bool { return st.Synced && len(m) == 0 })
+	b.Close()
+	if n := src.Watching(); n != 0 {
+		t.Fatalf("watching %d after the last close, want 0", n)
+	}
+
+	other := cartParams
+	other.Namespace = "kube-system"
+	if _, err := src.Subscribe(other, func() {}); !errors.Is(err, ErrNotAllowed) {
+		t.Fatalf("subscribe outside the allowlist: %v", err)
+	}
+}
+
+func TestSourceBoundsMembers(t *testing.T) {
+	cs := fake.NewClientset(cartSlice(ep("cart-1", "u1", "10.0.0.1", yes, yes, no), ep("cart-2", "u2", "10.0.0.2", yes, yes, no)))
+	a, _ := membership.ParseAllowlist("*")
+	src := NewForClient(typed{cs}, a, nil, 1)
+	sub, err := src.Subscribe(cartParams, func() {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sub.Close()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		_, st, err := sub.Members()
+		if st.Synced {
+			if err == nil {
+				t.Fatal("a Service over MaxMembers was accepted")
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("never synced")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}

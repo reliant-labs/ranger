@@ -17,6 +17,7 @@
         "HTTPClient",
         "Jobs",
         "Load",
+        "MembershipK8s",
         "ORM",
         "Pprof",
         "Store",
@@ -2073,6 +2074,43 @@
       "implementation_candidates": []
     },
     {
+      "id": "MembershipK8s",
+      "name": "MembershipK8s",
+      "kind": "component",
+      "type": "github.com/reliant-labs/ranger/internal/membership/k8s.Service",
+      "source": {
+        "path": "internal/membership/k8s/source.go",
+        "symbol": "New"
+      },
+      "methods": [],
+      "implementation_candidates": [
+        {
+          "type": "*github.com/reliant-labs/ranger/internal/membership/k8s.MockService",
+          "source": {
+            "path": "internal/membership/k8s/mock_gen.go",
+            "symbol": "MockService"
+          },
+          "methods": []
+        },
+        {
+          "type": "*github.com/reliant-labs/ranger/internal/membership/k8s.Source",
+          "source": {
+            "path": "internal/membership/k8s/source.go",
+            "symbol": "Source"
+          },
+          "methods": []
+        },
+        {
+          "type": "*github.com/reliant-labs/ranger/internal/membership/k8s.forgeMiddlewareService",
+          "source": {
+            "path": "internal/membership/k8s/middleware_gen.go",
+            "symbol": "forgeMiddlewareService"
+          },
+          "methods": []
+        }
+      ]
+    },
+    {
       "id": "ORM",
       "name": "ORM",
       "kind": "provider",
@@ -2183,6 +2221,19 @@
     }
   ],
   "bindings": [
+    {
+      "consumer": "Assigner",
+      "field": "Kubernetes",
+      "interface": "github.com/reliant-labs/ranger/internal/assigner.KubernetesMembership",
+      "methods": [],
+      "candidates": [
+        "MembershipK8s"
+      ],
+      "providers": [
+        "MembershipK8s"
+      ],
+      "resolution": "composition_expression"
+    },
     {
       "consumer": "Assigner",
       "field": "Store",

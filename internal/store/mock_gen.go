@@ -20,7 +20,7 @@ import (
 )
 
 // forge:section MockService
-// forge:hash=05f63890bed84d16352a3a988d2dd12668d55ae43b0634668d6e9b5e54f66ebc
+// forge:hash=b0dbd890198103e6bc6fa1c06da866ed8dc7c511dec9cf61b1d172315d9ee91e
 
 // MockService is a test mock for the Service interface.
 //
@@ -55,6 +55,8 @@ type MockService struct {
 	ReleaseLeaseFunc            func(context.Context, Lease) (bool, error)
 	GetLeaseFunc                func(context.Context, string) (Lease, error)
 	ListenAssignmentsFunc       func(context.Context, func(jobID string, generation uint64)) error
+	SyncMembersFunc             func(context.Context, Lease, []Member) (SyncResult, error)
+	RecordMemberReportFunc      func(context.Context, string, string, uint64, *sharedv1.LoadReport) (bool, error)
 	ReportRouterLoadFunc        func(context.Context, string, RouterLoadInput, *sharedv1.LoadReport) error
 	ListRouterLoadReportsFunc   func(context.Context, string, time.Duration) ([]RouterLoadReport, error)
 	HeartbeatFunc               func(context.Context, string, HeartbeatInput, *sharedv1.LoadReport) (HeartbeatResult, error)
@@ -280,6 +282,24 @@ func (m *MockService) ListenAssignments(ctx context.Context, fn func(jobID strin
 		return m.ListenAssignmentsFunc(ctx, fn)
 	}
 	return contractkit.MockNotSet("MockService", "ListenAssignments")
+}
+
+// SyncMembers records the call and delegates to SyncMembersFunc when set.
+func (m *MockService) SyncMembers(ctx context.Context, lease Lease, members []Member) (SyncResult, error) {
+	m.Recorder.Record("SyncMembers", ctx, lease, members)
+	if m.SyncMembersFunc != nil {
+		return m.SyncMembersFunc(ctx, lease, members)
+	}
+	return SyncResult{}, contractkit.MockNotSet("MockService", "SyncMembers")
+}
+
+// RecordMemberReport records the call and delegates to RecordMemberReportFunc when set.
+func (m *MockService) RecordMemberReport(ctx context.Context, jobID string, taskID string, appliedGeneration uint64, load *sharedv1.LoadReport) (bool, error) {
+	m.Recorder.Record("RecordMemberReport", ctx, jobID, taskID, appliedGeneration, load)
+	if m.RecordMemberReportFunc != nil {
+		return m.RecordMemberReportFunc(ctx, jobID, taskID, appliedGeneration, load)
+	}
+	return false, contractkit.MockNotSet("MockService", "RecordMemberReport")
 }
 
 // ReportRouterLoad records the call and delegates to ReportRouterLoadFunc when set.
@@ -860,6 +880,54 @@ func (m *MockService) ListenAssignmentsCalls() []MockServiceListenAssignmentsCal
 		var r MockServiceListenAssignmentsCall
 		r.Ctx, _ = c.Args[0].(context.Context)
 		r.Fn, _ = c.Args[1].(func(jobID string, generation uint64))
+		out = append(out, r)
+	}
+	return out
+}
+
+// MockServiceSyncMembersCall is one recorded call of MockService.SyncMembers, one
+// field per parameter.
+type MockServiceSyncMembersCall struct {
+	Ctx     context.Context
+	Lease   Lease
+	Members []Member
+}
+
+// SyncMembersCalls returns every recorded SyncMembers call, oldest first, with
+// its arguments typed. It reads the same log as Calls("SyncMembers").
+func (m *MockService) SyncMembersCalls() []MockServiceSyncMembersCall {
+	var out []MockServiceSyncMembersCall
+	for _, c := range m.Recorder.Calls("SyncMembers") {
+		var r MockServiceSyncMembersCall
+		r.Ctx, _ = c.Args[0].(context.Context)
+		r.Lease, _ = c.Args[1].(Lease)
+		r.Members, _ = c.Args[2].([]Member)
+		out = append(out, r)
+	}
+	return out
+}
+
+// MockServiceRecordMemberReportCall is one recorded call of MockService.RecordMemberReport, one
+// field per parameter.
+type MockServiceRecordMemberReportCall struct {
+	Ctx               context.Context
+	JobID             string
+	TaskID            string
+	AppliedGeneration uint64
+	Load              *sharedv1.LoadReport
+}
+
+// RecordMemberReportCalls returns every recorded RecordMemberReport call, oldest first, with
+// its arguments typed. It reads the same log as Calls("RecordMemberReport").
+func (m *MockService) RecordMemberReportCalls() []MockServiceRecordMemberReportCall {
+	var out []MockServiceRecordMemberReportCall
+	for _, c := range m.Recorder.Calls("RecordMemberReport") {
+		var r MockServiceRecordMemberReportCall
+		r.Ctx, _ = c.Args[0].(context.Context)
+		r.JobID, _ = c.Args[1].(string)
+		r.TaskID, _ = c.Args[2].(string)
+		r.AppliedGeneration, _ = c.Args[3].(uint64)
+		r.Load, _ = c.Args[4].(*sharedv1.LoadReport)
 		out = append(out, r)
 	}
 	return out

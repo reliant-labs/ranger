@@ -80,6 +80,9 @@ func (s *Service) Heartbeat(
 	if err := loadreport.Validate(req.GetLoad(), meta.RangeCount, now); err != nil {
 		return nil, svcerr.Wrap(err)
 	}
+	if settings.MembershipSource == jobspec.MembershipKubernetes {
+		return s.memberHeartbeat(ctx, job, req, settings, meta)
+	}
 
 	res, err := s.deps.Store.Heartbeat(ctx, job.ID, store.HeartbeatInput{
 		TaskID:            req.GetTaskId(),
@@ -137,6 +140,35 @@ func (s *Service) Heartbeat(
 		}
 	}
 	return resp, nil
+}
+
+// memberHeartbeat serves a heartbeat of a kubernetes job: the job's leader
+// owns its membership (docs/design/kubernetes-membership.md, Decision 3), so
+// only the applied generation and the load report are recorded, and only
+// for a task the leader has made a member (the Rangelet's task id must be
+// its pod name). Nothing here can add, move, drain or restart a task, and a
+// heartbeat from a task that is not a member is answered normally and
+// records nothing: Kubernetes does not consider it a backend, so its load
+// could not be balanced anyway, and refusing it would only make its
+// Rangelet back off as if Ranger were down.
+func (s *Service) memberHeartbeat(ctx context.Context, job store.Job, req *pb.HeartbeatRequest, settings jobspec.Settings, meta store.AssignmentMeta) (*pb.HeartbeatResponse, error) {
+	found, err := s.deps.Store.RecordMemberReport(ctx, job.ID, req.GetTaskId(), req.GetAppliedGeneration(), req.GetLoad())
+	if err != nil {
+		return nil, svcerr.Wrap(err)
+	}
+	if found && req.GetLoad() != nil {
+		metrics.RecordLoadReport(ctx, "rangelet")
+	}
+	// As for heartbeat jobs: a task above the stored history means it
+	// regressed, and the leader must republish above what tasks hold.
+	if found && req.GetAppliedGeneration() > meta.Generation {
+		s.notifyMembership(ctx, job.ID)
+	}
+	return &pb.HeartbeatResponse{
+		HeartbeatInterval: durationpb.New(settings.HeartbeatInterval),
+		TaskTtl:           durationpb.New(settings.TaskTTL),
+		LatestGeneration:  meta.Generation,
+	}, nil
 }
 
 // holdsStoredAssignment reports whether the assignment a heartbeat says it

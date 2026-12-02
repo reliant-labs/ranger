@@ -112,8 +112,8 @@ func leaseRecords(tasks []store.Task) map[keyspace.TaskID]lease.Record {
 	return out
 }
 
-// membership is what a step read about a job's tasks.
-type membership struct {
+// memberView is what a step read about a job's tasks.
+type memberView struct {
 	// tasks are the raw rows; eligible and live are classified with the
 	// takeover grace; fp is the eligible fingerprint.
 	tasks, eligible, live []store.Task
@@ -122,7 +122,7 @@ type membership struct {
 
 // stepLeased is step for a LEASED job, from the point where membership has
 // been read.
-func (r *runner) stepLeased(ctx context.Context, log *slog.Logger, job store.Job, st jobspec.Settings, trig trigger, m membership) error {
+func (r *runner) stepLeased(ctx context.Context, log *slog.Logger, job store.Job, st jobspec.Settings, trig trigger, m memberView) error {
 	// A task in a crash loop is kept out of the target (design fix 17c).
 	m.eligible = r.notFlapping(m.tasks, m.eligible, st.LeaseGap)
 	m.fp = fingerprint(m.eligible)
@@ -237,7 +237,7 @@ func (r *runner) stepLeased(ctx context.Context, log *slog.Logger, job store.Job
 // rebalancing (design fix 17a). reason is the publish reason the target implies
 // (reasonHandoff when the balancer changed nothing); ok is false when the
 // step must stop (the balancer or a needed load source failed).
-func (r *runner) leasedTarget(ctx context.Context, log *slog.Logger, job store.Job, st jobspec.Settings, trig trigger, m membership, inFlight bool) (*keyspace.Assignment, string, bool) {
+func (r *runner) leasedTarget(ctx context.Context, log *slog.Logger, job store.Job, st jobspec.Settings, trig trigger, m memberView, inFlight bool) (*keyspace.Assignment, string, bool) {
 	prevTarget := keyspace.Target(r.prev)
 	if len(m.eligible) == 0 {
 		return prevTarget, reasonHandoff, true

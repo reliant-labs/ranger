@@ -115,6 +115,14 @@ var (
 		Attributes:  []metrics.Attribute{jobAttr},
 		Since:       "v0.2.0",
 	}
+	membershipSyncAgeSpec = metrics.Spec{
+		Name:        "ranger_membership_source_last_sync_age",
+		Type:        metrics.Gauge,
+		Unit:        "s",
+		Description: "Kubernetes membership: seconds since the API server last answered the watch of a led job's Service (a list, a watch opening or any event, bookmarks included), as of the leader's last check. A healthy quiet watch stays within a few minutes; a growing value means the job runs on its last known members.",
+		Attributes:  []metrics.Attribute{jobAttr},
+		Since:       "v0.4.0",
+	}
 	liveTasksSpec = metrics.Spec{
 		Name:        "ranger_live_tasks",
 		Type:        metrics.Gauge,
@@ -215,6 +223,19 @@ var (
 		Description: "LEASED publishes refused because a task they dropped as dead had heartbeated since; the leader recomputes at once.",
 		Since:       "v0.2.0",
 	})
+	membershipSourceErrors = metrics.Default().Int64Counter(metrics.Spec{
+		Name:        "ranger_membership_source_errors",
+		Unit:        "{error}",
+		Description: "Failures of an external membership source: a failed list or watch of a Kubernetes Service's EndpointSlices, a sync of its members into the job's tasks, or a job whose source cannot be read. The job keeps its last known members (fail static).",
+		Attributes:  []metrics.Attribute{{Key: "source", Values: []string{"kubernetes"}}},
+		Since:       "v0.4.0",
+	})
+	membershipGuardHolds = metrics.Default().Int64Counter(metrics.Spec{
+		Name:        "ranger_membership_guard_holds",
+		Unit:        "{task}",
+		Description: "Members kept for one task_ttl by the mass-eviction guard: more than half of a Kubernetes job's ACTIVE members vanished at once without draining first (a selector typo, a fleet-wide readiness failure). Alert on any.",
+		Since:       "v0.4.0",
+	})
 	distributorWatchers = metrics.Default().Int64UpDownCounter(metrics.Spec{
 		Name:        "ranger_distributor_watchers",
 		Unit:        "{stream}",
@@ -244,6 +265,10 @@ type jobGauge struct {
 	// has been recorded).
 	inFlight    int64
 	hasInFlight bool
+	// syncAge is a Kubernetes job's watch age in seconds (hasSyncAge: one
+	// has been recorded).
+	syncAge    float64
+	hasSyncAge bool
 }
 
 var (
@@ -253,7 +278,7 @@ var (
 
 func init() {
 	for _, s := range []metrics.Spec{assignmentGenerationSpec, assignmentImbalanceSpec, assignmentKeyChurnSpec,
-		assignmentRangesSpec, assignmentBytesSpec, liveTasksSpec, handoffsInFlightSpec} {
+		assignmentRangesSpec, assignmentBytesSpec, liveTasksSpec, handoffsInFlightSpec, membershipSyncAgeSpec} {
 		if err := metrics.Default().Describe(s); err != nil {
 			panic(err)
 		}
@@ -273,7 +298,9 @@ func init() {
 		metric.WithUnit(liveTasksSpec.Unit), metric.WithDescription(liveTasksSpec.Description))
 	inflight, err7 := meter.Int64ObservableGauge(handoffsInFlightSpec.Name,
 		metric.WithUnit(handoffsInFlightSpec.Unit), metric.WithDescription(handoffsInFlightSpec.Description))
-	if err := errors.Join(err1, err2, err3, err4, err5, err6, err7); err != nil {
+	syncAge, err8 := meter.Float64ObservableGauge(membershipSyncAgeSpec.Name,
+		metric.WithUnit(membershipSyncAgeSpec.Unit), metric.WithDescription(membershipSyncAgeSpec.Description))
+	if err := errors.Join(err1, err2, err3, err4, err5, err6, err7, err8); err != nil {
 		panic(err)
 	}
 	if _, err := meter.RegisterCallback(func(_ context.Context, o metric.Observer) error {
@@ -294,9 +321,12 @@ func init() {
 			if g.hasInFlight {
 				o.ObserveInt64(inflight, g.inFlight, j)
 			}
+			if g.hasSyncAge {
+				o.ObserveFloat64(syncAge, g.syncAge, j)
+			}
 		}
 		return nil
-	}, gen, imb, churn, ranges, size, live, inflight); err != nil {
+	}, gen, imb, churn, ranges, size, live, inflight, syncAge); err != nil {
 		panic(err)
 	}
 }
@@ -325,6 +355,27 @@ func RecordLiveTasks(_ context.Context, job string, n int) {
 	g := gaugeOf(job)
 	g.liveTasks, g.hasLive = int64(n), true
 	jobGaugesMu.Unlock()
+}
+
+// RecordMembershipSyncAge records how long ago the API server last answered
+// the watch of a Kubernetes job's Service.
+func RecordMembershipSyncAge(_ context.Context, job string, seconds float64) {
+	jobGaugesMu.Lock()
+	g := gaugeOf(job)
+	g.syncAge, g.hasSyncAge = seconds, true
+	jobGaugesMu.Unlock()
+}
+
+// RecordMembershipSourceError counts one failure of the named external
+// membership source ("kubernetes").
+func RecordMembershipSourceError(ctx context.Context, source string) {
+	membershipSourceErrors.Add(ctx, 1, metric.WithAttributes(attribute.String("source", source)))
+}
+
+// RecordMembershipGuardHolds counts n members held by the mass-eviction
+// guard.
+func RecordMembershipGuardHolds(ctx context.Context, n int) {
+	membershipGuardHolds.Add(ctx, int64(n))
 }
 
 // RecordHandoffsInFlight records how many replicas of a LEASED job's latest

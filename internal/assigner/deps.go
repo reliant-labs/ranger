@@ -7,6 +7,7 @@ import (
 
 	sharedv1 "github.com/reliant-labs/ranger/gen/shared/v1"
 	"github.com/reliant-labs/ranger/internal/loadsource"
+	"github.com/reliant-labs/ranger/internal/membership"
 	"github.com/reliant-labs/ranger/internal/store"
 )
 
@@ -35,6 +36,8 @@ type Store interface {
 // job of the same name left.
 type TaskKeeper interface {
 	DeleteStaleTasks(ctx context.Context, lease store.Lease, olderThan time.Duration) (int, error)
+	// SyncMembers mirrors a kubernetes job's members into its task rows.
+	SyncMembers(ctx context.Context, lease store.Lease, members []store.Member) (store.SyncResult, error)
 	LeaseTombstone(ctx context.Context, namespace, name string) (time.Duration, error)
 }
 
@@ -43,4 +46,11 @@ type TaskKeeper interface {
 type Publisher interface {
 	PublishAssignment(ctx context.Context, lease store.Lease, a *sharedv1.Assignment, historyLimit int) (store.AssignmentMeta, error)
 	PublishLeasedAssignment(ctx context.Context, lease store.Lease, a *sharedv1.Assignment, historyLimit int, f store.Fencing) (store.AssignmentMeta, error)
+}
+
+// KubernetesMembership is the kubernetes membership source
+// (internal/membership/k8s): a leader subscribes to the Service its job
+// names and reads the members from the source's cache.
+type KubernetesMembership interface {
+	Subscribe(p membership.KubernetesParams, onChange func()) (membership.Subscription, error)
 }

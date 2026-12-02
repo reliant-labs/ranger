@@ -32,6 +32,7 @@ import (
 	"github.com/reliant-labs/ranger/internal/handlers/jobs"
 	"github.com/reliant-labs/ranger/internal/handlers/load"
 	"github.com/reliant-labs/ranger/internal/handlers/tasks"
+	"github.com/reliant-labs/ranger/internal/membership/k8s"
 	"github.com/reliant-labs/ranger/internal/store"
 )
 
@@ -191,6 +192,7 @@ func (g *Graph) newAssigner() (assigner.Service, error) {
 		Config:     g.Cfg.GetRanger(),
 		Store:      g.Store(),
 		HTTPClient: g.HTTPClient(),
+		Kubernetes: g.MembershipK8s(),
 	})
 	if err != nil {
 		return nil, err
@@ -218,4 +220,18 @@ func (g *Graph) newLoad() (*load.Service, error) {
 		Config: g.Cfg,
 		Store:  g.Store(),
 	})
+}
+
+// newMembershipK8s constructs the kubernetes membership source (internal/membership/k8s).
+func (g *Graph) newMembershipK8s() (k8s.Service, error) {
+	svc, err := k8s.New(k8s.Deps{
+		Logger: g.Log,
+		Config: g.Cfg.GetRanger(),
+	})
+	if err != nil || svc == nil {
+		// nil: ranger.kubernetes_namespaces is unset and the source is off.
+		// It must stay a nil interface: the assigner compares with nil.
+		return nil, err
+	}
+	return k8s.NewServiceWithForgeMiddleware(svc), nil
 }
