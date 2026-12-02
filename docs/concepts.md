@@ -83,9 +83,13 @@ derives from readiness probes and pod deletion, give the state (an unset
 
 | Endpoint                          | Task                                                                    |
 | --------------------------------- | ----------------------------------------------------------------------- |
-| `ready`, not `terminating`        | ACTIVE: eligible for ranges                                             |
+| `serving`, not `terminating`      | ACTIVE: eligible for ranges                                             |
 | `terminating` and still `serving` | DRAINING: still serves; its ranges move away now                        |
 | anything else                     | not a member (starting, failing readiness, terminating and not serving) |
+
+ACTIVE follows `serving`: on a Service with `publishNotReadyAddresses` every
+endpoint is reported `ready`, and only `serving` tracks the pod's Ready
+condition.
 
 The replica leading the job watches the Service and writes the members into
 the job's task rows on every change (coalesced over 200ms) and again every

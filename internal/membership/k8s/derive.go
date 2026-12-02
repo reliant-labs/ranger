@@ -19,10 +19,12 @@ import (
 //   - address = addresses[0] and the port named p.Port (the slice's only
 //     port when p.Port is empty), as host:port with IPv6 bracketed;
 //   - zone = the endpoint's zone;
-//   - ready and not terminating: ACTIVE; terminating and still serving:
+//   - serving and not terminating: ACTIVE; terminating and still serving:
 //     DRAINING (its ranges move away while it serves); anything else is not
 //     a member. Unset conditions read as the API documents: ready = true,
-//     serving = ready, terminating = false.
+//     serving = ready, terminating = false. ACTIVE follows serving rather
+//     than ready because a publishNotReadyAddresses Service reports every
+//     endpoint ready.
 //
 // Slices of another address family are ignored. A pod listed twice (in two
 // slices while the controller moves endpoints between them) is one member:
@@ -92,7 +94,10 @@ func member(ep *discoveryv1.Endpoint, port int32) (store.Member, skipReason) {
 	switch {
 	case terminating && serving:
 		state = store.TaskStateDraining
-	case !terminating && ready:
+	case !terminating && serving:
+		// serving, not ready: with publishNotReadyAddresses the
+		// controller reports every endpoint ready, and only serving
+		// follows the pod's Ready condition (it equals ready otherwise).
 		state = store.TaskStateActive
 	default:
 		return store.Member{}, skipNotServing

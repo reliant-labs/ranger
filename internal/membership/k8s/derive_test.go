@@ -134,3 +134,30 @@ func TestDeriveRecreatedPodIsNewIncarnation(t *testing.T) {
 		t.Fatalf("before %+v after %+v: want the same task id under a new incarnation", before, after)
 	}
 }
+
+// TestDerivePublishNotReadyAddresses: on a Service with
+// publishNotReadyAddresses the controller reports every endpoint ready=true,
+// and only serving follows the pod's Ready condition. A pod that is not
+// serving must not be a member.
+func TestDerivePublishNotReadyAddresses(t *testing.T) {
+	p := membership.KubernetesParams{Namespace: "shop", Service: "cart", Port: "http", AddressType: membership.AddressIPv4}
+	s := slice("cart-a", discoveryv1.AddressTypeIPv4, []discoveryv1.EndpointPort{port("http", 8000)},
+		ep("serving", "u1", "10.0.0.1", yes, yes, no),
+		ep("starting", "u2", "10.0.0.2", yes, no, no),       // published, not yet Ready
+		ep("draining", "u3", "10.0.0.3", yes, yes, yes),     // terminating, still Ready
+		ep("stopping", "u4", "10.0.0.4", yes, no, yes),      // terminating, no longer Ready
+		ep("serving-unset", "u5", "10.0.0.5", yes, nil, no), // serving unset defers to ready
+	)
+	got, skipped := Derive([]*discoveryv1.EndpointSlice{s}, p)
+	want := []store.Member{
+		{TaskID: "draining", Incarnation: "u3", Address: "10.0.0.3:8000", State: store.TaskStateDraining},
+		{TaskID: "serving", Incarnation: "u1", Address: "10.0.0.1:8000", State: store.TaskStateActive},
+		{TaskID: "serving-unset", Incarnation: "u5", Address: "10.0.0.5:8000", State: store.TaskStateActive},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("members:\n got %+v\nwant %+v", got, want)
+	}
+	if skipped.NotServing != 2 {
+		t.Fatalf("skipped = %+v, want the starting and the stopping pod not serving", skipped)
+	}
+}
