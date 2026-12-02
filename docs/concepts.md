@@ -29,14 +29,115 @@ reports the error. Once the registered incarnation has been silent for
 `task_ttl`, any incarnation may take the `task_id` over, so a replacement
 whose clock runs behind its dead predecessor's is not locked out.
 
-Tasks join a job by heartbeating. A task that stays silent for the job's
-`task_ttl` is dropped and its ranges are reassigned. When a control-plane
-replica takes over a job (after a restart, a deploy, or the previous leader
-dying), every task serving the current assignment gets one full `task_ttl` from
-the takeover to heartbeat before it can be dropped: if the whole control plane
-was down, the tasks could not heartbeat to anyone, and they kept serving. A task
-that died just before a takeover is therefore noticed up to one `task_ttl`
-later than usual.
+With the default membership source, tasks join a job by heartbeating. A task
+that stays silent for the job's `task_ttl` is dropped and its ranges are
+reassigned. When a control-plane replica takes over a job (after a restart, a
+deploy, or the previous leader dying), every task serving the current
+assignment gets one full `task_ttl` from the takeover to heartbeat before it
+can be dropped: if the whole control plane was down, the tasks could not
+heartbeat to anyone, and they kept serving. A task that died just before a
+takeover is therefore noticed up to one `task_ttl` later than usual.
+
+### Membership sources
+
+`JobSpec.membership_source` says where a job's task set comes from.
+
+**`heartbeat`** (the default) works anywhere. A task is a member while its
+Rangelet (or `ranger sidecar`) heartbeats within `task_ttl`, as above. It
+leaves by draining and calling `Deregister`, or by falling silent for
+`task_ttl`.
+
+**`kubernetes`** takes the task set from the EndpointSlices of one Service, so
+a pod needs no Rangelet and no sidecar to be a member. The server must be
+configured for it (`ranger.kubernetes_namespaces`, see
+[kubernetes.md](kubernetes.md#kubernetes-membership)); a server that is not,
+or that may not watch the named namespace, refuses the spec when it is
+written.
+
+```json
+{
+  "membershipSource": "kubernetes",
+  "membershipSourceParams": {
+    "namespace": "shop",
+    "service": "cart",
+    "port": "http"
+  }
+}
+```
+
+| Parameter      | Required | Meaning                                                                                                                          |
+| -------------- | -------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `namespace`    | yes      | the Service's Kubernetes namespace (unrelated to the job's own namespace); must be one the server may watch                      |
+| `service`      | yes      | the Service; its EndpointSlices (label `kubernetes.io/service-name`) are the members                                             |
+| `port`         | no       | name of the Service port whose endpoint port goes into each task's address; may be omitted when the Service has exactly one port |
+| `address_type` | no       | `IPv4` (default) or `IPv6`: which EndpointSlices to read on a dual-stack Service                                                 |
+
+Any other parameter is refused. Every endpoint backed by a pod is a task: its
+`task_id` is the pod name, its incarnation the pod's UID (a StatefulSet pod
+deleted and recreated under the same name is a restart, like a restarted
+Rangelet), its address the endpoint IP and the selected port (`IP:port`, IPv6
+bracketed), its zone the endpoint's zone, and its capacity 1. Endpoints with
+no pod behind them are skipped. The endpoint's conditions, which Kubernetes
+derives from readiness probes and pod deletion, give the state (an unset
+`ready` counts as true; an unset `serving` counts as `ready`):
+
+| Endpoint                          | Task                                                                    |
+| --------------------------------- | ----------------------------------------------------------------------- |
+| `ready`, not `terminating`        | ACTIVE: eligible for ranges                                             |
+| `terminating` and still `serving` | DRAINING: still serves; its ranges move away now                        |
+| anything else                     | not a member (starting, failing readiness, terminating and not serving) |
+
+The replica leading the job watches the Service and writes the members into
+the job's task rows on every change (coalesced over 200ms) and again every
+heartbeat interval, fenced on its leadership, so `GetJobStatus` shows them as
+it shows heartbeating tasks, and "live within `task_ttl`" means "the leader
+confirmed it recently". A deleted, evicted or scaled-down pod's endpoint
+turns `terminating` first: the task is DRAINING at once and gone when the pod
+stops serving, so its ranges move within about a second of the EndpointSlice
+changing, not `task_ttl` after a missed heartbeat. A new leader replaces its
+predecessor's rows at its first sync.
+
+It fails static, as everything else does:
+
+- A leader that has never synced the Service (API server unreachable, RBAC
+  missing, namespace no longer allowed) does not balance; the assignment
+  stands.
+- A watch that fails after syncing keeps its cache, and the leader keeps
+  syncing from it: the last known membership stands, never "everyone is gone
+  because the API server is". `ranger_membership_source_last_sync_age{job}`
+  (seconds since the watch last heard from the API server, bookmarks
+  included; within a few minutes when healthy) is the alert; failures count in
+  `ranger_membership_source_errors{source="kubernetes"}`.
+- A Service that empties (a selector typo) leaves no eligible task, and the
+  last assignment stands.
+- **The guard.** If one sync loses more than half of the job's ACTIVE members
+  (and at least two) without their having been DRAINING first, the vanished
+  ones are held as members for one `task_ttl` (logged, and counted in
+  `ranger_membership_guard_holds`) and removed only if they are still gone
+  then. Rollouts, scale-downs and `kubectl delete pod` pass through
+  `terminating` and never trip it; a selector edited to match nothing or a
+  readiness probe failing fleet-wide does, and a genuine mass failure is then
+  handled at heartbeat speed.
+- More than 10,000 members in one Service is an error, handled the same way.
+
+Kubernetes is the job's only membership authority. A Rangelet may still run
+in the pods (to call `Owns`, or to report load per key on the `rangelet` load
+source) if its task id is the pod name (`TASK_ID` from the downward API's
+`metadata.name`). Its heartbeats record only its load report and applied
+generation, and only for a task the leader has made a member; they never add
+a task or change its address, zone, state or incarnation, and the Rangelet's
+drain and `Deregister` do nothing (the `terminating` condition is the drain).
+With the `router` load source (`ranger extproc`) the app needs no Ranger code
+at all ([Envoy](envoy.md#on-kubernetes-no-sidecar)).
+
+A `kubernetes` job cannot be [LEASED](#consistency-mode) (InvalidArgument): a
+LEASED task's leases are granted and renewed by its own heartbeats, and an
+EndpointSlice says nothing about what a process may still serve. The source
+and its parameters may be changed by `UpdateJob`; the leader resubscribes at
+its next step, and after a switch back to `heartbeat` the leader's rows are
+replaced by the first heartbeats or age out. The design and its rejected
+alternatives are in
+[`design/kubernetes-membership.md`](design/kubernetes-membership.md).
 
 ## JobSpec bounds
 
@@ -352,7 +453,8 @@ does not link the SDK, cannot use a LEASED job. `ranger sidecar` (membership
 for an unmodified app, see [Envoy](envoy.md)) therefore **refuses LEASED
 jobs**, and an Envoy-only deployment (`ranger extproc` + `ranger sidecar`)
 gets EVENTUAL affinity. `ranger extproc` can still route a LEASED job whose
-backends embed the Rangelet.
+backends embed the Rangelet. A job whose membership comes from Kubernetes
+cannot be LEASED either ([membership sources](#membership-sources)).
 
 ### How it works
 

@@ -239,7 +239,9 @@ nobody needs it yet, and a weakened LEASED would be worse than none.
   last known membership stands (never "everyone is gone because the API
   server is"). `ranger_membership_source_last_sync_age{job}` (seconds since
   the informer last heard from the API server: a list, a watch start, any
-  event, bookmarks included — about a minute when healthy and quiet) is the
+  event, bookmarks included; the API server sends bookmarks about once a
+  minute and ends every watch within ten, so a healthy quiet watch stays
+  within a few minutes) is the
   alert. Each failure counts in `ranger_membership_source_errors`.
 - **An empty Service.** The assigner already refuses to publish an assignment
   with no eligible task ("no eligible tasks; the last assignment stands"),
@@ -268,7 +270,9 @@ nobody needs it yet, and a weakened LEASED would be worse than none.
 
 - The server builds one Kubernetes client at startup when
   `ranger.kubernetes_namespaces` is set: in-cluster configuration by default;
-  `ranger.kubeconfig` (or `$KUBECONFIG` outside a cluster) for development.
+  `ranger.kubeconfig` (`RANGER_KUBECONFIG`) for development. `$KUBECONFIG`
+  is deliberately ignored: a server must not pick up whatever cluster its
+  shell happens to point at.
   Neither available is a startup error, so a misconfiguration is loud.
 - `ranger.kubernetes_namespaces` (`RANGER_KUBERNETES_NAMESPACES`) is the
   allowlist: comma-separated namespaces a job may name, or `*` for any. Empty
@@ -294,20 +298,28 @@ client-go is heavy; it enters only `internal/membership/k8s` and, through
 (`pkg/rangelet`, `pkg/routing`, `pkg/rangerclient`, `pkg/keyspace`) do not
 import it, which a test asserts (`go list -deps`).
 
-Within client-go, the package uses the **typed `discovery/v1` client alone**
-(`k8s.io/client-go/kubernetes/typed/discovery/v1`) and `tools/cache`. It
-does **not** import `k8s.io/client-go/kubernetes` (the Clientset, which links
-every API group's typed client) or the generated `informers` tree (which
-imports the Clientset); the informer is built from a `cache.ListWatch` over
-the typed client. The fake Clientset appears only in tests.
+Within client-go, the package uses `rest`, `tools/cache` and
+`tools/clientcmd`, and reads EndpointSlices through a **REST client whose
+scheme registers `discovery/v1` alone** (`internal/membership/k8s/client.go`,
+about 40 lines). The informer is client-go's own (`cache.NewSharedIndexInformer`
+over a `cache.ListWatch`), so the reflector — resource versions, `410 Gone`
+relists, bookmarks, backoff, credential refresh — is not re-implemented.
 
-Rejected: **a hand-written list/watch over REST.** Smaller, but it
-re-implements the reflector (resource versions, `410 Gone` relists,
+Rejected: **the typed `discovery/v1` client.** It looks narrow, but every
+typed client registers into `k8s.io/client-go/kubernetes/scheme`, which
+imports all 56 built-in API groups. Measured on this tree (`go build`,
+unstripped): typed client +33.7 MB (68.1 → 101.8 MB), narrow client
++11.4 MB (→ 79.6 MB); release flags (`-trimpath -ldflags='-s -w'`):
+46.8 → 54.9 MB, +8.1 MB (+17%). `deps_test.go` fails the build if
+`k8s.io/client-go/kubernetes/...` or `informers` ever creeps back in. The
+fake Clientset appears only in tests, behind a three-line adapter.
+
+Rejected: **a hand-written reflector over plain HTTP** (no client-go at all).
+Smaller still, but it re-implements the reflector (resource versions, `410 Gone` relists,
 bookmarks, backoff, token rotation, TLS, exec credential plugins) in a
 security-relevant path of a public project; client-go is what every
 Kubernetes controller trusts.
 
-The measured cost is in the PR description and in the CHANGELOG entry.
 
 ## Decision 8 — validation and wire
 
@@ -319,7 +331,11 @@ heartbeat) checks only what depends on the spec alone, so a server config
 change can never make a stored spec stop resolving. The source and its
 parameters may be changed by `UpdateJob`: the leader resubscribes at its next
 step, and a switch back to `heartbeat` leaves rows that the first heartbeats
-replace and that otherwise age out.
+replace and that otherwise age out. A switch from `heartbeat` to `kubernetes`
+replaces the heartbeat tasks with the pods at the first sync; if the
+heartbeat tasks were most of the job (and their ids are not the pod names),
+that looks like a mass disappearance, and the guard keeps them for one
+`task_ttl` while the pods join — conservative, and over by itself.
 
 ## Testing
 
@@ -337,8 +353,11 @@ replace and that otherwise age out.
   incarnation change, delete of non-members, lease fencing; heartbeats on a
   Kubernetes job record load only.
 - `internal/app` integration: a Kubernetes job wired through the whole
-  control plane with the fake Clientset: pods become tasks, deleting one
-  moves its ranges in well under `task_ttl`.
+  control plane (real composition graph, Postgres and API), configured with a
+  kubeconfig that points at a fake API server speaking the REST LIST/WATCH
+  protocol: allowlist and LEASED refusals at CreateJob, pods become tasks in
+  `GetJobStatus`, a terminating pod drains and a deleted one leaves well
+  under `task_ttl`, a new pod joins with ranges.
 - End to end on k3d (`scripts/test-k8s-membership-k3d.sh`; Go wrapper
   `e2e/kubernetes`, which runs only with `RANGER_E2E_K3D=1`): Ranger from the
   Helm chart with `kubernetesMembership.enabled`, the unmodified

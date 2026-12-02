@@ -15,7 +15,9 @@ it can be the picker for an `InferencePool`.
 
 The design, with the alternatives considered, is
 [docs/design/envoy.md](design/envoy.md). A runnable demo is
-[`examples/envoy/`](../examples/envoy/).
+[`examples/envoy/`](../examples/envoy/). On Kubernetes, Ranger can read the
+replicas from their Service instead, and nothing Ranger-specific runs beside
+the app at all: [On Kubernetes: no sidecar](#on-kubernetes-no-sidecar).
 
 ## How it fits together
 
@@ -31,11 +33,16 @@ Three pieces, all subcommands of the one `ranger` binary and image:
 | Piece            | Runs                        | Does                                                                                                                                                                                                                         |
 | ---------------- | --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `ranger extproc` | beside Envoy (a Deployment) | An Envoy external processor. Per request: extract the key, look it up in a local copy of the job's assignment (no network on the request path), name the owner's `IP:port`. Counts requests per key range as the job's load. |
-| `ranger sidecar` | beside each replica         | Registers the replica as a task of the job, heartbeats, drains it on shutdown. Replaces the SDK's Rangelet for an app that links no SDK.                                                                                     |
+| `ranger sidecar` | beside each replica         | Registers the replica as a task of the job, heartbeats, drains it on shutdown. Replaces the SDK's Rangelet for an app that links no SDK. Not needed on Kubernetes with `membership_source: "kubernetes"`.                    |
 | Envoy            | your proxy, v1.35 or newer  | Calls `ranger extproc` (ext_proc filter) and routes to the named endpoint (OverrideHost load-balancing policy).                                                                                                              |
 
 The SDK path (a Router in each client, a Rangelet in each server) still works
 and can be mixed in: Envoy is for the services you do not want to modify.
+
+On Kubernetes, a job with `membership_source: "kubernetes"` takes its tasks
+from the EndpointSlices of the app's Service, so `ranger sidecar` drops out:
+`ranger extproc` and Envoy are the only pieces
+([below](#on-kubernetes-no-sidecar)).
 
 ## Quick start
 
@@ -163,7 +170,8 @@ configuration error and exits at once. If a registered sidecar finds its job
 turned LEASED (deleted and recreated under the same name), it deregisters and
 exits without a drain.
 
-**What Envoy-only deployments get.** `ranger extproc` plus `ranger sidecar` is
+**What Envoy-only deployments get.** `ranger extproc` plus `ranger sidecar`
+(or Kubernetes membership, which refuses LEASED jobs too) is
 **EVENTUAL affinity**: requests for a key are steered to its owner, and during
 a handoff two replicas may briefly both serve it. `ranger extproc` itself can
 route a LEASED job whose backends embed the Rangelet (the Go SDK): it routes to
@@ -348,6 +356,102 @@ An ORIGINAL_DST cluster takes one address (keep `max_endpoints: 1`), connects
 to whatever it is given, and has no fallback: a request Ranger cannot route is
 a 503, so `fallback` behaves like `reject` there.
 
+## On Kubernetes: no sidecar
+
+A job with `membership_source: "kubernetes"` takes its tasks from the
+EndpointSlices of a Service instead of from heartbeats: the control-plane
+replica leading the job watches the Service, every ready pod behind it is a
+task, and a terminating pod is drained and dropped within about a second
+([concepts](concepts.md#membership-sources),
+[design](design/kubernetes-membership.md)). Step 2 goes away. An Envoy-only
+deployment on Kubernetes is:
+
+- the app's Deployment and Service, unmodified: no sidecar container, no
+  `preStop` drain hook, no Ranger key in the pod;
+- a job naming the Service, on the `router` load source;
+- `ranger extproc` and Envoy, configured exactly as in steps 3 and 4.
+
+The server must be allowed to watch the Service's namespace, with RBAC to read
+its EndpointSlices; the chart's `kubernetesMembership` values set up both
+([Install Ranger on Kubernetes](kubernetes.md#kubernetes-membership)). A
+server without it refuses the job spec.
+
+```yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: kvcache, namespace: shop }
+spec:
+  replicas: 3
+  selector: { matchLabels: { app: kvcache } }
+  template:
+    metadata: { labels: { app: kvcache } }
+    spec:
+      containers:
+        - name: app
+          image: registry.example.com/kvcache:1.0 # nothing Ranger-specific
+          ports: [{ name: http, containerPort: 8000 }]
+          readinessProbe: { httpGet: { path: /healthz, port: http } }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: kvcache, namespace: shop }
+spec:
+  clusterIP: None # headless: Envoy's STRICT_DNS cluster resolves the pod IPs
+  selector: { app: kvcache }
+  ports: [{ name: http, port: 8000, targetPort: http }]
+```
+
+```bash
+curl -sS -X POST "$RANGER_URL/services.jobs.v1.JobsService/CreateJob" \
+  -H "Content-Type: application/json" -H "X-API-Key: $ADMIN_KEY" \
+  -d '{"name": "kvcache", "spec": {
+        "membership_source": "kubernetes",
+        "membership_source_params": {"namespace": "shop", "service": "kvcache", "port": "http"},
+        "load_source": "router", "rebalance_interval": "30s"}}'
+
+# for ranger extproc, as in step 1; no dataplane key: nothing in the pods calls Ranger
+ranger apikey create --name kvcache-extproc --role proxy --job default/kvcache
+```
+
+`membership_source_params.namespace` is the Service's Kubernetes namespace;
+the job's own namespace (`default` here) is Ranger's and unrelated. `port`
+names the Service port and may be omitted when the Service has only one;
+`address_type` (`IPv4` by default, or `IPv6`) picks the family on a
+dual-stack Service.
+
+Each ready pod becomes a task whose id is the pod name and whose address is
+the pod IP and the endpoint port of the named Service port, i.e. the
+container port it targets (`10.42.0.17:8000`), never the Service's virtual
+IP. That is the `IP:port` both Envoy cluster kinds match: the endpoints
+OverrideHost chooses among (EDS, or the headless Service resolved with
+`STRICT_DNS`) and the address an `ORIGINAL_DST` cluster connects to. So the
+route table and the Envoy configuration of steps 3 and 4 are unchanged, and
+since the addresses are IP literals `ranger extproc` resolves nothing.
+
+The pod spec already carries what the sidecar's flags did: the readiness
+probe replaces `--app-ready-url` (a pod that is not ready is not a member),
+and the endpoint's `terminating` condition replaces the `/drain` hook. A
+rollout, a scale-down or `kubectl delete pod` marks the endpoint terminating;
+while it is still serving, the task is DRAINING and its ranges move away at
+once, then it leaves. The same moment starts the pod's shutdown (its
+`preStop` hook, then SIGTERM), so an app that exits on SIGTERM straight away
+can still be sent requests for its keys until the new generation reaches
+`ranger extproc` (typically well under a second) — the window every load
+balancer in front of a Service has. If that matters, give the app a short
+`preStop` sleep, or have it keep serving for a moment after SIGTERM.
+
+**Not for LEASED jobs.** `membership_source: "kubernetes"` with
+`consistency: LEASED` is refused (InvalidArgument): a LEASED task's leases are
+granted and renewed by its own heartbeats, and an EndpointSlice says nothing
+about what a process may still serve. Envoy-only deployments on Kubernetes
+get EVENTUAL affinity, as with the sidecar.
+
+Backends that embed a Rangelet anyway (to call `Owns`, or to report load per
+key on the `rangelet` load source) can join such a job if their task id is
+the pod name (`TASK_ID` from the downward API's `metadata.name`); Kubernetes
+stays the only membership authority, and their heartbeats carry only load.
+Off Kubernetes, or in a namespace Ranger may not watch, use `ranger sidecar`.
+
 ## Failure behavior
 
 | Situation                            | `fallback` (default)                                   | `reject`                |
@@ -382,7 +486,8 @@ For session affinity, key on the session or conversation id
 (`header: x-session-id`). Ranger does not parse request bodies yet (a JSON
 body key is on the roadmap), score endpoints by live queue depth, or watch
 `InferencePool` objects: membership comes from `ranger sidecar` beside each
-model server.
+model server or, on Kubernetes, from the model servers' Service
+([no sidecar](#on-kubernetes-no-sidecar)).
 
 ## Observability
 
