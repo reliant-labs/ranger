@@ -22,8 +22,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   watches the Service and mirrors the members into `tasks`, fenced on its job
   lease, so `GetJobStatus` shows them. It fails static: no balancing before
   the first sync, the cache kept through watch errors, an emptied Service
-  leaves the assignment standing, and more than half of the ACTIVE members
-  vanishing without draining are held for one `task_ttl`. Heartbeats on such
+  leaves the assignment standing, and when more than half of the members leave
+  without draining within one `task_ttl` they are held for one `task_ttl`. Heartbeats on such
   a job record only load reports and applied generations; `Deregister` is a
   no-op. `consistency: LEASED` with it is refused (InvalidArgument). No wire
   change: `JobSpec.membership_source` (8) and `membership_source_params` (9)

@@ -146,8 +146,8 @@ tokens (cannot express load-driven split/merge).
   move within about a second rather than after `task_ttl`, and an unmodified
   app needs no Rangelet or sidecar. Heartbeats on such a job record only load
   and applied generations. Fail static: no balancing before the first sync,
-  the cache kept through watch errors, and a mass disappearance without
-  draining held for one `task_ttl`. Refused for LEASED jobs. Rejected: Pods
+  the cache kept through watch errors, and a mass departure without draining
+  (judged over one `task_ttl`) held for one `task_ttl`. Refused for LEASED jobs. Rejected: Pods
   by label selector (re-derives readiness, needs `pods` RBAC) and a watch on
   every replica. Design: [`kubernetes-membership.md`](kubernetes-membership.md).
 - **SDK** (`pkg/routing`, `pkg/rangelet`, `pkg/keyspace`). The router and the

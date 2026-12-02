@@ -114,14 +114,17 @@ It fails static, as everything else does:
   `ranger_membership_source_errors{source="kubernetes"}`.
 - A Service that empties (a selector typo) leaves no eligible task, and the
   last assignment stands.
-- **The guard.** If one sync loses more than half of the job's ACTIVE members
-  (and at least two) without their having been DRAINING first, the vanished
-  ones are held as members for one `task_ttl` (logged, and counted in
-  `ranger_membership_guard_holds`) and removed only if they are still gone
-  then. Rollouts, scale-downs and `kubectl delete pod` pass through
-  `terminating` and never trip it; a selector edited to match nothing or a
-  readiness probe failing fleet-wide does, and a genuine mass failure is then
-  handled at heartbeat speed.
+- **The guard.** Departures are judged over one `task_ttl`, not sync by sync:
+  a fleet-wide readiness failure takes pods out one at a time over tens of
+  seconds. A member that was ACTIVE and leaves without draining is remembered
+  for one `task_ttl`; when those recent departures (plus any already held)
+  are more than half of the peak membership in that window, and at least
+  two, they are all restored and held as members for one `task_ttl` (logged,
+  and counted in `ranger_membership_guard_holds`), and removed only if they
+  are still gone then. Rollouts, scale-downs and `kubectl delete pod` pass
+  through `terminating` and never count; a selector edited to match nothing
+  or a readiness probe failing fleet-wide does, and a genuine mass failure is
+  then handled at heartbeat speed.
 - More than 10,000 members in one Service is an error, handled the same way.
 
 Kubernetes is the job's only membership authority. A Rangelet may still run

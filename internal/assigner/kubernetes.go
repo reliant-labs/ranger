@@ -81,10 +81,10 @@ func (r *runner) syncKubernetes(ctx context.Context, log *slog.Logger, st jobspe
 			return false, nil
 		}
 	}
-	members, held := r.kube.guard.apply(members, r.s.now(), st.TaskTTL)
+	members, held := r.kube.guard.apply(members, nil, r.s.now(), st.TaskTTL)
 	if held.newly > 0 {
 		metrics.RecordMembershipGuardHolds(ctx, held.newly)
-		log.WarnContext(ctx, "assigner: more than half of the job's members vanished from its Service at once without draining; keeping them for one task_ttl",
+		log.WarnContext(ctx, "assigner: more than half of the job's members left its Service within task_ttl without draining; keeping them for one task_ttl",
 			"held", held.newly, "task_ttl", st.TaskTTL, "service", st.Kubernetes.Key(), "remaining", len(members)-held.total)
 	}
 	if held.released > 0 {
@@ -151,20 +151,35 @@ func (r *runner) seedGuard(ctx context.Context) error {
 		}
 		base = append(base, store.Member{TaskID: t.TaskID, Incarnation: t.Incarnation, Address: t.Address, Zone: t.Zone, State: t.State})
 	}
-	r.kube.guard.seed(base)
+	r.kube.guard.seed(base, r.s.now())
 	r.kube.seeded = true
 	return nil
 }
 
-// memberGuard is the mass-eviction guard (design Decision 5): when more than
-// half of the previously ACTIVE members, and at least two, vanish in one
-// sync without having been DRAINING, the vanished are kept as they were for
-// one task_ttl. Normal removals (scale-down, rollouts, pod deletion) pass
-// through terminating, i.e. DRAINING, first and never trip it; a selector
-// typo or a fleet-wide readiness failure does.
+// memberGuard is the mass-eviction guard (design Decision 5). It judges
+// departures over a window of one task_ttl, because syncs run every 200ms
+// while a fleet-wide failure (readiness probes on independent timers failing
+// together) spreads its departures over tens of seconds: compared sync by
+// sync, every departure is a minority and the survivors absorb every range.
+//
+// A departure is a member that was ACTIVE and is gone without having
+// drained. Each is remembered, as it last was, for one task_ttl, beside the
+// peak number of ACTIVE members (held ones included) seen in that window.
+// When held plus remembered departures exceed half the peak, and are at
+// least two, every remembered departure is restored and all are held: kept
+// as members for one task_ttl, or until the Service lists them again.
+// Normal removals (scale-down, rollouts, pod deletion) pass through
+// terminating first and are never counted; a selector typo or a readiness
+// probe failing fleet-wide is.
 type memberGuard struct {
+	// last is what the previous apply returned (held members included).
 	last map[string]store.Member
-	held map[string]heldMember
+	// departed are recent departures not held; held are the held members.
+	departed map[string]heldMember
+	held     map[string]heldMember
+	// peaks are the ACTIVE counts seen, each with the last moment it was
+	// current, pruned to the window.
+	peaks []peakSample
 }
 
 type heldMember struct {
@@ -172,23 +187,37 @@ type heldMember struct {
 	since time.Time
 }
 
+type peakSample struct {
+	at time.Time
+	n  int
+}
+
+// maxPeakSamples bounds peaks: one sample per distinct count, so it only
+// grows under heavy churn within one task_ttl.
+const maxPeakSamples = 4096
+
 // guardResult counts what one apply did.
 type guardResult struct {
-	newly    int // vanished members newly held
+	newly    int // departures restored and held by this apply
 	released int // held members dropped after task_ttl
 	total    int // members held after this apply
 }
 
-func (g *memberGuard) seed(base []store.Member) {
+// seed sets the baseline the first apply compares with: the members a
+// predecessor (or a previous subscription) left, as of now.
+func (g *memberGuard) seed(base []store.Member, now time.Time) {
 	g.last = make(map[string]store.Member, len(base))
 	for _, m := range base {
 		g.last[m.TaskID] = m
 	}
+	g.departed, g.held, g.peaks = nil, nil, nil
+	g.sample(activeCount(base), now, 0)
 }
 
 // apply returns the members to write: next plus whatever the guard holds,
-// sorted by task id.
-func (g *memberGuard) apply(next []store.Member, now time.Time, ttl time.Duration) ([]store.Member, guardResult) {
+// sorted by task id. drained names pods known to have left through
+// Kubernetes' shutdown path; their departure is never counted.
+func (g *memberGuard) apply(next []store.Member, drained map[string]bool, now time.Time, ttl time.Duration) ([]store.Member, guardResult) {
 	var res guardResult
 	present := make(map[string]bool, len(next))
 	for _, m := range next {
@@ -205,26 +234,35 @@ func (g *memberGuard) apply(next []store.Member, now time.Time, ttl time.Duratio
 			res.released++
 		}
 	}
-	active := 0
-	var vanished []store.Member
-	for id, m := range g.last {
-		if m.State != store.TaskStateActive {
-			continue
-		}
-		active++
-		if _, isHeld := g.held[id]; !present[id] && !isHeld && !released[id] {
-			vanished = append(vanished, m)
+	for id, d := range g.departed {
+		if present[id] || drained[id] || now.Sub(d.since) >= ttl {
+			delete(g.departed, id)
 		}
 	}
-	if len(vanished) >= 2 && 2*len(vanished) > active {
+	for id, m := range g.last {
+		_, isHeld := g.held[id]
+		if m.State != store.TaskStateActive || present[id] || isHeld || released[id] || drained[id] {
+			continue
+		}
+		if g.departed == nil {
+			g.departed = map[string]heldMember{}
+		}
+		g.departed[id] = heldMember{m: m, since: now}
+	}
+
+	peak := g.peak(now, ttl)
+	lost := len(g.held) + len(g.departed)
+	if len(g.departed) > 0 && lost >= 2 && 2*lost > peak {
 		if g.held == nil {
 			g.held = map[string]heldMember{}
 		}
-		for _, m := range vanished {
-			g.held[m.TaskID] = heldMember{m: m, since: now}
+		for id, d := range g.departed {
+			g.held[id] = heldMember{m: d.m, since: now}
 		}
-		res.newly = len(vanished)
+		res.newly = len(g.departed)
+		g.departed = nil
 	}
+
 	out := append(make([]store.Member, 0, len(next)+len(g.held)), next...)
 	for _, h := range g.held {
 		out = append(out, h.m)
@@ -235,5 +273,50 @@ func (g *memberGuard) apply(next []store.Member, now time.Time, ttl time.Duratio
 	for _, m := range out {
 		g.last[m.TaskID] = m
 	}
+	g.sample(activeCount(out), now, ttl)
 	return out, res
+}
+
+// peak is the largest ACTIVE count seen within ttl of now.
+func (g *memberGuard) peak(now time.Time, ttl time.Duration) int {
+	p := 0
+	for _, s := range g.peaks {
+		if now.Sub(s.at) < ttl {
+			p = max(p, s.n)
+		}
+	}
+	return p
+}
+
+// sample records that n members were ACTIVE at now, and forgets samples
+// older than ttl (ttl 0: keep everything, for the seed).
+func (g *memberGuard) sample(n int, now time.Time, ttl time.Duration) {
+	kept := g.peaks[:0]
+	for _, s := range g.peaks {
+		if ttl == 0 || now.Sub(s.at) < ttl {
+			kept = append(kept, s)
+		}
+	}
+	g.peaks = kept
+	if k := len(g.peaks); k > 0 {
+		// The previous count was current until now.
+		g.peaks[k-1].at = now
+		if g.peaks[k-1].n == n {
+			return
+		}
+	}
+	if len(g.peaks) >= maxPeakSamples {
+		g.peaks = append(g.peaks[:0], g.peaks[1:]...)
+	}
+	g.peaks = append(g.peaks, peakSample{at: now, n: n})
+}
+
+func activeCount(ms []store.Member) int {
+	n := 0
+	for _, m := range ms {
+		if m.State == store.TaskStateActive {
+			n++
+		}
+	}
+	return n
 }

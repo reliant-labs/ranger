@@ -3,6 +3,7 @@ package assigner
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -324,52 +325,135 @@ func TestMemberGuard(t *testing.T) {
 	}
 	t.Run("drained removals never trip it", func(t *testing.T) {
 		var g memberGuard
-		g.apply([]store.Member{pod("a", a), pod("b", a), pod("c", a), pod("d", a)}, t0, testTTL)
-		g.apply([]store.Member{pod("a", a), pod("b", d), pod("c", d), pod("d", d)}, t0, testTTL)
-		out, res := g.apply([]store.Member{pod("a", a)}, t0, testTTL)
+		g.apply([]store.Member{pod("a", a), pod("b", a), pod("c", a), pod("d", a)}, nil, t0, testTTL)
+		g.apply([]store.Member{pod("a", a), pod("b", d), pod("c", d), pod("d", d)}, nil, t0, testTTL)
+		out, res := g.apply([]store.Member{pod("a", a)}, nil, t0, testTTL)
 		if len(out) != 1 || res.newly != 0 {
 			t.Fatalf("out %v res %+v", ids(out), res)
 		}
 	})
 	t.Run("a minority leaving is not held", func(t *testing.T) {
 		var g memberGuard
-		g.apply([]store.Member{pod("a", a), pod("b", a), pod("c", a), pod("d", a)}, t0, testTTL)
-		out, res := g.apply([]store.Member{pod("a", a), pod("b", a)}, t0, testTTL) // exactly half
+		g.apply([]store.Member{pod("a", a), pod("b", a), pod("c", a), pod("d", a)}, nil, t0, testTTL)
+		out, res := g.apply([]store.Member{pod("a", a), pod("b", a)}, nil, t0, testTTL) // exactly half
 		if len(out) != 2 || res.newly != 0 {
 			t.Fatalf("out %v res %+v", ids(out), res)
 		}
 	})
 	t.Run("one of one is not held", func(t *testing.T) {
 		var g memberGuard
-		g.apply([]store.Member{pod("a", a)}, t0, testTTL)
-		out, res := g.apply(nil, t0, testTTL)
+		g.apply([]store.Member{pod("a", a)}, nil, t0, testTTL)
+		out, res := g.apply(nil, nil, t0, testTTL)
 		if len(out) != 0 || res.newly != 0 {
 			t.Fatalf("out %v res %+v", ids(out), res)
 		}
 	})
 	t.Run("held members return, or are released after ttl", func(t *testing.T) {
 		var g memberGuard
-		g.apply([]store.Member{pod("a", a), pod("b", a), pod("c", a)}, t0, testTTL)
-		out, res := g.apply([]store.Member{pod("a", a)}, t0, testTTL)
+		g.apply([]store.Member{pod("a", a), pod("b", a), pod("c", a)}, nil, t0, testTTL)
+		out, res := g.apply([]store.Member{pod("a", a)}, nil, t0, testTTL)
 		if len(out) != 3 || res.newly != 2 || res.total != 2 {
 			t.Fatalf("hold: out %v res %+v", ids(out), res)
 		}
 		// b comes back; c stays gone.
-		out, res = g.apply([]store.Member{pod("a", a), pod("b", a)}, t0.Add(time.Second), testTTL)
+		out, res = g.apply([]store.Member{pod("a", a), pod("b", a)}, nil, t0.Add(time.Second), testTTL)
 		if len(out) != 3 || res.total != 1 {
 			t.Fatalf("return: out %v res %+v", ids(out), res)
 		}
-		out, res = g.apply([]store.Member{pod("a", a), pod("b", a)}, t0.Add(testTTL), testTTL)
+		out, res = g.apply([]store.Member{pod("a", a), pod("b", a)}, nil, t0.Add(testTTL), testTTL)
 		if len(out) != 2 || res.released != 1 || res.newly != 0 {
 			t.Fatalf("release: out %v res %+v", ids(out), res)
 		}
 	})
 	t.Run("seeded baseline guards the first sync after a takeover", func(t *testing.T) {
 		var g memberGuard
-		g.seed([]store.Member{pod("a", a), pod("b", a), pod("c", a)})
-		out, res := g.apply(nil, t0, testTTL)
+		g.seed([]store.Member{pod("a", a), pod("b", a), pod("c", a)}, t0)
+		out, res := g.apply(nil, nil, t0, testTTL)
 		if len(out) != 3 || res.newly != 3 {
 			t.Fatalf("out %v res %+v", ids(out), res)
 		}
 	})
+}
+
+// fleet is n ACTIVE pods p00..p<n-1>.
+func fleet(n int) []store.Member {
+	out := make([]store.Member, n)
+	for i := range out {
+		out[i] = pod(fmt.Sprintf("p%02d", i), store.TaskStateActive)
+	}
+	return out
+}
+
+// TestMemberGuardWindow covers H1: the guard judges departures over one
+// task_ttl, not sync by sync.
+func TestMemberGuardWindow(t *testing.T) {
+	t0 := time.Now()
+	t.Run("one departure per sync trips it", func(t *testing.T) {
+		// A fleet-wide readiness failure: probes on independent timers take
+		// the pods out one at a time, 200ms apart.
+		var g memberGuard
+		all := fleet(10)
+		g.apply(all, nil, t0, testTTL)
+		for i := 1; i <= 5; i++ {
+			out, res := g.apply(all[i:], nil, t0.Add(time.Duration(i)*200*time.Millisecond), testTTL)
+			if len(out) != 10-i || res.newly != 0 {
+				t.Fatalf("departure %d: %d members, res %+v; a minority leaves at once", i, len(out), res)
+			}
+		}
+		out, res := g.apply(all[6:], nil, t0.Add(1200*time.Millisecond), testTTL)
+		if len(out) != 10 || res.newly != 6 {
+			t.Fatalf("sixth departure: %d members, res %+v; want all six restored and held", len(out), res)
+		}
+	})
+	t.Run("departures older than task_ttl are forgotten", func(t *testing.T) {
+		var g memberGuard
+		all := fleet(10)
+		g.apply(all, nil, t0, testTTL)
+		// Two departures per window at most, never more than half of the
+		// fleet as it stood within the window.
+		for i := 1; i <= 8; i++ {
+			out, res := g.apply(all[i:], nil, t0.Add(time.Duration(i)*(testTTL*6/10)), testTTL)
+			if len(out) != 10-i || res.newly != 0 {
+				t.Fatalf("departure %d: %d members, res %+v; slow attrition is not a mass failure", i, len(out), res)
+			}
+		}
+	})
+	t.Run("a second wave while held is not diluted", func(t *testing.T) {
+		var g memberGuard
+		all := fleet(10)
+		g.apply(all, nil, t0, testTTL)
+		out, res := g.apply(all[6:], nil, t0.Add(time.Second), testTTL) // six at once: held
+		if len(out) != 10 || res.newly != 6 {
+			t.Fatalf("first wave: %d members, res %+v", len(out), res)
+		}
+		out, res = g.apply(all[7:], nil, t0.Add(2*time.Second), testTTL) // one more
+		if len(out) != 10 || res.newly != 1 || res.total != 7 {
+			t.Fatalf("second wave: %d members, res %+v; want it held with the first", len(out), res)
+		}
+	})
+}
+
+// TestKubernetesGuardHoldsAGradualFailure is H1 through the runner: a
+// fleet-wide readiness failure takes one pod out per sync.
+func TestKubernetesGuardHoldsAGradualFailure(t *testing.T) {
+	w, _ := kubeWorld()
+	k := &fakeKube{}
+	all := fleet(6)
+	k.set(all...)
+	r := newKubeRunner(t, w, k, kubeSpec("cart"))
+	now := time.Now()
+	r.s.now = func() time.Time { return now }
+	if err := r.step(t.Context(), trigMembership); err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i <= 4; i++ {
+		now = now.Add(200 * time.Millisecond)
+		k.set(all[i:]...)
+		if err := r.step(t.Context(), trigMembership); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := len(w.currentTasks()); n != 6 {
+		t.Fatalf("rows = %d after four of six pods left one by one, want all six held", n)
+	}
 }
