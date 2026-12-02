@@ -49,12 +49,3 @@ breaking:
     # allowed once its number and name are reserved (the two rules above).
     FIELD_NO_DELETE:
       - proto/ranger/config/v1/config.proto
-    # buf cannot tell the direction of an idempotency change. Unknown →
-    # NO_SIDE_EFFECTS (these files' reads) is safe for every client: old
-    # ones keep POSTing, and a server accepts GET for it as well. The
-    # breaking direction, dropping NO_SIDE_EFFECTS from a read, is what
-    # `forge lint`'s forge-idempotency-read-undeclared fails, so the read
-    # rpcs here stay guarded.
-    RPC_SAME_IDEMPOTENCY_LEVEL:
-      - proto/services/assignments/v1/assignments.proto
-      - proto/services/jobs/v1/jobs.proto
