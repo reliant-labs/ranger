@@ -44,12 +44,12 @@ instead of from heartbeats:
 }
 ```
 
-| Parameter      | Required | Meaning                                                                                                                                                                             |
-| -------------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `namespace`    | yes      | Namespace of the Service (a DNS-1123 label). Must be one the server is allowed to watch (`ranger.kubernetes_namespaces`).                                                           |
-| `service`      | yes      | Name of the Service (a DNS-1035 label). Its EndpointSlices are the job's members.                                                                                                   |
+| Parameter      | Required | Meaning                                                                                                                                                                                  |
+| -------------- | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `namespace`    | yes      | Namespace of the Service (a DNS-1123 label). Must be one the server is allowed to watch (`ranger.kubernetes_namespaces`).                                                                |
+| `service`      | yes      | Name of the Service (a DNS-1035 label). Its EndpointSlices are the job's members.                                                                                                        |
 | `port`         | no       | Name of the Service port whose endpoint port becomes the task address. May be omitted when the Service has exactly one port; an EndpointSlice with several ports and no name is skipped. |
-| `address_type` | no       | `IPv4` (default) or `IPv6`: which family of EndpointSlices to read on a dual-stack Service.                                                                                         |
+| `address_type` | no       | `IPv4` (default) or `IPv6`: which family of EndpointSlices to read on a dual-stack Service.                                                                                              |
 
 Any other parameter is refused when the spec is written, as for load sources.
 
@@ -64,16 +64,16 @@ UID**, and the three conditions that the kubelet and the endpoint-slice
 controller compute from readiness probes and pod deletion — `ready`,
 `serving`, `terminating`. The mapping:
 
-| Endpoint                               | Task                                                                                   |
-| -------------------------------------- | -------------------------------------------------------------------------------------- |
-| `targetRef.name` (kind `Pod`)          | task id                                                                                |
-| `targetRef.uid`                        | incarnation                                                                            |
-| `addresses[0]` + the selected port     | address (`IP:port`, IPv6 bracketed)                                                    |
-| `zone`                                 | zone                                                                                   |
-| —                                      | capacity 1                                                                             |
-| `ready` (nil = true), not terminating  | **ACTIVE**: eligible for ranges                                                        |
-| `terminating` and `serving` (nil = true when ready) | **DRAINING**: still serves; its ranges move away now, before it stops serving |
-| anything else                          | not a member (not ready yet, failing readiness, or terminating and no longer serving) |
+| Endpoint                                            | Task                                                                                  |
+| --------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| `targetRef.name` (kind `Pod`)                       | task id                                                                               |
+| `targetRef.uid`                                     | incarnation                                                                           |
+| `addresses[0]` + the selected port                  | address (`IP:port`, IPv6 bracketed)                                                   |
+| `zone`                                              | zone                                                                                  |
+| —                                                   | capacity 1                                                                            |
+| `ready` (nil = true), not terminating               | **ACTIVE**: eligible for ranges                                                       |
+| `terminating` and `serving` (nil = true when ready) | **DRAINING**: still serves; its ranges move away now, before it stops serving         |
+| anything else                                       | not a member (not ready yet, failing readiness, or terminating and no longer serving) |
 
 Why the pod UID as the incarnation: a StatefulSet pod deleted and recreated
 keeps its name and gets a new UID. To the assigner that is a restart (the
@@ -209,9 +209,9 @@ the source is that Kubernetes decides.
 ## Decision 4 — LEASED jobs are refused
 
 `membership_source: "kubernetes"` with `consistency: LEASED` is
-InvalidArgument: *"membership_source kubernetes cannot be used with
+InvalidArgument: _"membership_source kubernetes cannot be used with
 consistency LEASED: a LEASED task's leases are granted and renewed by its
-heartbeats"*.
+heartbeats"_.
 
 The LEASED safety argument ([leased-consistency.md](leased-consistency.md),
 "Safety argument") rests on per-task leases that the task's own heartbeat
@@ -248,8 +248,8 @@ nobody needs it yet, and a weakened LEASED would be worse than none.
   so a selector typo that empties the Service does not empty the job's
   assignment.
 - **A mass disappearance — the guard.** If, in one sync, more than half of
-  the job's ACTIVE members (and at least two) vanish *without having been
-  DRAINING first*, the vanished ones are **held**: kept as members (as they
+  the job's ACTIVE members (and at least two) vanish _without having been
+  DRAINING first_, the vanished ones are **held**: kept as members (as they
   were) for one `task_ttl`, with a warning and
   `ranger_membership_guard_holds` incremented. If they are still gone after
   that, they are removed. Normal operations never trip it: scale-down,
@@ -319,7 +319,6 @@ Smaller still, but it re-implements the reflector (resource versions, `410 Gone`
 bookmarks, backoff, token rotation, TLS, exec credential plugins) in a
 security-relevant path of a public project; client-go is what every
 Kubernetes controller trusts.
-
 
 ## Decision 8 — validation and wire
 

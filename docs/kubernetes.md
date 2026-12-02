@@ -43,8 +43,14 @@ With no `namespaces`, the release namespace is used. The list is also the server
 A job then names the Service to watch:
 
 ```json
-{"membershipSource": "kubernetes",
- "membershipSourceParams": {"namespace": "shop", "service": "cart", "port": "http"}}
+{
+  "membershipSource": "kubernetes",
+  "membershipSourceParams": {
+    "namespace": "shop",
+    "service": "cart",
+    "port": "http"
+  }
+}
 ```
 
 `namespace` and `service` are required. `port` is the Service port's name and may be omitted when the Service has one port. `address_type` is `IPv4` (default) or `IPv6`. Members are the Service's ready Pods (task id is the Pod name); a terminating Pod that is still serving moves to DRAINING so its ranges move away at once. Heartbeats from Rangelets on such a job only record load and the applied generation, and `LEASED` consistency is refused, because a lease needs the task itself to renew it.
