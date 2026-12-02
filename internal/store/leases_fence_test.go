@@ -64,7 +64,7 @@ func (h *harness) ageHeartbeat(t *testing.T, job, task string, d time.Duration) 
 func TestLeasedHeartbeatFences(t *testing.T) {
 	h := newHarness(t)
 	job := h.seedJob(t, "", "kv", "")
-	lease := mustAcquire(t, h, job, "leader", time.Minute)
+	lease := mustAcquire(t, h, job, "leader", testLeaseTTL)
 	for g := uint64(1); g <= 3; g++ {
 		if _, err := h.st.PublishLeasedAssignment(h.ctx, lease, leasedAssignment(g, "other"), 10, store.Fencing{Gap: testGap}); err != nil {
 			t.Fatal(err)
@@ -149,7 +149,7 @@ func TestLeasedHeartbeatFences(t *testing.T) {
 func TestPublishLeasedFencing(t *testing.T) {
 	h := newHarness(t)
 	job := h.seedJob(t, "", "kv", "")
-	lease := mustAcquire(t, h, job, "leader", time.Minute)
+	lease := mustAcquire(t, h, job, "leader", testLeaseTTL)
 	for _, id := range []string{"a", "b", "c"} {
 		if _, err := h.st.Heartbeat(h.ctx, job, leasedHB(id, "1"), nil); err != nil {
 			t.Fatal(err)
@@ -219,7 +219,7 @@ func TestPublishLeasedFencing(t *testing.T) {
 func TestHeartbeatVersusRevokeRace(t *testing.T) {
 	h := newHarness(t)
 	job := h.seedJob(t, "", "kv", "")
-	lease := mustAcquire(t, h, job, "leader", time.Minute)
+	lease := mustAcquire(t, h, job, "leader", testLeaseTTL)
 	if _, err := h.st.Heartbeat(h.ctx, job, leasedHB("t", "1"), nil); err != nil {
 		t.Fatal(err)
 	}
@@ -313,7 +313,7 @@ func TestHeartbeatWaitsForRevokingPublish(t *testing.T) {
 func TestDeadRecheckWaitsForRegistration(t *testing.T) {
 	h := newHarness(t)
 	job := h.seedJob(t, "", "kv", "")
-	lease := mustAcquire(t, h, job, "leader", time.Minute)
+	lease := mustAcquire(t, h, job, "leader", testLeaseTTL)
 	if _, err := h.st.PublishLeasedAssignment(h.ctx, lease, leasedAssignment(1, "t"), 10, store.Fencing{Gap: testGap}); err != nil {
 		t.Fatal(err)
 	}
@@ -395,7 +395,7 @@ func TestLeasedDeregisterKeepsRowWithLivePredecessor(t *testing.T) {
 func TestLapseJudgedAtLockTime(t *testing.T) {
 	h := newHarness(t)
 	job := h.seedJob(t, "", "kv", "")
-	lease := mustAcquire(t, h, job, "leader", time.Minute)
+	lease := mustAcquire(t, h, job, "leader", testLeaseTTL)
 	if _, err := h.st.PublishLeasedAssignment(h.ctx, lease, leasedAssignment(1, "t"), 10, store.Fencing{Gap: testGap}); err != nil {
 		t.Fatal(err)
 	}
@@ -446,7 +446,7 @@ func TestLapseJudgedAtLockTime(t *testing.T) {
 func TestNeverActiveReplacementKeepsSnapshots(t *testing.T) {
 	h := newHarness(t)
 	job := h.seedJob(t, "", "kv", "")
-	lease := mustAcquire(t, h, job, "leader", time.Minute)
+	lease := mustAcquire(t, h, job, "leader", testLeaseTTL)
 	if _, err := h.st.PublishLeasedAssignment(h.ctx, lease, leasedAssignment(1, "other"), 10, store.Fencing{Gap: testGap}); err != nil {
 		t.Fatal(err)
 	}
@@ -490,7 +490,7 @@ func TestNeverActiveReplacementKeepsSnapshots(t *testing.T) {
 func TestPublishRefusesActiveOfRestartedTask(t *testing.T) {
 	h := newHarness(t)
 	job := h.seedJob(t, "", "kv", "")
-	lease := mustAcquire(t, h, job, "leader", time.Minute)
+	lease := mustAcquire(t, h, job, "leader", testLeaseTTL)
 	if _, err := h.st.Heartbeat(h.ctx, job, leasedHB("t", "a"), nil); err != nil {
 		t.Fatal(err)
 	}
@@ -578,7 +578,7 @@ func TestLeasedTaskDeleteGuard(t *testing.T) {
 func TestDeleteStaleTasksFenced(t *testing.T) {
 	h := newHarness(t)
 	job := h.seedJob(t, "", "kv", "")
-	lease := mustAcquire(t, h, job, "leader", time.Minute)
+	lease := mustAcquire(t, h, job, "leader", testLeaseTTL)
 	stale := lease
 	stale.Epoch++
 	if _, err := h.st.DeleteStaleTasks(h.ctx, stale, time.Hour); !errors.Is(err, store.ErrFenced) {
@@ -591,7 +591,7 @@ func TestDeleteStaleTasksFenced(t *testing.T) {
 func TestPublishIDStored(t *testing.T) {
 	h := newHarness(t)
 	job := h.seedJob(t, "", "kv", "")
-	lease := mustAcquire(t, h, job, "leader", time.Minute)
+	lease := mustAcquire(t, h, job, "leader", testLeaseTTL)
 	noID := leasedAssignment(1, "t")
 	noID.PublishId = ""
 	if _, err := h.st.PublishLeasedAssignment(h.ctx, lease, noID, 10, store.Fencing{Gap: testGap}); !errors.Is(err, store.ErrInvalid) {
@@ -615,7 +615,7 @@ func TestPublishIDStored(t *testing.T) {
 func TestActiveCheckComparesIncarnationSeq(t *testing.T) {
 	h := newHarness(t)
 	job := h.seedJob(t, "", "kv", "")
-	lease := mustAcquire(t, h, job, "leader", time.Minute)
+	lease := mustAcquire(t, h, job, "leader", testLeaseTTL)
 	if _, err := h.st.Heartbeat(h.ctx, job, leasedHB("t", "a"), nil); err != nil {
 		t.Fatal(err)
 	}
@@ -658,7 +658,7 @@ func TestLeasedInsertRecordsActiveIncarnation(t *testing.T) {
 func TestPublishCASComparesPublishID(t *testing.T) {
 	h := newHarness(t)
 	job := h.seedJob(t, "", "kv", "")
-	lease := mustAcquire(t, h, job, "leader", time.Minute)
+	lease := mustAcquire(t, h, job, "leader", testLeaseTTL)
 	if _, err := h.st.PublishLeasedAssignment(h.ctx, lease, leasedAssignment(1, "t"), 10, store.Fencing{Gap: testGap}); err != nil {
 		t.Fatal(err)
 	}

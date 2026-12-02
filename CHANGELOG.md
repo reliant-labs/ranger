@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Secret settings are environment-only, and say so.** `DATABASE_URL`,
+  `JWT_SECRET` and `JWT_JWKS_SNAPSHOT` no longer declare command-line flags
+  (`--database-url`, `--jwt-secret`, `--jwt-jwks-snapshot`). No command ever
+  registered them, because a secret on a command line leaks through `ps` and
+  shell history, so nothing that worked changes; `ranger db migrate` no longer
+  mentions `--database-url` in its error. Set them through the environment
+  (the Helm chart already does).
+
 ## [0.3.0] - 2026-12-01
 
 The first public release. It drops server plumbing and configuration Ranger

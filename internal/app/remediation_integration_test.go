@@ -109,7 +109,18 @@ func TestLargeAssignmentOverWatch(t *testing.T) {
 		jobName  = "big"
 		globalTx = 1 << 20
 	)
-	tune := func(c *config.Config) { c.SendMaxBytes = globalTx }
+	// The leader bounds each step by what is left of its lease (90% of the
+	// TTL, less up to a third since the last renewal), so startReplica's 2s
+	// lease gives a step between 1.1s and 1.8s. Bootstrapping 225,000 ranges
+	// and publishing their 2.5 MB took 1.3-1.6s under -race on four busy
+	// cores: often cut off at the deadline and retried a poll later, and on a
+	// busier machine cut off every time until the wait below gave up. This
+	// test never fails a replica over, so a long lease costs it nothing and
+	// gives the step room.
+	tune := func(c *config.Config) {
+		c.SendMaxBytes = globalTx
+		c.GetRanger().LeaseTtl = durationpb.New(30 * time.Second)
+	}
 
 	// Create the job on a replica that is then stopped, so every task is
 	// registered before any leader looks: the bootstrap covers all of them.
