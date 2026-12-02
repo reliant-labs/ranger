@@ -44,19 +44,32 @@ instead of from heartbeats:
 }
 ```
 
-| Parameter      | Required | Meaning                                                                                                                                                                                  |
-| -------------- | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `namespace`    | yes      | Namespace of the Service (a DNS-1123 label). Must be one the server is allowed to watch (`ranger.kubernetes_namespaces`).                                                                |
-| `service`      | yes      | Name of the Service (a DNS-1035 label). Its EndpointSlices are the job's members.                                                                                                        |
-| `port`         | no       | Name of the Service port whose endpoint port becomes the task address. May be omitted when the Service has exactly one port; an EndpointSlice with several ports and no name is skipped. |
-| `address_type` | no       | `IPv4` (default) or `IPv6`: which family of EndpointSlices to read on a dual-stack Service.                                                                                              |
+| Parameter      | Required | Meaning                                                                                                                                                                                                                       |
+| -------------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `namespace`    | yes      | Namespace of the Service (a DNS-1123 label). Must be one the server is allowed to watch (`ranger.kubernetes_namespaces`).                                                                                                     |
+| `service`      | yes      | Name of the Service (a DNS-1035 label). Its EndpointSlices are the job's members.                                                                                                                                             |
+| `port`         | no       | Name of the Service port whose endpoint port becomes the task address. May be omitted when the Service has exactly one port; an EndpointSlice with several ports and no name is skipped.                                      |
+| `address_type` | no       | `IPv4` (default) or `IPv6`: which family of EndpointSlices to read on a dual-stack Service.                                                                                                                                   |
+| `managed_by`   | no       | The `endpointslice.kubernetes.io/managed-by` label a slice must carry to be read. Default `endpointslice-controller.k8s.io` (Kubernetes' own controller); another controller's name to trust its slices instead; `*` for any. |
 
 Any other parameter is refused when the spec is written, as for load sources.
 
 ## Decision 1 — what to watch: the EndpointSlices of a named Service
 
 **Chosen:** the `discovery.k8s.io/v1` EndpointSlices labelled
-`kubernetes.io/service-name=<service>` in `<namespace>`.
+`kubernetes.io/service-name=<service>` **and**
+`endpointslice.kubernetes.io/managed-by=endpointslice-controller.k8s.io` in
+`<namespace>`.
+
+Why the second label: anyone who may create EndpointSlices in the namespace
+could otherwise inject members into the job (a slice carrying only the
+Service-name label is read like the controller's). Requiring the controller's
+`managed-by` label narrows that to whoever can forge that label too, and is
+what kube-proxy itself selects on (it ignores slices without a managed-by
+label it recognizes). A Service whose slices come from another controller (a
+mesh, a multi-cluster importer, a hand-run controller) names it in
+`managed_by`, or opts out with `*`. Both labels are part of the server-side
+selector and re-checked on every cached slice.
 
 An EndpointSlice endpoint already is a task description: an address, a
 per-port number by name, a zone, a `targetRef` naming the pod **with its
@@ -64,21 +77,37 @@ UID**, and the three conditions that the kubelet and the endpoint-slice
 controller compute from readiness probes and pod deletion — `ready`,
 `serving`, `terminating`. The mapping:
 
-| Endpoint                                            | Task                                                                                  |
-| --------------------------------------------------- | ------------------------------------------------------------------------------------- |
-| `targetRef.name` (kind `Pod`)                       | task id                                                                               |
-| `targetRef.uid`                                     | incarnation                                                                           |
-| `addresses[0]` + the selected port                  | address (`IP:port`, IPv6 bracketed)                                                   |
-| `zone`                                              | zone                                                                                  |
-| —                                                   | capacity 1                                                                            |
-| `ready` (nil = true), not terminating               | **ACTIVE**: eligible for ranges                                                       |
-| `terminating` and `serving` (nil = true when ready) | **DRAINING**: still serves; its ranges move away now, before it stops serving         |
-| anything else                                       | not a member (not ready yet, failing readiness, or terminating and no longer serving) |
+| Endpoint                           | Task                                                                                  |
+| ---------------------------------- | ------------------------------------------------------------------------------------- |
+| `targetRef.name` (kind `Pod`)      | task id                                                                               |
+| `targetRef.uid`                    | incarnation                                                                           |
+| `addresses[0]` + the selected port | address (`IP:port`, IPv6 bracketed)                                                   |
+| `zone`                             | zone                                                                                  |
+| —                                  | capacity 1                                                                            |
+| `serving`, not `terminating`       | **ACTIVE**: eligible for ranges                                                       |
+| `terminating` and `serving`        | **DRAINING**: still serves; its ranges move away now, before it stops serving         |
+| anything else                      | not a member (not ready yet, failing readiness, or terminating and no longer serving) |
+
+The conditions are read exactly as the API documents them: `serving` when
+set, else `ready`; `ready` when set, else true; `terminating` unset is false.
+ACTIVE is `serving`, not `ready`: on a Service with
+`publishNotReadyAddresses: true` the controller reports every endpoint
+`ready=true` (that is what the flag means) and only `serving` follows the
+pod's Ready condition, so reading `ready` would make every starting or
+failing pod a member.
 
 Why the pod UID as the incarnation: a StatefulSet pod deleted and recreated
 keeps its name and gets a new UID. To the assigner that is a restart (the
 incarnation changed), exactly as a Rangelet restart is, so the new process is
 never mistaken for the old one by anything keyed on the incarnation.
+
+Every pod whose endpoint is `terminating` (serving or not) is also reported
+to the assigner as **terminating**, both from the current slices and from
+every slice update the informer delivered since (remembered for a few
+minutes). A pod that leaves after being reported terminating left by
+Kubernetes' own shutdown path, whatever the assigner happened to sample: an
+app that exits on SIGTERM can go from ready to terminating-and-not-serving to
+gone between two syncs, and must still count as drained (Decision 5).
 
 Endpoints without a `targetRef` of kind `Pod` (a hand-written EndpointSlice
 pointing at external addresses) are skipped and counted: without a pod there
@@ -117,7 +146,12 @@ the rows exactly as for heartbeat jobs.
 ### Who watches
 
 Leadership is per job already (`job_leases`), so the replica that leads a job
-is the one that watches its Service. A replica keeps one shared informer per
+is the one that watches its Service. A replica that **cannot** watch it — no
+Kubernetes source configured, or a `ranger.kubernetes_namespaces` that does
+not allow the job's namespace (replicas of one deployment can disagree during
+a config rollout) — does not take the job's lease, and releases it if it
+holds it, so a capable replica leads instead of an incapable one freezing the
+job. If no replica can, the job is unled and its assignment stands. A replica keeps one shared informer per
 (namespace, service), reference-counted, so several jobs over one Service on
 one replica cost one watch. On losing the lease, the runner closes its
 subscription and the informer stops with the last reference.
@@ -151,6 +185,14 @@ A sync runs:
   what makes "live within `task_ttl`" mean, for a Kubernetes job, "the leader
   has confirmed membership recently".
 
+The other triggers of a step (the membership poll, TTL expiry timers,
+rebalances) also sync, but a sync whose members are exactly what the runner
+last wrote, less than one heartbeat interval ago, is skipped: rows written
+within a heartbeat interval are live for at least two more (`task_ttl` is
+more than twice it), so the skip never ages a member out, and a 10,000-pod
+job does not rewrite every row several times per interval. Any change, a
+takeover, a resubscription or a failed write forces the next write.
+
 Why rows and not an in-memory membership handed straight to the balancer:
 
 - **Every reader keeps working unchanged.** `GetJobStatus` (on any replica)
@@ -182,6 +224,16 @@ Rows of a Kubernetes job have exactly one writer of membership: its leader.
 `applied_generation` and load report are recorded, and only for a task id the
 leader has made a member; it never inserts a row or changes an address,
 zone, state or incarnation. `Deregister` succeeds and does nothing.
+
+A report is keyed by task id, which a StatefulSet reuses: the pod before and
+after a recreate share a name. So, as for heartbeat jobs' incarnations,
+reports are ordered by the reporting process's `started_at`: the row keeps
+the newest `started_at` reported for its current incarnation (reset when
+the pod UID changes), and a report from a process that started earlier —
+the dying predecessor's late heartbeat — or without a `started_at` once one
+is known is ignored. At most the predecessor's reports that arrive before
+the new process's first report are misattributed, which load (advisory, and
+summed over a window) tolerates.
 
 ## Decision 3 — load sources
 
@@ -237,7 +289,13 @@ nobody needs it yet, and a weakened LEASED would be worse than none.
 - **Synced, then the watch fails**: client-go's reflector keeps its cache and
   relists with backoff. The leader keeps syncing **from the cache**, so the
   last known membership stands (never "everyone is gone because the API
-  server is"). `ranger_membership_source_last_sync_age{job}` (seconds since
+  server is"). Once the watch has been failing and silent for longer than
+  `task_ttl` (`Status.Err` set and nothing heard for `task_ttl`), the cache
+  is too old to balance on: the leader keeps the rows as they are (still
+  refreshed from the cache, so nothing ages out) but stops balancing — the
+  assignment stands, as before the first sync — until the watch recovers.
+  Without this, rows stamped fresh from a frozen cache would let load-driven
+  rebalancing go on over members that may be long gone. `ranger_membership_source_last_sync_age{job}` (seconds since
   the informer last heard from the API server: a list, a watch start, any
   event, bookmarks included; the API server sends bookmarks about once a
   minute and ends every watch within ten, so a healthy quiet watch stays
@@ -247,20 +305,40 @@ nobody needs it yet, and a weakened LEASED would be worse than none.
   with no eligible task ("no eligible tasks; the last assignment stands"),
   so a selector typo that empties the Service does not empty the job's
   assignment.
-- **A mass disappearance — the guard.** If, in one sync, more than half of
-  the job's ACTIVE members (and at least two) vanish _without having been
-  DRAINING first_, the vanished ones are **held**: kept as members (as they
-  were) for one `task_ttl`, with a warning and
-  `ranger_membership_guard_holds` incremented. If they are still gone after
-  that, they are removed. Normal operations never trip it: scale-down,
-  rollouts and `kubectl delete pod` pass through `terminating` (DRAINING)
-  first. What trips it is the signature of a mistake — a Service selector
-  edited to match nothing, a readiness probe that fails fleet-wide, the
-  endpoint-slice controller misbehaving — and the cost of a hold is that a
-  genuine mass failure is handled at heartbeat speed (`task_ttl`), never
-  worse. Rejected: making the threshold a spec parameter (a knob whose right
-  value nobody knows); rejected: holding forever (a real outage of half the
-  fleet must eventually move its ranges).
+- **A mass disappearance — the guard.** The guard judges departures **over a
+  window of one `task_ttl`**, not sync by sync. Syncs run every 200 ms, while
+  a fleet-wide readiness failure (a shared dependency down; probes on
+  independent timers, a default period of 10 s times a failure threshold of 3) spreads its departures over tens of seconds: a per-sync comparison would
+  see one pod at a time leave and move every range onto the survivors until
+  the last broken pod held everything.
+
+  - A **departure** is a member that was ACTIVE and is gone (or not serving)
+    without having been reported terminating (Decision 1). Draining
+    departures — scale-down, rollouts, `kubectl delete pod`, an HPA scaling
+    in at night — are never counted, even when the pod went from ready to
+    gone between two syncs.
+  - Each departure is remembered, with the member as it last was, for one
+    `task_ttl`. The guard also tracks the **peak** number of ACTIVE members
+    (held ones included) over the same window.
+  - When the held members plus the remembered departures exceed half that
+    peak, and are at least two, every remembered departure is **restored**
+    and all are held: kept as members, as they were, with a warning and
+    `ranger_membership_guard_holds`. A held member is released when the
+    Service lists it again, or removed once it has been held for one
+    `task_ttl`.
+
+  Held members count in the peak and in the numerator, so a second wave
+  while the first is held trips at once rather than being diluted by them.
+  What trips it is the signature of a mistake — a selector edited to match
+  nothing, a readiness probe failing fleet-wide, the endpoint-slice
+  controller misbehaving — and the cost of a hold is that a genuine mass
+  failure is handled at heartbeat speed (`task_ttl`), never worse. Below the
+  threshold, departures leave at once. Rejected: comparing consecutive syncs
+  only (the first version; it misses exactly the failure it is for);
+  rejected: a threshold in the spec (a knob whose right value nobody knows);
+  rejected: holding forever (a real outage of half the fleet must
+  eventually move its ranges).
+
 - **Bounds.** At most 10,000 members per Service (more is an error: fail
   static, counted); the informer's relist uses client-go's backoff (capped);
   the refresh sync runs every heartbeat interval, never faster than one per
@@ -281,9 +359,15 @@ nobody needs it yet, and a weakened LEASED would be worse than none.
   checked again when the watch starts, so a namespace removed later stops
   being watched (fail static) rather than being read with RBAC the operator
   meant to withdraw.
-- The ServiceAccount needs `get`, `list`, `watch` on
+- The ServiceAccount needs `list` and `watch` on
   `discovery.k8s.io/endpointslices` in those namespaces — nothing else (no
-  pods, no secrets).
+  `get`, which the informer never issues; no pods, no secrets).
+- **Who may create EndpointSlices** is part of the trust boundary: a slice
+  in a watched namespace that carries the Service's name and the
+  `managed_by` label (Decision 1) becomes members. Keep `create` on
+  `endpointslices` to the controller (Kubernetes' default RBAC grants it to
+  no ordinary user role) and leave `managed_by` at its default unless
+  another controller really produces the slices.
 - **Helm**: `kubernetesMembership.enabled` creates a ServiceAccount for the
   server (and only then mounts its token: the default stays
   `automountServiceAccountToken: false`), plus a Role and RoleBinding in each
@@ -363,3 +447,28 @@ that looks like a mass disappearance, and the guard keeps them for one
   `examples/envoy` backend as a Deployment behind a Service: every pod becomes
   a task, `kubectl delete pod` evicts within seconds, scaling up adds a task,
   and a terminating pod is DRAINING before it leaves.
+
+## Revisions after review (PR #15)
+
+An independent review found the guard blind to the failure it exists for,
+and tightened the edges. Each change is reflected in the decision above it
+belongs to, and each has a test that fails on the first version:
+
+- **H1** the guard judges departures over a `task_ttl` window against the
+  peak member count, restoring recent departures when it trips (Decision 5).
+- **M1** a pod reported terminating at any point counts as drained, even if
+  no sync saw it DRAINING (Decisions 1 and 5).
+- **M2** ACTIVE follows `serving`, so `publishNotReadyAddresses` Services
+  work (Decision 1).
+- **M3** a replica that cannot watch a kubernetes job's namespace neither
+  takes nor keeps its lease (Decision 2).
+- **M4** a watch failing and silent for longer than `task_ttl` stops
+  balancing while keeping the rows (Decision 5).
+- **L1** member reports are ordered by the reporting process's `started_at`
+  (Decision 2, heartbeats).
+- **L2** a takeover under a new epoch reseeds the guard's baseline.
+- **L3** a sync identical to the last write within a heartbeat interval is
+  skipped (Decision 2).
+- **L4** slices must carry the endpoint-slice controller's `managed-by`
+  label unless `managed_by` says otherwise (Decisions 1 and 6).
+- **L5** the RBAC grants `list` and `watch` only (Decision 6).
