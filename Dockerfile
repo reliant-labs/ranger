@@ -103,7 +103,7 @@ EXPOSE 8080 6060
 CMD ["air", "-c", ".air.toml"]
 
 # ── Debug stage (use with: docker build --target debug) ──
-FROM alpine:3.24 AS debug
+FROM alpine:3.25 AS debug
 
 # Named time zones must work without the builder's GOROOT zoneinfo archive.
 RUN apk --no-cache add ca-certificates tzdata
@@ -149,7 +149,7 @@ RUN --mount=type=cache,target=/root/.cache/go-build \
 # mounts in every pod it renders (the root filesystem is read-only), so the
 # counters outlive a container restart. serverkit's /debug/coverage serves
 # them live on the debug listener.
-FROM alpine:3.24 AS cover
+FROM alpine:3.25 AS cover
 
 RUN apk --no-cache add ca-certificates tzdata
 
@@ -169,7 +169,7 @@ ENTRYPOINT ["/app/ranger"]
 CMD ["server"]
 
 # ── Production stage (default) ──
-FROM alpine:3.24 AS production
+FROM alpine:3.25 AS production
 
 # The base tag can lag security fixes already shipped by the Alpine branch.
 # Upgrade installed runtime packages, and include named zones and trusted CAs.
