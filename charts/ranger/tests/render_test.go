@@ -361,3 +361,509 @@ func TestKubernetesMembershipRejections(t *testing.T) {
 	// Disabled, the setting is inert: an extraEnv of the same name is the operator's.
 	mustHelmServer(t, "--set-json", `extraEnv=[{"name":"RANGER_KUBERNETES_NAMESPACES","value":"*"}]`)
 }
+
+// helmOperator renders the chart with the operator enabled (and without
+// extproc) and returns helm's combined output and error.
+func helmOperator(t *testing.T, args ...string) ([]byte, error) {
+	t.Helper()
+	return helmServer(t, append([]string{"--set", "operator.enabled=true",
+		"--set", "operator.apiKey.existingSecret=op-key"}, args...)...)
+}
+
+func mustHelmOperator(t *testing.T, args ...string) []byte {
+	t.Helper()
+	out, err := helmOperator(t, args...)
+	if err != nil {
+		t.Fatalf("helm template %v: %v\n%s", args, err, out)
+	}
+	return out
+}
+
+// named returns the documents of kind whose metadata.name is name, keyed by
+// namespace ("" when the manifest names none: cluster-scoped kinds and the
+// objects of the release namespace, which helm template leaves implicit).
+func named(t *testing.T, rendered []byte, kind, name string) map[string]map[string]any {
+	t.Helper()
+	out := map[string]map[string]any{}
+	for _, d := range docs(t, rendered, kind) {
+		md := d["metadata"].(map[string]any)
+		if md["name"] != name {
+			continue
+		}
+		ns, _ := md["namespace"].(string)
+		out[ns] = d
+	}
+	return out
+}
+
+type rule struct{ groups, resources, names, verbs string }
+
+func rulesOf(t *testing.T, doc map[string]any) []rule {
+	t.Helper()
+	var out []rule
+	for _, r := range doc["rules"].([]any) {
+		m := r.(map[string]any)
+		rl := rule{
+			groups:    strings.Join(toStrings(m["apiGroups"]), ","),
+			resources: strings.Join(toStrings(m["resources"]), ","),
+			verbs:     strings.Join(toStrings(m["verbs"]), ","),
+		}
+		if m["resourceNames"] != nil {
+			rl.names = strings.Join(toStrings(m["resourceNames"]), ",")
+		}
+		out = append(out, rl)
+	}
+	return out
+}
+
+// operatorRules is exactly docs/design/operator.md Decision 7 for the watched
+// namespaces; a verb added here needs a design change.
+var operatorRules = []rule{
+	{groups: "ranger.reliantlabs.io", resources: "rangerjobs", verbs: "get,list,watch,update,patch"},
+	{groups: "ranger.reliantlabs.io", resources: "rangerjobs/status", verbs: "get,update,patch"},
+	{groups: "ranger.reliantlabs.io", resources: "rangerjobs/finalizers", verbs: "update"},
+	{groups: "", resources: "secrets", verbs: "get,list,watch,create,update,delete"},
+	{groups: "", resources: "events", verbs: "create,patch"},
+}
+
+func checkRules(t *testing.T, where string, got, want []rule) {
+	t.Helper()
+	if len(got) != len(want) {
+		t.Fatalf("%s: rules = %+v, want %+v", where, got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("%s: rule %d = %+v, want %+v", where, i, got[i], want[i])
+		}
+	}
+}
+
+func checkLeaseRBAC(t *testing.T, out []byte, leaseName string) {
+	t.Helper()
+	roles := named(t, out, "Role", "t-ranger-operator-lease")
+	if len(roles) != 1 || roles["prod"] == nil {
+		t.Fatalf("lease Roles = %v, want one in the release namespace", roles)
+	}
+	checkRules(t, "lease Role", rulesOf(t, roles["prod"]), []rule{
+		{groups: "coordination.k8s.io", resources: "leases", verbs: "create"},
+		{groups: "coordination.k8s.io", resources: "leases", names: leaseName, verbs: "get,update"},
+	})
+	b := named(t, out, "RoleBinding", "t-ranger-operator-lease")["prod"]
+	if b == nil {
+		t.Fatal("no lease RoleBinding in the release namespace")
+	}
+	if ref := b["roleRef"].(map[string]any); ref["kind"] != "Role" || ref["name"] != "t-ranger-operator-lease" {
+		t.Errorf("lease RoleBinding roleRef = %v", ref)
+	}
+}
+
+func operatorDeployment(t *testing.T, rendered []byte) map[string]any {
+	t.Helper()
+	d := named(t, rendered, "Deployment", "t-ranger-operator")["prod"]
+	if d == nil {
+		t.Fatal("no operator Deployment rendered")
+	}
+	return d
+}
+
+func operatorContainer(t *testing.T, rendered []byte) map[string]any {
+	t.Helper()
+	spec := operatorDeployment(t, rendered)["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)
+	return spec["containers"].([]any)[0].(map[string]any)
+}
+
+// operatorEnv returns the container env: literal values by name, and the
+// valueFrom of the others.
+func operatorEnv(t *testing.T, rendered []byte) (map[string]string, map[string]map[string]any) {
+	t.Helper()
+	vals, from := map[string]string{}, map[string]map[string]any{}
+	for _, e := range operatorContainer(t, rendered)["env"].([]any) {
+		m := e.(map[string]any)
+		name := m["name"].(string)
+		if vf, ok := m["valueFrom"].(map[string]any); ok {
+			from[name] = vf
+			continue
+		}
+		vals[name], _ = m["value"].(string)
+	}
+	return vals, from
+}
+
+func TestOperatorDisabledRendersNothing(t *testing.T) {
+	out := mustHelmServer(t)
+	if strings.Contains(string(out), "ranger-operator") || strings.Contains(string(out), "ranger.reliantlabs.io") {
+		t.Fatalf("operator objects rendered while operator.enabled is false:\n%s", out)
+	}
+	// Inert when disabled: no required value is demanded.
+	mustHelmServer(t, "--set", "operator.replicaCount=3", "--set", "operator.namespaces={Not_Valid}")
+}
+
+func TestOperatorDefault(t *testing.T) {
+	out := mustHelmOperator(t)
+
+	sa := named(t, out, "ServiceAccount", "t-ranger-operator")["prod"]
+	if sa == nil {
+		t.Fatal("no operator ServiceAccount")
+	}
+	if got := operatorDeployment(t, out)["spec"].(map[string]any)["replicas"]; got != float64(2) {
+		t.Errorf("replicas = %v, want 2 (leader election makes it highly available)", got)
+	}
+	podSpec := operatorDeployment(t, out)["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)
+	if podSpec["serviceAccountName"] != "t-ranger-operator" || podSpec["automountServiceAccountToken"] != true {
+		t.Errorf("pod does not run as the operator ServiceAccount with its token: %v", podSpec)
+	}
+	if sc := podSpec["securityContext"].(map[string]any); sc["runAsNonRoot"] != true {
+		t.Errorf("pod securityContext = %v", sc)
+	}
+	c := operatorContainer(t, out)
+	if sc := c["securityContext"].(map[string]any); sc["allowPrivilegeEscalation"] != false || sc["readOnlyRootFilesystem"] != true {
+		t.Errorf("container securityContext = %v", sc)
+	}
+	if args := toStrings(c["args"]); strings.Join(args, " ") != "operator" {
+		t.Errorf("args = %v, want [operator]", args)
+	}
+	if p := c["readinessProbe"].(map[string]any)["httpGet"].(map[string]any); p["path"] != "/readyz" || p["port"] != "admin" {
+		t.Errorf("readinessProbe = %v", p)
+	}
+	if p := c["livenessProbe"].(map[string]any)["httpGet"].(map[string]any); p["path"] != "/healthz" || p["port"] != "admin" {
+		t.Errorf("livenessProbe = %v", p)
+	}
+
+	vals, from := operatorEnv(t, out)
+	want := map[string]string{
+		"RANGER_URL":                                   "http://t-ranger:8080",
+		"RANGER_OPERATOR_NAMESPACES":                   "prod",
+		"RANGER_OPERATOR_LEADER_ELECT":                 "true",
+		"RANGER_OPERATOR_LEASE_NAME":                   "t-ranger-operator",
+		"RANGER_OPERATOR_RESYNC_INTERVAL":              "30s",
+		"RANGER_OPERATOR_WORKERS":                      "4",
+		"RANGER_OPERATOR_ADMIN_ADDR":                   ":9005",
+		"RANGER_OPERATOR_ALLOW_JOB_NAMESPACE_OVERRIDE": "false",
+	}
+	for k, v := range want {
+		if vals[k] != v {
+			t.Errorf("env %s = %q, want %q", k, vals[k], v)
+		}
+	}
+	for _, k := range []string{"RANGER_OPERATOR_ADVERTISE_URL", "RANGER_OPERATOR_OTLP_ENDPOINT"} {
+		if _, ok := vals[k]; ok {
+			t.Errorf("env %s set although its value is empty", k)
+		}
+	}
+	key := from["RANGER_API_KEY"]["secretKeyRef"].(map[string]any)
+	if key["name"] != "op-key" || key["key"] != "RANGER_API_KEY" {
+		t.Errorf("RANGER_API_KEY secretKeyRef = %v", key)
+	}
+	for name, path := range map[string]string{"POD_NAMESPACE": "metadata.namespace", "POD_NAME": "metadata.name"} {
+		if got := from[name]["fieldRef"].(map[string]any)["fieldPath"]; got != path {
+			t.Errorf("%s fieldPath = %v, want %s", name, got, path)
+		}
+	}
+
+	roles := named(t, out, "Role", "t-ranger-operator")
+	if len(roles) != 1 || roles["prod"] == nil {
+		t.Fatalf("Roles = %v, want one in the release namespace", roles)
+	}
+	checkRules(t, "Role", rulesOf(t, roles["prod"]), operatorRules)
+	b := named(t, out, "RoleBinding", "t-ranger-operator")
+	if len(b) != 1 || b["prod"] == nil {
+		t.Fatalf("RoleBindings = %v, want one in the release namespace", b)
+	}
+	sub := b["prod"]["subjects"].([]any)[0].(map[string]any)
+	if sub["kind"] != "ServiceAccount" || sub["name"] != "t-ranger-operator" || sub["namespace"] != "prod" {
+		t.Errorf("RoleBinding subject = %v", sub)
+	}
+	checkLeaseRBAC(t, out, "t-ranger-operator")
+	if len(docs(t, out, "ClusterRole"))+len(docs(t, out, "ClusterRoleBinding")) != 0 {
+		t.Error("cluster-scoped RBAC rendered without clusterWide")
+	}
+	if pdb := named(t, out, "PodDisruptionBudget", "t-ranger-operator")["prod"]; pdb == nil {
+		t.Error("no PodDisruptionBudget with two replicas")
+	}
+	// The server keeps its read-only footprint: nothing the operator needs leaks into it.
+	if got := serverPodSpec(t, out)["automountServiceAccountToken"]; got == true {
+		t.Errorf("server mounts a ServiceAccount token because the operator is enabled")
+	}
+}
+
+func TestOperatorValues(t *testing.T) {
+	out := mustHelmOperator(t,
+		"--set", "operator.rangerURL=https://ranger.example.com",
+		"--set", "operator.advertiseURL=http://ranger.ranger.svc:8080",
+		"--set", "operator.apiKey.secretKey=KEY",
+		"--set", "operator.leaseName=custom-lease",
+		"--set", "operator.resyncInterval=5s",
+		"--set", "operator.workers=8",
+		"--set", "operator.allowJobNamespaceOverride=true",
+		"--set", "operator.logLevel=debug",
+		"--set", "operator.otlpEndpoint=otel:4317",
+		"--set", "operator.replicaCount=1",
+		"--set-json", `operator.extraEnv=[{"name":"GOMAXPROCS","value":"2"}]`)
+	vals, from := operatorEnv(t, out)
+	want := map[string]string{
+		"RANGER_URL":                                   "https://ranger.example.com",
+		"RANGER_OPERATOR_ADVERTISE_URL":                "http://ranger.ranger.svc:8080",
+		"RANGER_OPERATOR_LEASE_NAME":                   "custom-lease",
+		"RANGER_OPERATOR_RESYNC_INTERVAL":              "5s",
+		"RANGER_OPERATOR_WORKERS":                      "8",
+		"RANGER_OPERATOR_ALLOW_JOB_NAMESPACE_OVERRIDE": "true",
+		"RANGER_OPERATOR_LOG_LEVEL":                    "debug",
+		"RANGER_OPERATOR_OTLP_ENDPOINT":                "otel:4317",
+		"GOMAXPROCS":                                   "2",
+	}
+	for k, v := range want {
+		if vals[k] != v {
+			t.Errorf("env %s = %q, want %q", k, vals[k], v)
+		}
+	}
+	if key := from["RANGER_API_KEY"]["secretKeyRef"].(map[string]any); key["key"] != "KEY" {
+		t.Errorf("RANGER_API_KEY secretKeyRef = %v", key)
+	}
+	checkLeaseRBAC(t, out, "custom-lease")
+	if pdb := named(t, out, "PodDisruptionBudget", "t-ranger-operator"); len(pdb) != 0 {
+		t.Error("a PodDisruptionBudget with one replica would block every drain")
+	}
+}
+
+func TestOperatorNamespaces(t *testing.T) {
+	out := mustHelmOperator(t, "--set", "operator.namespaces={shop,payments,shop}")
+	vals, _ := operatorEnv(t, out)
+	if vals["RANGER_OPERATOR_NAMESPACES"] != "shop,payments" {
+		t.Fatalf("RANGER_OPERATOR_NAMESPACES = %q", vals["RANGER_OPERATOR_NAMESPACES"])
+	}
+	roles, bindings := named(t, out, "Role", "t-ranger-operator"), named(t, out, "RoleBinding", "t-ranger-operator")
+	if len(roles) != 2 || len(bindings) != 2 {
+		t.Fatalf("Roles = %d, RoleBindings = %d, want 2 each", len(roles), len(bindings))
+	}
+	for _, ns := range []string{"shop", "payments"} {
+		if roles[ns] == nil || bindings[ns] == nil {
+			t.Fatalf("no Role/RoleBinding in %s", ns)
+		}
+		checkRules(t, "Role in "+ns, rulesOf(t, roles[ns]), operatorRules)
+		sub := bindings[ns]["subjects"].([]any)[0].(map[string]any)
+		if sub["name"] != "t-ranger-operator" || sub["namespace"] != "prod" {
+			t.Errorf("RoleBinding in %s subject = %v, want the operator's ServiceAccount in prod", ns, sub)
+		}
+		if ref := bindings[ns]["roleRef"].(map[string]any); ref["kind"] != "Role" || ref["name"] != "t-ranger-operator" {
+			t.Errorf("RoleBinding in %s roleRef = %v", ns, ref)
+		}
+	}
+	// The Lease stays in the release namespace however many are watched.
+	checkLeaseRBAC(t, out, "t-ranger-operator")
+}
+
+func TestOperatorClusterWide(t *testing.T) {
+	out := mustHelmOperator(t, "--set", "operator.clusterWide=true")
+	vals, _ := operatorEnv(t, out)
+	if vals["RANGER_OPERATOR_NAMESPACES"] != "*" {
+		t.Fatalf("RANGER_OPERATOR_NAMESPACES = %q, want *", vals["RANGER_OPERATOR_NAMESPACES"])
+	}
+	if got := named(t, out, "Role", "t-ranger-operator"); len(got) != 0 {
+		t.Errorf("namespaced Role rendered with clusterWide: %v", got)
+	}
+	roles := named(t, out, "ClusterRole", "prod:t-ranger-operator")
+	bindings := named(t, out, "ClusterRoleBinding", "prod:t-ranger-operator")
+	if len(roles) != 1 || len(bindings) != 1 {
+		t.Fatalf("ClusterRoles = %d, ClusterRoleBindings = %d, want 1 each", len(roles), len(bindings))
+	}
+	checkRules(t, "ClusterRole", rulesOf(t, roles[""]), operatorRules)
+	if ref := bindings[""]["roleRef"].(map[string]any); ref["kind"] != "ClusterRole" || ref["name"] != "prod:t-ranger-operator" {
+		t.Errorf("ClusterRoleBinding roleRef = %v", ref)
+	}
+	sub := bindings[""]["subjects"].([]any)[0].(map[string]any)
+	if sub["name"] != "t-ranger-operator" || sub["namespace"] != "prod" {
+		t.Errorf("ClusterRoleBinding subject = %v", sub)
+	}
+	// Leases are still namespaced: never cluster-wide.
+	checkLeaseRBAC(t, out, "t-ranger-operator")
+}
+
+func TestOperatorNoLeaderElection(t *testing.T) {
+	out := mustHelmOperator(t, "--set", "operator.leaderElect=false", "--set", "operator.replicaCount=1")
+	vals, _ := operatorEnv(t, out)
+	if vals["RANGER_OPERATOR_LEADER_ELECT"] != "false" {
+		t.Errorf("RANGER_OPERATOR_LEADER_ELECT = %q", vals["RANGER_OPERATOR_LEADER_ELECT"])
+	}
+	if got := named(t, out, "Role", "t-ranger-operator-lease"); len(got) != 0 {
+		t.Errorf("lease Role rendered without leader election: %v", got)
+	}
+}
+
+func TestOperatorRejections(t *testing.T) {
+	cases := map[string]struct {
+		args []string
+		want string
+	}{
+		"no api key": {
+			[]string{"--set", "operator.apiKey.existingSecret="},
+			"operator.apiKey.existingSecret is required",
+		},
+		"namespaces with clusterWide": {
+			[]string{"--set", "operator.namespaces={shop}", "--set", "operator.clusterWide=true"},
+			"mutually exclusive",
+		},
+		"invalid namespace": {
+			[]string{"--set", "operator.namespaces={Not_Valid}"},
+			"not a valid namespace name",
+		},
+		"extraEnv override": {
+			[]string{"--set-json", `operator.extraEnv=[{"name":"RANGER_OPERATOR_NAMESPACES","value":"*"}]`},
+			"operator.extraEnv must not override RANGER_OPERATOR_NAMESPACES",
+		},
+		"replicas without leader election": {
+			[]string{"--set", "operator.leaderElect=false"},
+			"requires operator.leaderElect",
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			// Not helmOperator: the "no api key" case must clear the secret it sets.
+			args := append([]string{"--set", "operator.enabled=true", "--set", "operator.apiKey.existingSecret=op-key"}, tc.args...)
+			out, err := helmServer(t, args...)
+			if err == nil {
+				t.Fatalf("rendered, want an error containing %q", tc.want)
+			}
+			if !strings.Contains(string(out), tc.want) {
+				t.Fatalf("error = %s, want it to contain %q", out, tc.want)
+			}
+		})
+	}
+}
+
+// TestRangerJobCRD checks the CRD that ships in crds/: it must parse, name the
+// resource the operator's RBAC grants, and be a namespaced v1alpha1 resource
+// with a status subresource (the operator writes status through it).
+func TestRangerJobCRD(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "crds", "rangerjobs.ranger.reliantlabs.io.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var crd map[string]any
+	if err := yaml.Unmarshal(raw, &crd); err != nil {
+		t.Fatalf("the CRD does not parse: %v", err)
+	}
+	if crd["kind"] != "CustomResourceDefinition" || crd["apiVersion"] != "apiextensions.k8s.io/v1" {
+		t.Fatalf("kind/apiVersion = %v/%v", crd["kind"], crd["apiVersion"])
+	}
+	if name := crd["metadata"].(map[string]any)["name"]; name != "rangerjobs.ranger.reliantlabs.io" {
+		t.Fatalf("name = %v, want rangerjobs.ranger.reliantlabs.io (plural.group)", name)
+	}
+	spec := crd["spec"].(map[string]any)
+	if spec["group"] != "ranger.reliantlabs.io" || spec["scope"] != "Namespaced" {
+		t.Errorf("group/scope = %v/%v", spec["group"], spec["scope"])
+	}
+	if plural := spec["names"].(map[string]any)["plural"]; plural != "rangerjobs" {
+		t.Errorf("plural = %v, but the operator's Role grants rangerjobs", plural)
+	}
+	versions := spec["versions"].([]any)
+	if len(versions) != 1 {
+		t.Fatalf("versions = %d, want 1", len(versions))
+	}
+	v := versions[0].(map[string]any)
+	if v["name"] != "v1alpha1" || v["served"] != true || v["storage"] != true {
+		t.Errorf("version = %v", v)
+	}
+	if _, ok := v["subresources"].(map[string]any)["status"]; !ok {
+		t.Error("no status subresource: the operator's rangerjobs/status rule would be useless")
+	}
+	// helm treats crds/ specially: it is never rendered, so templates must not carry it.
+	if strings.Contains(string(mustHelmServer(t, "--set", "operator.enabled=true", "--set", "operator.apiKey.existingSecret=k")), "CustomResourceDefinition") {
+		t.Error("the CRD is rendered from templates/: helm would delete it on uninstall")
+	}
+}
+
+func operatorStrategy(t *testing.T, rendered []byte) map[string]any {
+	t.Helper()
+	return operatorDeployment(t, rendered)["spec"].(map[string]any)["strategy"].(map[string]any)
+}
+
+// TestOperatorInstance is M4: the instance defaults to the release name (so
+// two releases never share a finalizer by accident), can be set, and claims
+// unassigned RangerJobs unless told not to.
+func TestOperatorInstance(t *testing.T) {
+	vals, _ := operatorEnv(t, mustHelmOperator(t))
+	if vals["RANGER_OPERATOR_INSTANCE"] != "t" {
+		t.Errorf("RANGER_OPERATOR_INSTANCE = %q, want the release name t", vals["RANGER_OPERATOR_INSTANCE"])
+	}
+	if vals["RANGER_OPERATOR_CLAIM_UNASSIGNED"] != "true" {
+		t.Errorf("RANGER_OPERATOR_CLAIM_UNASSIGNED = %q, want true", vals["RANGER_OPERATOR_CLAIM_UNASSIGNED"])
+	}
+	vals, _ = operatorEnv(t, mustHelmOperator(t, "--set", "operator.instance=team-a", "--set", "operator.claimUnassigned=false"))
+	if vals["RANGER_OPERATOR_INSTANCE"] != "team-a" || vals["RANGER_OPERATOR_CLAIM_UNASSIGNED"] != "false" {
+		t.Errorf("instance = %q claim = %q", vals["RANGER_OPERATOR_INSTANCE"], vals["RANGER_OPERATOR_CLAIM_UNASSIGNED"])
+	}
+}
+
+func TestOperatorInstanceRejections(t *testing.T) {
+	for name, tc := range map[string]struct {
+		args []string
+		want string
+	}{
+		"not a DNS label": {[]string{"--set", "operator.instance=Team_A"}, "operator.instance"},
+		"too long":        {[]string{"--set", "operator.instance=" + strings.Repeat("a", 41)}, "40 characters"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			args := append([]string{"--set", "operator.enabled=true", "--set", "operator.apiKey.existingSecret=op-key"}, tc.args...)
+			out, err := helmServer(t, args...)
+			if err == nil || !strings.Contains(string(out), tc.want) {
+				t.Fatalf("err = %v, out = %s; want a failure mentioning %q", err, out, tc.want)
+			}
+		})
+	}
+}
+
+// TestOperatorPolicy is L9: the policy defaults reach the operator as env, and
+// every knob is settable.
+func TestOperatorPolicy(t *testing.T) {
+	vals, _ := operatorEnv(t, mustHelmOperator(t))
+	for k, v := range map[string]string{
+		"RANGER_OPERATOR_POLICY_LOAD_SOURCES":           "rangelet,router,none",
+		"RANGER_OPERATOR_POLICY_MAX_REPLICAS":           "4",
+		"RANGER_OPERATOR_POLICY_MIN_REBALANCE_INTERVAL": "10s",
+		"RANGER_OPERATOR_POLICY_MIN_TASK_TTL":           "5s",
+	} {
+		if vals[k] != v {
+			t.Errorf("default %s = %q, want %q", k, vals[k], v)
+		}
+	}
+	vals, _ = operatorEnv(t, mustHelmOperator(t,
+		"--set", "operator.policy.loadSources={none,prometheus}",
+		"--set", "operator.policy.maxReplicas=8",
+		"--set", "operator.policy.minRebalanceInterval=1m",
+		"--set", "operator.policy.minTaskTTL=30s"))
+	for k, v := range map[string]string{
+		"RANGER_OPERATOR_POLICY_LOAD_SOURCES":           "none,prometheus",
+		"RANGER_OPERATOR_POLICY_MAX_REPLICAS":           "8",
+		"RANGER_OPERATOR_POLICY_MIN_REBALANCE_INTERVAL": "1m",
+		"RANGER_OPERATOR_POLICY_MIN_TASK_TTL":           "30s",
+	} {
+		if vals[k] != v {
+			t.Errorf("%s = %q, want %q", k, vals[k], v)
+		}
+	}
+	for name, args := range map[string][]string{
+		"no load sources":   {"--set", "operator.policy.loadSources={}"},
+		"zero max replicas": {"--set", "operator.policy.maxReplicas=0"},
+	} {
+		out, err := helmServer(t, append([]string{"--set", "operator.enabled=true", "--set", "operator.apiKey.existingSecret=op-key"}, args...)...)
+		if err == nil || !strings.Contains(string(out), "operator.policy") {
+			t.Errorf("%s: err = %v, out = %s; want a failure mentioning operator.policy", name, err, out)
+		}
+	}
+}
+
+// TestOperatorStrategy is L6: Recreate without leader election, so a rollout
+// never runs two operators; RollingUpdate (surge, never unavailable) with it.
+func TestOperatorStrategy(t *testing.T) {
+	st := operatorStrategy(t, mustHelmOperator(t))
+	if st["type"] != "RollingUpdate" {
+		t.Errorf("strategy with leader election = %v, want RollingUpdate", st)
+	}
+	st = operatorStrategy(t, mustHelmOperator(t, "--set", "operator.leaderElect=false", "--set", "operator.replicaCount=1"))
+	if st["type"] != "Recreate" {
+		t.Errorf("strategy without leader election = %v, want Recreate", st)
+	}
+	if _, ok := st["rollingUpdate"]; ok {
+		t.Errorf("Recreate must not carry rollingUpdate parameters: %v", st)
+	}
+}

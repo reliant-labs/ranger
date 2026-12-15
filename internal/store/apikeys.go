@@ -3,8 +3,11 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"errors"
 	"fmt"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/reliant-labs/forge/pkg/apikey"
@@ -49,12 +52,12 @@ func (s *service) CreateAPIKey(ctx context.Context, in CreateAPIKeyInput) (Creat
 		// No foreign key guards job_id (a key outlives its job), so the
 		// INSERT itself requires the job to exist: no row means no job.
 		row := s.deps.DB.QueryRow(ctx, `WITH k AS (
-				INSERT INTO api_keys (prefix, key_hash, name, role, job_id, expires_at)
-				SELECT $1, $2, $3, $4, $5::text, $6::timestamptz
+				INSERT INTO api_keys (prefix, key_hash, name, role, job_id, expires_at, created_by)
+				SELECT $1, $2, $3, $4, $5::text, $6::timestamptz, $7
 				WHERE $5::text IS NULL OR EXISTS (SELECT 1 FROM jobs WHERE id = $5::text)
 				RETURNING *)
 			SELECT `+apiKeyColumns+` FROM k LEFT JOIN jobs j ON j.id = k.job_id`,
-			prefix, apikey.Hash(key), in.Name, persistedRole(in.Role), jobID, expires)
+			prefix, apikey.Hash(key), in.Name, persistedRole(in.Role), jobID, expires, in.CreatedBy)
 		created, err := scanAPIKey(row)
 		switch {
 		case err == nil:
@@ -77,20 +80,43 @@ func (s *service) ValidateAPIKey(ctx context.Context, key string) (Principal, er
 	return validateAPIKey(ctx, s.deps.DB.QueryRow, key)
 }
 
-// RevokeAPIKey revokes the key with the given lookup prefix, effective
-// immediately. Revoking a revoked key is a no-op; an unknown prefix is
-// ErrNotFound.
-func (s *service) RevokeAPIKey(ctx context.Context, prefix string) error {
-	res, err := s.deps.DB.Exec(ctx, `UPDATE api_keys SET revoked_at = COALESCE(revoked_at, now()) WHERE prefix = $1`, prefix)
+// RevokeAPIKey revokes the key with the given lookup prefix. With a zero at
+// it is revoked now, effective immediately; revoking a revoked key is a
+// no-op. With a non-zero at it is not revoked but made to expire at the
+// earlier of its own expiry and at (a key never lives longer for it), so a
+// replaced credential dies in the database whatever becomes of the process
+// that scheduled it; an at that is not in the future is ErrInvalid. An
+// unknown prefix is ErrNotFound.
+func (s *service) RevokeAPIKey(ctx context.Context, prefix string, at time.Time) error {
+	var (
+		res sql.Result
+		err error
+	)
+	if at.IsZero() {
+		res, err = s.deps.DB.Exec(ctx, `UPDATE api_keys SET revoked_at = COALESCE(revoked_at, now()) WHERE prefix = $1`, prefix)
+	} else {
+		// The comparison with now() is the database's, like every other.
+		res, err = s.deps.DB.Exec(ctx, `UPDATE api_keys SET expires_at = LEAST(COALESCE(expires_at, $2::timestamptz), $2::timestamptz)
+			WHERE prefix = $1 AND $2::timestamptz > now()`, prefix, at)
+	}
 	if err != nil {
 		return fmt.Errorf("store: revoke API key: %w", err)
 	}
-	if n, err := res.RowsAffected(); err != nil {
+	n, err := res.RowsAffected()
+	if err != nil {
 		return fmt.Errorf("store: revoke API key: %w", err)
-	} else if n == 0 {
+	}
+	if n > 0 {
+		return nil
+	}
+	var exists bool
+	if err := s.deps.DB.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM api_keys WHERE prefix = $1)`, prefix).Scan(&exists); err != nil {
+		return fmt.Errorf("store: revoke API key: %w", err)
+	}
+	if !exists {
 		return fmt.Errorf("%w: API key %q", ErrNotFound, prefix)
 	}
-	return nil
+	return invalidf("revocation time %s is not in the future", at.Format(time.RFC3339))
 }
 
 // TouchAPIKey records that the key with the given prefix was just used. It
@@ -112,31 +138,105 @@ func touchAPIKey(ctx context.Context, exec func(ctx context.Context, q string, a
 	return nil
 }
 
-// ListAPIKeys returns every key, live or not, oldest first. Secrets are never
-// readable.
-func (s *service) ListAPIKeys(ctx context.Context) ([]APIKey, error) {
-	rows, err := s.deps.DB.Query(ctx, `SELECT `+apiKeyColumns+` FROM api_keys k
-		LEFT JOIN jobs j ON j.id = k.job_id ORDER BY k.created_at, k.prefix`)
+// ListAPIKeys returns one page of the keys matching f, oldest first (by
+// created_at, then prefix). Secrets are never readable. The zero filter lists
+// the first page of the keys that have not been revoked;
+// ListAPIKeysFilter.IncludeRevoked lists them all. There is no cap on the
+// total: a caller walks the pages with APIKeyPage.NextPageToken.
+//
+// Paging is by keyset, on the last key returned: "the keys after this one",
+// not "skip N". A caller that revokes each page's keys before fetching the
+// next (the operator's finalizer) therefore skips none, where an offset would
+// jump over as many keys as it had just removed. A key created while a walk
+// is in progress is returned when it sorts after the walk's position.
+func (s *service) ListAPIKeys(ctx context.Context, f ListAPIKeysFilter) (APIKeyPage, error) {
+	size := f.PageSize
+	switch {
+	case size <= 0:
+		size = DefaultAPIKeyPageSize
+	case size > MaxAPIKeyPageSize:
+		size = MaxAPIKeyPageSize
+	}
+	// The prefix is bound as a parameter (never concatenated) and its LIKE
+	// metacharacters escaped (backslash is LIKE's default escape), so it
+	// matches literally. `name LIKE $n || '%'` over the text_pattern_ops index
+	// on name is a range scan on the prefix; the clause is left out entirely
+	// for an empty prefix so the planner never sees a catch-all `$n = ''`.
+	q := `SELECT ` + apiKeyColumns + ` FROM api_keys k LEFT JOIN jobs j ON j.id = k.job_id WHERE true`
+	args := []any{}
+	if f.NamePrefix != "" {
+		args = append(args, escapeLikePrefix(f.NamePrefix))
+		q += fmt.Sprintf(` AND k.name LIKE $%d || '%%'`, len(args))
+	}
+	if !f.IncludeRevoked {
+		q += ` AND k.revoked_at IS NULL`
+	}
+	if f.PageToken != "" {
+		after, prefix, err := decodeAPIKeyPageToken(f.PageToken)
+		if err != nil {
+			return APIKeyPage{}, err
+		}
+		args = append(args, after, prefix)
+		q += fmt.Sprintf(` AND (k.created_at, k.prefix) > ($%d::timestamptz, $%d)`, len(args)-1, len(args))
+	}
+	// One more than the page, to know whether there is a next one without
+	// ever handing out a token for an empty page.
+	args = append(args, size+1)
+	q += fmt.Sprintf(` ORDER BY k.created_at, k.prefix LIMIT $%d`, len(args))
+	rows, err := s.deps.DB.Query(ctx, q, args...)
 	if err != nil {
-		return nil, fmt.Errorf("store: list API keys: %w", err)
+		return APIKeyPage{}, fmt.Errorf("store: list API keys: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
 	var out []APIKey
 	for rows.Next() {
 		k, err := scanAPIKey(rows)
 		if err != nil {
-			return nil, err
+			return APIKeyPage{}, err
 		}
 		out = append(out, k)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("store: list API keys: %w", err)
+		return APIKeyPage{}, fmt.Errorf("store: list API keys: %w", err)
 	}
-	return out, nil
+	page := APIKeyPage{Keys: out}
+	if len(out) > size {
+		page.Keys = out[:size]
+		last := page.Keys[size-1]
+		page.NextPageToken = encodeAPIKeyPageToken(last.CreatedAt, last.Prefix)
+	}
+	return page, nil
+}
+
+// An API key page token is the position after the last key returned,
+// base64url("<created_at in unix microseconds>|<prefix>"). It is opaque to
+// callers and carries nothing secret; a forged one only picks a different
+// position in a list the caller may read whole.
+func encodeAPIKeyPageToken(createdAt time.Time, prefix string) string {
+	return base64.RawURLEncoding.EncodeToString([]byte(strconv.FormatInt(createdAt.UnixMicro(), 10) + "|" + prefix))
+}
+
+func decodeAPIKeyPageToken(tok string) (time.Time, string, error) {
+	raw, err := base64.RawURLEncoding.DecodeString(tok)
+	if err != nil {
+		return time.Time{}, "", invalidf("page_token is not a token from a previous page")
+	}
+	us, prefix, ok := strings.Cut(string(raw), "|")
+	n, perr := strconv.ParseInt(us, 10, 64)
+	if !ok || perr != nil || prefix == "" || len(prefix) > 64 {
+		return time.Time{}, "", invalidf("page_token is not a token from a previous page")
+	}
+	return time.UnixMicro(n).UTC(), prefix, nil
+}
+
+// escapeLikePrefix escapes the LIKE metacharacters so a caller-chosen prefix
+// matches literally (backslash is LIKE's default escape character).
+func escapeLikePrefix(s string) string {
+	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(s)
 }
 
 const apiKeyColumns = `k.prefix, k.name, k.role, COALESCE(k.job_id, ''), COALESCE(j.namespace, ''), COALESCE(j.name, ''),
-	k.created_at, k.expires_at, k.revoked_at, k.last_used_at`
+	k.created_at, k.expires_at, k.revoked_at, k.last_used_at, k.created_by`
 
 func scanAPIKey(r rowScanner) (APIKey, error) {
 	var (
@@ -145,7 +245,7 @@ func scanAPIKey(r rowScanner) (APIKey, error) {
 		expires, revokedAt sql.NullTime
 		lastUsed           sql.NullTime
 	)
-	if err := r.Scan(&k.Prefix, &k.Name, &role, &k.JobID, &k.JobNamespace, &k.JobName, &k.CreatedAt, &expires, &revokedAt, &lastUsed); err != nil {
+	if err := r.Scan(&k.Prefix, &k.Name, &role, &k.JobID, &k.JobNamespace, &k.JobName, &k.CreatedAt, &expires, &revokedAt, &lastUsed, &k.CreatedBy); err != nil {
 		return APIKey{}, err
 	}
 	k.Role = publicRole(role)

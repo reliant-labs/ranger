@@ -1,0 +1,390 @@
+# RangerJob: a Ranger job declared as a Kubernetes resource, reconciled by
+# `ranger operator` (docs/design/operator.md). Hand-maintained: the Go types in
+# internal/operator/v1alpha1 must agree with this schema, which
+# internal/operator/v1alpha1/crd_test.go checks.
+#
+# Helm installs files in crds/ before the chart and never upgrades or deletes
+# them. After a chart upgrade that changes this file, apply it yourself:
+#   kubectl apply --server-side -f charts/ranger/crds/
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: rangerjobs.ranger.reliantlabs.io
+  labels:
+    app.kubernetes.io/name: ranger
+    app.kubernetes.io/component: operator
+spec:
+  group: ranger.reliantlabs.io
+  scope: Namespaced
+  names:
+    kind: RangerJob
+    listKind: RangerJobList
+    plural: rangerjobs
+    singular: rangerjob
+    shortNames: [rj]
+    categories: [ranger]
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      subresources:
+        status: {}
+      additionalPrinterColumns:
+        - name: Job
+          type: string
+          description: The Ranger job's name.
+          jsonPath: .status.job.name
+        - name: Ready
+          type: string
+          jsonPath: .status.conditions[?(@.type=="Ready")].status
+        - name: Synced
+          type: string
+          jsonPath: .status.conditions[?(@.type=="Synced")].status
+        - name: Generation
+          type: integer
+          description: The job's current assignment generation.
+          jsonPath: .status.generation
+        - name: Live
+          type: integer
+          description: Live tasks.
+          jsonPath: .status.liveTasks
+        - name: Imbalance
+          type: number
+          jsonPath: .status.imbalance
+        - name: Age
+          type: date
+          jsonPath: .metadata.creationTimestamp
+      schema:
+        openAPIV3Schema:
+          type: object
+          description: >-
+            RangerJob declares one Ranger job and the API keys its workloads
+            use. The operator creates the job, keeps it equal to this spec
+            (changes made through the API are reverted) and writes each
+            credential's key to a Secret in this namespace.
+          required: [spec]
+          x-kubernetes-validations:
+            - rule: >-
+                has(self.spec.jobName) || (size(self.metadata.name) <= 63 &&
+                self.metadata.name.matches('^[a-z0-9]([a-z0-9-]*[a-z0-9])?$'))
+              message: >-
+                metadata.name is not a valid Ranger job name (at most 63
+                characters of a-z, 0-9 and '-'); set spec.jobName
+          properties:
+            apiVersion:
+              type: string
+            kind:
+              type: string
+            metadata:
+              type: object
+            spec:
+              type: object
+              description: >-
+                Mirrors the Ranger JobSpec. Unset fields take the server's
+                defaults.
+              x-kubernetes-validations:
+                - rule: >-
+                    has(self.jobName) == has(oldSelf.jobName) &&
+                    (!has(self.jobName) || self.jobName == oldSelf.jobName)
+                  message: jobName is immutable
+                - rule: >-
+                    has(self.operatorInstance) == has(oldSelf.operatorInstance) &&
+                    (!has(self.operatorInstance) || self.operatorInstance == oldSelf.operatorInstance)
+                  message: operatorInstance is immutable
+                - rule: >-
+                    has(self.jobNamespace) == has(oldSelf.jobNamespace) &&
+                    (!has(self.jobNamespace) || self.jobNamespace == oldSelf.jobNamespace)
+                  message: jobNamespace is immutable
+                - rule: >-
+                    has(self.hash) == has(oldSelf.hash) &&
+                    (!has(self.hash) || self.hash == oldSelf.hash)
+                  message: hash is fixed when the job is created (changing it moves every key)
+                - rule: >-
+                    has(self.consistency) == has(oldSelf.consistency) &&
+                    (!has(self.consistency) || self.consistency == oldSelf.consistency)
+                  message: consistency is fixed when the job is created
+                - rule: >-
+                    has(self.leaseDuration) == has(oldSelf.leaseDuration) &&
+                    (!has(self.leaseDuration) || self.leaseDuration == oldSelf.leaseDuration)
+                  message: leaseDuration is fixed when the job is created
+                - rule: >-
+                    !has(self.minReplicas) || !has(self.maxReplicas) ||
+                    self.minReplicas <= self.maxReplicas
+                  message: minReplicas must not exceed maxReplicas
+                - rule: >-
+                    !has(self.membershipSourceParams) ||
+                    (has(self.membershipSource) && self.membershipSource == 'kubernetes')
+                  message: membershipSourceParams needs membershipSource kubernetes
+                - rule: >-
+                    !has(self.leaseDuration) ||
+                    (has(self.consistency) && self.consistency == 'LEASED')
+                  message: leaseDuration needs consistency LEASED
+              properties:
+                operatorInstance:
+                  type: string
+                  description: >-
+                    The operator instance (ranger operator --instance) that
+                    reconciles this RangerJob. Unset: the first instance that
+                    allows claiming unassigned RangerJobs claims it.
+                    Immutable.
+                  minLength: 1
+                  maxLength: 40
+                  pattern: "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
+                jobName:
+                  type: string
+                  description: >-
+                    The Ranger job's name. Default: metadata.name. Immutable.
+                  minLength: 1
+                  maxLength: 63
+                  pattern: "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$"
+                jobNamespace:
+                  type: string
+                  description: >-
+                    The Ranger job's namespace. Default: metadata.namespace.
+                    Immutable. Honored only when the operator runs with
+                    --allow-job-namespace-override.
+                  minLength: 1
+                  maxLength: 63
+                  pattern: "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$"
+                description:
+                  type: string
+                  maxLength: 1024
+                balancer:
+                  type: string
+                  description: >-
+                    Rebalancing algorithm: weighted-move (default), uniform, or
+                    any balancer compiled into the server.
+                  maxLength: 253
+                balancerParams:
+                  type: object
+                  description: "Free-form parameters for the balancer, e.g. {move_churn: 0.09}."
+                  x-kubernetes-preserve-unknown-fields: true
+                hash:
+                  type: string
+                  description: >-
+                    How keys are hashed: XXH64_63 (default) or PREHASHED.
+                    Immutable.
+                  enum: [XXH64_63, PREHASHED]
+                minReplicas:
+                  type: integer
+                  format: int32
+                  description: Tasks per key, at least. Default 1.
+                  minimum: 1
+                  maximum: 255
+                maxReplicas:
+                  type: integer
+                  format: int32
+                  description: Tasks per key, at most. Default 1.
+                  minimum: 1
+                  maximum: 255
+                rebalanceInterval:
+                  type: string
+                  description: How often load-driven rebalancing runs, e.g. 30s.
+                  x-kubernetes-validations:
+                    - rule: duration(self) > duration('0s')
+                      message: must be a positive duration such as 30s
+                taskTTL:
+                  type: string
+                  description: >-
+                    A task that has not heartbeated for this long leaves the
+                    job, e.g. 15s.
+                  x-kubernetes-validations:
+                    - rule: duration(self) > duration('0s')
+                      message: must be a positive duration such as 15s
+                membershipSource:
+                  type: string
+                  description: >-
+                    Where the job's tasks come from: heartbeat (default; tasks
+                    run a Rangelet or ranger sidecar) or kubernetes (the ready
+                    endpoints of a Service in this namespace).
+                  enum: [heartbeat, kubernetes]
+                membershipSourceParams:
+                  type: object
+                  description: >-
+                    Parameters of the kubernetes membership source. The
+                    Service is always in this RangerJob's namespace.
+                  properties:
+                    service:
+                      type: string
+                      description: The Service whose endpoints are the tasks. Default metadata.name.
+                      maxLength: 63
+                      pattern: "^[a-z]([-a-z0-9]*[a-z0-9])?$"
+                    port:
+                      type: string
+                      description: >-
+                        Name of the Service port to use; may be omitted when
+                        the Service has one port.
+                      maxLength: 63
+                    addressType:
+                      type: string
+                      description: Which EndpointSlices to read on a dual-stack Service.
+                      enum: [IPv4, IPv6]
+                    managedBy:
+                      type: string
+                      description: >-
+                        The endpointslice.kubernetes.io/managed-by label a slice
+                        must carry. Default: Kubernetes' own controller; * for
+                        any.
+                      maxLength: 253
+                loadSource:
+                  type: string
+                  description: "Where load comes from: rangelet (default), router, prometheus or none."
+                  maxLength: 63
+                loadSourceParams:
+                  type: object
+                  description: Free-form parameters for the load source.
+                  x-kubernetes-preserve-unknown-fields: true
+                consistency:
+                  type: string
+                  description: EVENTUAL (default) or LEASED. Immutable.
+                  enum: [EVENTUAL, LEASED]
+                leaseDuration:
+                  type: string
+                  description: >-
+                    LEASED only: how long one heartbeat lets a task serve.
+                    Default 2/3 of taskTTL. Immutable.
+                  x-kubernetes-validations:
+                    - rule: duration(self) > duration('0s')
+                      message: must be a positive duration such as 10s
+                historyLimit:
+                  type: integer
+                  format: int32
+                  description: How many past generations to keep.
+                  minimum: 1
+                deletionPolicy:
+                  type: string
+                  description: >-
+                    What happens to the Ranger job when this RangerJob is
+                    deleted: Delete (default) deletes it; Retain leaves it
+                    running, no longer managed. Keys are revoked either way.
+                  enum: [Delete, Retain]
+                credentials:
+                  type: array
+                  description: >-
+                    Job-scoped API keys to mint. Each is written to its own
+                    Secret in this namespace, with the keys RANGER_API_KEY,
+                    RANGER_URL, RANGER_NAMESPACE and RANGER_JOB.
+                  maxItems: 8
+                  x-kubernetes-list-type: map
+                  x-kubernetes-list-map-keys: [secretName]
+                  items:
+                    type: object
+                    required: [role, secretName]
+                    properties:
+                      role:
+                        type: string
+                        description: >-
+                          dataplane (servers: heartbeat and deregister),
+                          routing (read-only routers) or proxy (routers that
+                          report load, e.g. ranger extproc).
+                        enum: [dataplane, routing, proxy]
+                      secretName:
+                        type: string
+                        description: The Secret to write; created and owned by this RangerJob.
+                        minLength: 1
+                        maxLength: 253
+                        pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$'
+                credentialRotationGrace:
+                  type: string
+                  description: >-
+                    How long a replaced key stays valid, so workloads can be
+                    restarted onto the new one. Default 0s: revoked at once.
+                  x-kubernetes-validations:
+                    - rule: duration(self) >= duration('0s')
+                      message: must be a duration such as 10m
+            status:
+              type: object
+              properties:
+                observedGeneration:
+                  type: integer
+                  format: int64
+                conditions:
+                  type: array
+                  x-kubernetes-list-type: map
+                  x-kubernetes-list-map-keys: [type]
+                  items:
+                    type: object
+                    required:
+                      [type, status, lastTransitionTime, reason, message]
+                    properties:
+                      type:
+                        type: string
+                        maxLength: 316
+                      status:
+                        type: string
+                        enum: ["True", "False", Unknown]
+                      observedGeneration:
+                        type: integer
+                        format: int64
+                        minimum: 0
+                      lastTransitionTime:
+                        type: string
+                        format: date-time
+                      reason:
+                        type: string
+                        maxLength: 1024
+                      message:
+                        type: string
+                        maxLength: 32768
+                job:
+                  type: object
+                  description: The Ranger job.
+                  required: [id, namespace, name]
+                  properties:
+                    id:
+                      type: string
+                    namespace:
+                      type: string
+                    name:
+                      type: string
+                generation:
+                  type: integer
+                  format: int64
+                  description: The job's current assignment generation.
+                leader:
+                  type: string
+                  description: The control-plane replica holding the job's lease.
+                tasks:
+                  type: integer
+                  format: int32
+                liveTasks:
+                  type: integer
+                  format: int32
+                imbalance:
+                  type: number
+                  description: Max over mean of load per capacity over live tasks.
+                credentials:
+                  type: array
+                  items:
+                    type: object
+                    required: [role, secretName, keyPrefix, mintedAt]
+                    properties:
+                      role:
+                        type: string
+                      secretName:
+                        type: string
+                      keyPrefix:
+                        type: string
+                        description: The key's public lookup prefix (ranger apikey list).
+                      mintedAt:
+                        type: string
+                        format: date-time
+                retiringKeys:
+                  type: array
+                  description: Replaced keys, revoked at revokeAfter.
+                  items:
+                    type: object
+                    required: [keyPrefix, secretName, revokeAfter]
+                    properties:
+                      keyPrefix:
+                        type: string
+                      secretName:
+                        type: string
+                      revokeAfter:
+                        type: string
+                        format: date-time
+                observedRotation:
+                  type: string
+                  description: The ranger.reliantlabs.io/rotate annotation value last acted on.
+                lastError:
+                  type: string

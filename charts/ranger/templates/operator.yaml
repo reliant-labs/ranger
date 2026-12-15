@@ -1,0 +1,232 @@
+{{- if .Values.operator.enabled }}
+{{- $op := .Values.operator }}
+{{- $namespaces := include "ranger.operator.namespaces" . }}
+{{- $leaseName := include "ranger.operator.leaseName" . }}
+{{- $instance := include "ranger.operator.instance" . }}
+{{- $policy := $op.policy }}
+{{- $loadSources := include "ranger.operator.policyLoadSources" . }}
+{{- if lt (int $policy.maxReplicas) 1 }}
+{{- fail "operator.policy.maxReplicas must be at least 1" }}
+{{- end }}
+{{- if and (gt (int $op.replicaCount) 1) (not $op.leaderElect) }}
+{{- fail "operator.replicaCount above 1 requires operator.leaderElect: two replicas without a Lease would both reconcile every RangerJob" }}
+{{- end }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "ranger.operator.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "ranger.operator.selectorLabels" . | nindent 4 }}
+{{- if $op.clusterWide }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ printf "%s:%s" .Release.Namespace (include "ranger.operator.fullname" .) }}
+  labels: {{- include "ranger.operator.selectorLabels" . | nindent 4 }}
+rules: {{- include "ranger.operator.rules" . | indent 2 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ printf "%s:%s" .Release.Namespace (include "ranger.operator.fullname" .) }}
+  labels: {{- include "ranger.operator.selectorLabels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ printf "%s:%s" .Release.Namespace (include "ranger.operator.fullname" .) }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "ranger.operator.fullname" . }}
+    namespace: {{ .Release.Namespace }}
+{{- else }}
+{{- range splitList "," $namespaces }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "ranger.operator.fullname" $ }}
+  namespace: {{ . }}
+  labels: {{- include "ranger.operator.selectorLabels" $ | nindent 4 }}
+rules: {{- include "ranger.operator.rules" $ | indent 2 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "ranger.operator.fullname" $ }}
+  namespace: {{ . }}
+  labels: {{- include "ranger.operator.selectorLabels" $ | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "ranger.operator.fullname" $ }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "ranger.operator.fullname" $ }}
+    namespace: {{ $.Release.Namespace }}
+{{- end }}
+{{- end }}
+{{- if $op.leaderElect }}
+---
+# The leader-election Lease, in the release namespace. RBAC cannot restrict
+# `create` by name (the object does not exist yet), so it is its own rule;
+# get and update are limited to the one Lease.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ printf "%s-lease" (include "ranger.operator.fullname" .) }}
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "ranger.operator.selectorLabels" . | nindent 4 }}
+rules:
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    verbs: [create]
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    resourceNames: [{{ $leaseName | quote }}]
+    verbs: [get, update]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ printf "%s-lease" (include "ranger.operator.fullname" .) }}
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "ranger.operator.selectorLabels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ printf "%s-lease" (include "ranger.operator.fullname" .) }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "ranger.operator.fullname" . }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "ranger.operator.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "ranger.operator.selectorLabels" . | nindent 4 }}
+spec:
+  replicas: {{ $op.replicaCount }}
+  {{- if $op.leaderElect }}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  {{- else }}
+  # No Lease to keep two operators apart, so a rollout must never run the old
+  # and the new pod together.
+  strategy:
+    type: Recreate
+  {{- end }}
+  selector:
+    matchLabels: {{- include "ranger.operator.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "ranger.operator.selectorLabels" . | nindent 8 }}
+    spec:
+      # The operator calls the Kubernetes API with this ServiceAccount.
+      serviceAccountName: {{ include "ranger.operator.fullname" . }}
+      automountServiceAccountToken: true
+      terminationGracePeriodSeconds: 30
+      securityContext: {{- include "ranger.podSecurityContext" . | nindent 8 }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels: {{- include "ranger.operator.selectorLabels" . | nindent 14 }}
+      containers:
+        - name: operator
+          image: {{ include "ranger.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: [operator]
+          securityContext: {{- include "ranger.securityContext" . | nindent 12 }}
+          ports:
+            - name: admin
+              containerPort: 9005
+          env:
+            - name: RANGER_URL
+              value: {{ default (printf "http://%s:%v" (include "ranger.fullname" .) .Values.service.port) $op.rangerURL | quote }}
+            {{- with $op.advertiseURL }}
+            - name: RANGER_OPERATOR_ADVERTISE_URL
+              value: {{ . | quote }}
+            {{- end }}
+            - name: RANGER_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ required "operator.apiKey.existingSecret is required when operator.enabled" $op.apiKey.existingSecret | quote }}
+                  key: {{ $op.apiKey.secretKey | quote }}
+            - name: RANGER_OPERATOR_NAMESPACES
+              value: {{ $namespaces | quote }}
+            - name: RANGER_OPERATOR_INSTANCE
+              value: {{ $instance | quote }}
+            - name: RANGER_OPERATOR_CLAIM_UNASSIGNED
+              value: {{ $op.claimUnassigned | quote }}
+            - name: RANGER_OPERATOR_POLICY_LOAD_SOURCES
+              value: {{ $loadSources | quote }}
+            - name: RANGER_OPERATOR_POLICY_MAX_REPLICAS
+              value: {{ $policy.maxReplicas | quote }}
+            - name: RANGER_OPERATOR_POLICY_MIN_REBALANCE_INTERVAL
+              value: {{ $policy.minRebalanceInterval | quote }}
+            - name: RANGER_OPERATOR_POLICY_MIN_TASK_TTL
+              value: {{ $policy.minTaskTTL | quote }}
+            - name: RANGER_OPERATOR_LEADER_ELECT
+              value: {{ $op.leaderElect | quote }}
+            - name: RANGER_OPERATOR_LEASE_NAME
+              value: {{ $leaseName | quote }}
+            - name: RANGER_OPERATOR_RESYNC_INTERVAL
+              value: {{ $op.resyncInterval | quote }}
+            - name: RANGER_OPERATOR_WORKERS
+              value: {{ $op.workers | quote }}
+            - name: RANGER_OPERATOR_ALLOW_JOB_NAMESPACE_OVERRIDE
+              value: {{ $op.allowJobNamespaceOverride | quote }}
+            - name: RANGER_OPERATOR_ADMIN_ADDR
+              value: ":9005"
+            - name: RANGER_OPERATOR_LOG_LEVEL
+              value: {{ $op.logLevel | quote }}
+            {{- with $op.otlpEndpoint }}
+            - name: RANGER_OPERATOR_OTLP_ENDPOINT
+              value: {{ . | quote }}
+            {{- end }}
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            {{- range $op.extraEnv }}
+            {{- if has .name (list "RANGER_URL" "RANGER_API_KEY" "RANGER_OPERATOR_NAMESPACES" "RANGER_OPERATOR_LEADER_ELECT" "RANGER_OPERATOR_LEASE_NAME" "RANGER_OPERATOR_INSTANCE" "RANGER_OPERATOR_CLAIM_UNASSIGNED" "RANGER_OPERATOR_POLICY_LOAD_SOURCES" "RANGER_OPERATOR_POLICY_MAX_REPLICAS" "RANGER_OPERATOR_POLICY_MIN_REBALANCE_INTERVAL" "RANGER_OPERATOR_POLICY_MIN_TASK_TTL" "RANGER_OPERATOR_ADMIN_ADDR" "POD_NAMESPACE" "POD_NAME") }}
+            {{- fail (printf "operator.extraEnv must not override %s" .name) }}
+            {{- end }}
+            - {{- toYaml . | nindent 14 }}
+            {{- end }}
+          resources: {{- toYaml $op.resources | nindent 12 }}
+          # Ready once the informers have synced, whether leading or standing by.
+          readinessProbe:
+            httpGet: { path: /readyz, port: admin }
+            periodSeconds: 2
+          livenessProbe:
+            httpGet: { path: /healthz, port: admin }
+            periodSeconds: 10
+{{- if and $op.podDisruptionBudget.enabled (ge (int $op.replicaCount) 2) }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "ranger.operator.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels: {{- include "ranger.operator.selectorLabels" . | nindent 6 }}
+{{- end }}
+{{- end }}

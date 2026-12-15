@@ -20,7 +20,7 @@ import (
 )
 
 // forge:section MockService
-// forge:hash=5cbc97ae5c221f1582db60b24b057fff2e2075f6b9a1a49f0b532d8fcf217ff8
+// forge:hash=67e5d78ba57b3394bda68353aece8393afae3e4fd63b7c732eccf8dc1aa37823
 
 // MockService is a test mock for the Service interface.
 //
@@ -33,9 +33,9 @@ type MockService struct {
 	contractkit.Recorder
 	CreateAPIKeyFunc            func(context.Context, CreateAPIKeyInput) (CreatedAPIKey, error)
 	ValidateAPIKeyFunc          func(context.Context, string) (Principal, error)
-	RevokeAPIKeyFunc            func(context.Context, string) error
+	RevokeAPIKeyFunc            func(context.Context, string, time.Time) error
 	TouchAPIKeyFunc             func(context.Context, string) error
-	ListAPIKeysFunc             func(context.Context) ([]APIKey, error)
+	ListAPIKeysFunc             func(context.Context, ListAPIKeysFilter) (APIKeyPage, error)
 	LatestAssignmentFunc        func(context.Context, string) (*sharedv1.Assignment, AssignmentMeta, error)
 	GetAssignmentFunc           func(context.Context, string, uint64) (*sharedv1.Assignment, AssignmentMeta, error)
 	LatestGenerationFunc        func(context.Context, string) (uint64, error)
@@ -50,6 +50,7 @@ type MockService struct {
 	ResolveJobFunc              func(context.Context, string, string) (Job, error)
 	GetJobFunc                  func(context.Context, string) (Job, error)
 	ListJobsFunc                func(context.Context) ([]Job, error)
+	AllowJobAdoptionFunc        func(context.Context, string, string, string) (Job, error)
 	AcquireLeaseFunc            func(context.Context, string, string, time.Duration) (Lease, bool, error)
 	LeaseCandidatesFunc         func(context.Context, string) ([]string, error)
 	ReleaseLeaseFunc            func(context.Context, Lease) (bool, error)
@@ -87,10 +88,10 @@ func (m *MockService) ValidateAPIKey(ctx context.Context, key string) (Principal
 }
 
 // RevokeAPIKey records the call and delegates to RevokeAPIKeyFunc when set.
-func (m *MockService) RevokeAPIKey(ctx context.Context, prefix string) error {
-	m.Recorder.Record("RevokeAPIKey", ctx, prefix)
+func (m *MockService) RevokeAPIKey(ctx context.Context, prefix string, at time.Time) error {
+	m.Recorder.Record("RevokeAPIKey", ctx, prefix, at)
 	if m.RevokeAPIKeyFunc != nil {
-		return m.RevokeAPIKeyFunc(ctx, prefix)
+		return m.RevokeAPIKeyFunc(ctx, prefix, at)
 	}
 	return contractkit.MockNotSet("MockService", "RevokeAPIKey")
 }
@@ -105,12 +106,12 @@ func (m *MockService) TouchAPIKey(ctx context.Context, prefix string) error {
 }
 
 // ListAPIKeys records the call and delegates to ListAPIKeysFunc when set.
-func (m *MockService) ListAPIKeys(ctx context.Context) ([]APIKey, error) {
-	m.Recorder.Record("ListAPIKeys", ctx)
+func (m *MockService) ListAPIKeys(ctx context.Context, f ListAPIKeysFilter) (APIKeyPage, error) {
+	m.Recorder.Record("ListAPIKeys", ctx, f)
 	if m.ListAPIKeysFunc != nil {
-		return m.ListAPIKeysFunc(ctx)
+		return m.ListAPIKeysFunc(ctx, f)
 	}
-	return nil, contractkit.MockNotSet("MockService", "ListAPIKeys")
+	return APIKeyPage{}, contractkit.MockNotSet("MockService", "ListAPIKeys")
 }
 
 // LatestAssignment records the call and delegates to LatestAssignmentFunc when set.
@@ -237,6 +238,15 @@ func (m *MockService) ListJobs(ctx context.Context) ([]Job, error) {
 		return m.ListJobsFunc(ctx)
 	}
 	return nil, contractkit.MockNotSet("MockService", "ListJobs")
+}
+
+// AllowJobAdoption records the call and delegates to AllowJobAdoptionFunc when set.
+func (m *MockService) AllowJobAdoption(ctx context.Context, namespace string, name string, rangerJobUID string) (Job, error) {
+	m.Recorder.Record("AllowJobAdoption", ctx, namespace, name, rangerJobUID)
+	if m.AllowJobAdoptionFunc != nil {
+		return m.AllowJobAdoptionFunc(ctx, namespace, name, rangerJobUID)
+	}
+	return Job{}, contractkit.MockNotSet("MockService", "AllowJobAdoption")
 }
 
 // AcquireLease records the call and delegates to AcquireLeaseFunc when set.
@@ -428,6 +438,7 @@ func (m *MockService) ValidateAPIKeyCalls() []MockServiceValidateAPIKeyCall {
 type MockServiceRevokeAPIKeyCall struct {
 	Ctx    context.Context
 	Prefix string
+	At     time.Time
 }
 
 // RevokeAPIKeyCalls returns every recorded RevokeAPIKey call, oldest first, with
@@ -438,6 +449,7 @@ func (m *MockService) RevokeAPIKeyCalls() []MockServiceRevokeAPIKeyCall {
 		var r MockServiceRevokeAPIKeyCall
 		r.Ctx, _ = c.Args[0].(context.Context)
 		r.Prefix, _ = c.Args[1].(string)
+		r.At, _ = c.Args[2].(time.Time)
 		out = append(out, r)
 	}
 	return out
@@ -467,6 +479,7 @@ func (m *MockService) TouchAPIKeyCalls() []MockServiceTouchAPIKeyCall {
 // field per parameter.
 type MockServiceListAPIKeysCall struct {
 	Ctx context.Context
+	F   ListAPIKeysFilter
 }
 
 // ListAPIKeysCalls returns every recorded ListAPIKeys call, oldest first, with
@@ -476,6 +489,7 @@ func (m *MockService) ListAPIKeysCalls() []MockServiceListAPIKeysCall {
 	for _, c := range m.Recorder.Calls("ListAPIKeys") {
 		var r MockServiceListAPIKeysCall
 		r.Ctx, _ = c.Args[0].(context.Context)
+		r.F, _ = c.Args[1].(ListAPIKeysFilter)
 		out = append(out, r)
 	}
 	return out
@@ -776,6 +790,30 @@ func (m *MockService) ListJobsCalls() []MockServiceListJobsCall {
 	for _, c := range m.Recorder.Calls("ListJobs") {
 		var r MockServiceListJobsCall
 		r.Ctx, _ = c.Args[0].(context.Context)
+		out = append(out, r)
+	}
+	return out
+}
+
+// MockServiceAllowJobAdoptionCall is one recorded call of MockService.AllowJobAdoption, one
+// field per parameter.
+type MockServiceAllowJobAdoptionCall struct {
+	Ctx          context.Context
+	Namespace    string
+	Name         string
+	RangerJobUID string
+}
+
+// AllowJobAdoptionCalls returns every recorded AllowJobAdoption call, oldest first, with
+// its arguments typed. It reads the same log as Calls("AllowJobAdoption").
+func (m *MockService) AllowJobAdoptionCalls() []MockServiceAllowJobAdoptionCall {
+	var out []MockServiceAllowJobAdoptionCall
+	for _, c := range m.Recorder.Calls("AllowJobAdoption") {
+		var r MockServiceAllowJobAdoptionCall
+		r.Ctx, _ = c.Args[0].(context.Context)
+		r.Namespace, _ = c.Args[1].(string)
+		r.Name, _ = c.Args[2].(string)
+		r.RangerJobUID, _ = c.Args[3].(string)
 		out = append(out, r)
 	}
 	return out

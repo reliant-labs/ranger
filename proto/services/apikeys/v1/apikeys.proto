@@ -1,0 +1,161 @@
+syntax = "proto3";
+
+package services.apikeys.v1;
+
+import "buf/validate/validate.proto";
+import "forge/v1/forge.proto";
+import "google/protobuf/timestamp.proto";
+import "shared/v1/types.proto";
+
+option go_package = "github.com/reliant-labs/ranger/gen/services/apikeys/v1;apikeysv1";
+
+// APIKeysService mints, lists and revokes API keys over the API, for
+// automation that holds an admin key (the Kubernetes operator,
+// docs/design/operator.md). Every call requires the admin role.
+//
+// It cannot mint admin keys: those are created only with database access
+// (`ranger apikey create --role admin`), so revoking a leaked admin key ends
+// its holder's admin access. Everything a key mints records it in created_by.
+service APIKeysService {
+  option (forge.v1.service) = {
+    name: "APIKeysService"
+    version: "1.0.0"
+    description: "Mint, list and revoke scoped API keys"
+  };
+
+  // CreateAPIKey mints a dataplane, routing or proxy key, optionally scoped
+  // to one job, and returns its secret once. The admin role is refused.
+  // forge:custom
+  rpc CreateAPIKey(CreateAPIKeyRequest) returns (CreateAPIKeyResponse) {
+    option (forge.v1.method) = {
+      auth_required: true
+      activity: {none: "the key row itself is the record: created_at and created_by (the minting credential), shown by ListAPIKeys and `ranger apikey list`, plus an audit log line"}
+    };
+  }
+
+  // ListAPIKeys lists keys, oldest first, never their secrets, one page at
+  // a time (page_size, page_token). There is no cap on the total: walk the
+  // pages.
+  // forge:custom
+  rpc ListAPIKeys(ListAPIKeysRequest) returns (ListAPIKeysResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+    option (forge.v1.method) = {auth_required: true};
+  }
+
+  // RevokeAPIKey revokes the key with the given lookup prefix, effective
+  // immediately, or at a future time (`at`: the key's expiry becomes the
+  // earlier of its own and `at`). Revoking a revoked key succeeds; an
+  // unknown prefix is NotFound.
+  // forge:custom
+  rpc RevokeAPIKey(RevokeAPIKeyRequest) returns (RevokeAPIKeyResponse) {
+    option idempotency_level = IDEMPOTENT;
+    option (forge.v1.method) = {
+      auth_required: true
+      activity: {none: "the key row itself is the record: revoked_at, shown by ListAPIKeys and `ranger apikey list`, plus an audit log line naming who revoked it"}
+    };
+  }
+}
+
+// APIKeyRole is what a key may do (SECURITY.md, Roles).
+enum APIKeyRole {
+  API_KEY_ROLE_UNSPECIFIED = 0;
+  // Everything. Never minted through this API.
+  API_KEY_ROLE_ADMIN = 1;
+  // Act as a task of the job (Heartbeat, Deregister) plus the reads.
+  API_KEY_ROLE_DATAPLANE = 2;
+  // Read-only: assignments and job status.
+  API_KEY_ROLE_ROUTING = 3;
+  // Routing plus LoadService.ReportLoad.
+  API_KEY_ROLE_PROXY = 4;
+}
+
+// APIKey is a key's metadata. The secret is never readable after creation.
+message APIKey {
+  // The key's lookup prefix: its public identifier (logs, revocation).
+  string prefix = 1;
+  string name = 2;
+  APIKeyRole role = 3;
+  // The job the key is scoped to; unset for a key valid for every job. A
+  // scoped key whose job was deleted keeps its job_id and has no job.
+  string job_id = 4;
+  shared.v1.JobRef job = 5;
+  google.protobuf.Timestamp created_at = 6;
+  // Unset: never expires.
+  google.protobuf.Timestamp expires_at = 7;
+  // Set once revoked.
+  google.protobuf.Timestamp revoked_at = 8;
+  // To within about a minute; unset if never used.
+  google.protobuf.Timestamp last_used_at = 9;
+  // Who minted it: "cli" for `ranger apikey create`, "apikey:<name>/<prefix>"
+  // for an API key, "jwt:<subject>" for a token. Empty for keys minted
+  // before this was recorded.
+  string created_by = 10;
+}
+
+message CreateAPIKeyRequest {
+  // A label for the key, e.g. who holds it.
+  string name = 1 [
+    (buf.validate.field).string.min_len = 1,
+    (buf.validate.field).string.max_len = 512
+  ];
+  // dataplane, routing or proxy. admin is refused.
+  APIKeyRole role = 2 [(buf.validate.field).enum = {
+    defined_only: true
+    not_in: [0]
+  }];
+  // Scope the key to one job, by name or by id. Unset: valid for every job.
+  // An id pins the key to that incarnation of the job: a job deleted and
+  // recreated under its name has a new id, which is NotFound here.
+  oneof scope {
+    shared.v1.JobRef job = 3;
+    string job_id = 5 [(buf.validate.field).string = {
+      min_len: 1
+      max_len: 64
+    }];
+  }
+  // Unset: never expires. Must be in the future.
+  google.protobuf.Timestamp expires_at = 4;
+}
+
+message CreateAPIKeyResponse {
+  APIKey api_key = 1;
+  // The secret, returned exactly once. Store it now.
+  string key = 2;
+}
+
+message ListAPIKeysRequest {
+  // Only keys whose name starts with this.
+  optional string name_prefix = 1 [(buf.validate.field).string.max_len = 512];
+  // Include revoked keys (default: only unrevoked ones; expired keys are
+  // always included, with their expires_at).
+  optional bool include_revoked = 2;
+  // Keys per page: default 100, at most 1000.
+  int32 page_size = 3 [(buf.validate.field).int32 = {
+    gte: 0
+    lte: 1000
+  }];
+  // next_page_token of the previous page; empty for the first. Pages are in
+  // (created_at, prefix) order and keyed on the last key returned, so keys
+  // revoked between pages never make a later page skip one.
+  string page_token = 4 [(buf.validate.field).string.max_len = 256];
+}
+
+message ListAPIKeysResponse {
+  repeated APIKey api_keys = 1;
+  // Empty on the last page.
+  string next_page_token = 2;
+}
+
+message RevokeAPIKeyRequest {
+  string prefix = 1 [
+    (buf.validate.field).string.min_len = 1,
+    (buf.validate.field).string.max_len = 64
+  ];
+  // Revoke at this time instead of now: the key's expires_at becomes the
+  // earlier of its own and this (a key never lives longer for it). Must not
+  // be in the past. The operator uses it for a rotation's grace period, so
+  // the replaced key dies server-side whatever happens to the operator.
+  google.protobuf.Timestamp at = 2;
+}
+
+message RevokeAPIKeyResponse {}

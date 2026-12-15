@@ -2,6 +2,7 @@ package store_test
 
 import (
 	"errors"
+	"maps"
 	"testing"
 	"time"
 
@@ -99,5 +100,29 @@ func TestParseJobRef(t *testing.T) {
 		if (err != nil) != tt.bad || ns != tt.ns || name != tt.name {
 			t.Errorf("ParseJobRef(%q) = %q, %q, %v", tt.in, ns, name, err)
 		}
+	}
+}
+
+// TestJobLabelsAreRead: every job read carries the job's labels, since
+// GetJobStatus (through ResolveJob) is how the Kubernetes operator learns
+// which RangerJob owns a job (docs/design/operator.md, Decision 3).
+func TestJobLabelsAreRead(t *testing.T) {
+	h := newHarness(t)
+	id := h.seedJob(t, "shop", "cart", "")
+	bare := h.seedJob(t, "shop", "bare", "")
+	h.exec(t, `UPDATE jobs SET labels = '{"ranger.reliantlabs.io/owner-uid":"u-1","team":"cart"}' WHERE id = $1`, id)
+
+	want := map[string]string{"ranger.reliantlabs.io/owner-uid": "u-1", "team": "cart"}
+	byName, err := h.st.ResolveJob(h.ctx, "shop", "cart")
+	if err != nil || !maps.Equal(byName.Labels, want) {
+		t.Fatalf("ResolveJob labels = %v, %v; want %v", byName.Labels, err, want)
+	}
+	byID, err := h.st.GetJob(h.ctx, id)
+	if err != nil || !maps.Equal(byID.Labels, want) {
+		t.Fatalf("GetJob labels = %v, %v; want %v", byID.Labels, err, want)
+	}
+	unlabelled, err := h.st.GetJob(h.ctx, bare)
+	if err != nil || len(unlabelled.Labels) != 0 {
+		t.Fatalf("unlabelled job: labels = %v, %v", unlabelled.Labels, err)
 	}
 }

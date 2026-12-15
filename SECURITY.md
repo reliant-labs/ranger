@@ -58,18 +58,29 @@ to it.
 
 ### Roles
 
-| Role        | May call                                                                                                                                                     | Scope                           |
-| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------- |
-| `admin`     | everything: job CRUD (`CreateJob`, `UpdateJob`, `DeleteJob`, `GetJob`, `ListJobs`), `RequestRebalance`, and every call below, with task incarnations visible | every job                       |
-| `dataplane` | `Heartbeat` and `Deregister` (act as a task of the job), plus the read calls below                                                                           | one job (`--job`), or every job |
-| `routing`   | read-only: `GetAssignment`, `WatchAssignment`, `ListGenerations`, `GetJobStatus`                                                                             | one job (`--job`), or every job |
-| `proxy`     | the `routing` calls plus `ReportLoad` (the load a router sent, for jobs on the `router` load source); never `Heartbeat` or `Deregister`                      | one job (`--job`), or every job |
+| Role        | May call                                                                                                                                                                                                                                               | Scope                           |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------- |
+| `admin`     | everything: job CRUD (`CreateJob`, `UpdateJob`, `DeleteJob`, `GetJob`, `ListJobs`), `RequestRebalance`, minting, listing and revoking `dataplane`, `routing` and `proxy` keys (`APIKeysService`), and every call below, with task incarnations visible | every job                       |
+| `dataplane` | `Heartbeat` and `Deregister` (act as a task of the job), plus the read calls below                                                                                                                                                                     | one job (`--job`), or every job |
+| `routing`   | read-only: `GetAssignment`, `WatchAssignment`, `ListGenerations`, `GetJobStatus`                                                                                                                                                                       | one job (`--job`), or every job |
+| `proxy`     | the `routing` calls plus `ReportLoad` (the load a router sent, for jobs on the `router` load source); never `Heartbeat` or `Deregister`                                                                                                                | one job (`--job`), or every job |
 
 Give each process the least role it needs: a client that only routes keys
 (a router) gets a `routing` key, or a `proxy` key when it also reports the load
 it routes (`ranger extproc`, `routing.Config.ReportLoad`); a server process that joins a job gets a
 `dataplane` key scoped to that job; `admin` keys belong to operators and
 automation that manage jobs.
+
+**Admin keys are minted only with database access.** `APIKeysService`
+(`CreateAPIKey`, `ListAPIKeys`, `RevokeAPIKey`) lets an admin mint
+`dataplane`, `routing` and `proxy` keys over the API and refuses the `admin`
+role, so an admin credential cannot create another: revoking a leaked admin
+key (`ranger apikey revoke`) ends its holder's admin access, and `ranger
+apikey create --role admin`, which needs `DATABASE_URL`, stays the only way
+to make one. Every key records who minted it (`created_by`: `cli`, or
+`apikey:<name>/<prefix>` / `jwt:<subject>` for the API), shown by `ranger
+apikey list` and `ListAPIKeys`, so after a credential leaks everything it
+minted can be found and revoked.
 
 ### What a key cannot protect against
 
@@ -221,6 +232,76 @@ true`). Do not add the header as an OverrideHost source.
   (`--drain-allow-remote` opens it, e.g. for a kubelet `httpGet` hook; then
   restrict the port with a NetworkPolicy), since anyone who can call it can
   drain the task.
+
+### Kubernetes operator (`ranger operator`)
+
+The operator ([design](docs/design/operator.md)) turns `RangerJob` resources
+into Ranger jobs and job-scoped keys delivered as Secrets.
+
+- **It holds an admin key.** It calls the public API with an admin key from a
+  Secret (`RANGER_API_KEY`, environment only), never the database. Whoever can
+  read that Secret, exec into the operator's pods or change its Deployment is
+  a Ranger admin. Keep the operator in its own namespace, and its key out of
+  every namespace it watches.
+- **Who may create `RangerJob`s administers that namespace's jobs.** Anyone
+  with `create` on `rangerjobs` in a watched namespace can create, change and
+  delete the Ranger jobs of the Ranger namespace of the same name, and obtain
+  `dataplane`, `routing` and `proxy` keys scoped to them. That is a Ranger
+  privilege, not a Kubernetes one: it is more than `create` on Secrets (which
+  grants nothing in Ranger), and it is granted to whoever holds `create` on
+  `rangerjobs`, so give that verb only to the people you would give those
+  jobs' keys. The Kubernetes namespace is the tenancy boundary: a `RangerJob`
+  manages only the Ranger job of its own namespace (`spec.jobNamespace` is
+  honored only with `--allow-job-namespace-override`), its `kubernetes`
+  membership can only name a Service in its own namespace, and it cannot mint
+  `admin` keys.
+- **Mind the `default` namespace.** Jobs created with the CLI or the API
+  without a namespace live in Ranger's `default` namespace, which maps to the
+  Kubernetes `default` namespace. If the operator watches it, everyone who may
+  create `RangerJob`s there can create jobs next to those. They cannot take
+  the existing ones over (below), but prefer not to watch `default`, and keep
+  `create` on `rangerjobs` there to administrators.
+- **It never takes over a job without both sides' consent.** A job it did not
+  create is adopted only when the `RangerJob` carries
+  `ranger.reliantlabs.io/adopt: "true"` **and** a Ranger admin has labelled the
+  job `ranger.reliantlabs.io/adoptable-by: <that RangerJob's UID>` (`ranger job
+allow-adoption <namespace>/<name> --rangerjob-uid <uid>`). The UID names one
+  resource that already exists, so the consent cannot be claimed by a later
+  resource of the same name. A job another `RangerJob` owns
+  (`ranger.reliantlabs.io/owner-uid`) is never touched: every job write the
+  operator makes is conditional on that label (`expected_labels`), checked in
+  the same transaction as the write. A `RangerJob` that loses ownership of its
+  job has the keys it minted for it revoked.
+- **The operator bounds what a `RangerJob` may ask for.** Its policy
+  (`operator.policy.*`) limits the load sources a job may use (`prometheus`,
+  which sends a free-form PromQL query from the server to a shared
+  Prometheus, is off unless listed), the replicas per key, and the shortest
+  rebalance interval and task TTL; a spec outside it is refused
+  (`PolicyViolation`). The server's own limits apply on top.
+- **Minted keys live only in their Secret.** The operator never logs a key or
+  puts one in an event or status (only its public prefix). It writes keys only
+  to Secrets it creates (with a controller owner reference to the
+  `RangerJob`), refuses to overwrite a Secret it did not create, and revokes a
+  key when its Secret is deleted, its credential leaves the spec, the
+  `RangerJob` is deleted, or on rotation (`ranger.reliantlabs.io/rotate`;
+  `credentialRotationGrace` keeps the old key valid for a restart window,
+  default none, enforced by Ranger as the old key's expiry). A key whose
+  Secret cannot be written is revoked at once, and keys no Secret holds are
+  swept, so a failing write never accumulates valid keys.
+- **Several operators.** Each operator has an instance name; a `RangerJob` is
+  reconciled by the instance it names (`spec.operatorInstance`) or, when it
+  names none, by the first instance that claims it with its finalizer. Two
+  operators never act on one resource.
+- **Labels are visible to admins only.** `GetJobStatus` returns a job's
+  labels (which carry the owning resource's namespace and UID) to admin
+  callers only. The operator's HTTP client, and the Go SDK's default one,
+  refuse redirects, so an API key is never sent on to another host.
+- **RBAC.** Namespace-scoped by default: in each watched namespace, `rangerjobs`
+  (and `/status`, `/finalizers`), `secrets` (get, list, watch, create, update,
+  delete) and `events`; a Lease in its own namespace. Kubernetes cannot narrow
+  Secret access by label, so the operator can read every Secret in the
+  namespaces it watches; cluster-wide (`operator.clusterWide`) means every
+  Secret in the cluster and is opt-in.
 
 ## Scope
 

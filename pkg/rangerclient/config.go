@@ -81,8 +81,10 @@ type Config struct {
 	APIKey string
 	// HTTPClient carries every call. Nil uses a client with no overall
 	// timeout (assignment watches are long-lived streams), so bound unary
-	// calls with contexts, not with http.Client.Timeout. Supply one to set
-	// TLS, proxies or HTTP/2 keepalives.
+	// calls with contexts, not with http.Client.Timeout. The default client
+	// never follows a redirect, so the API key cannot be sent to wherever a
+	// 3xx points. Supply one to set TLS, proxies or HTTP/2 keepalives; its
+	// redirect policy is then yours.
 	HTTPClient *http.Client
 	// Job is the sharded application to watch or serve.
 	Job Job

@@ -35,7 +35,7 @@ const DefaultReadMaxBytes = 64 << 20
 type Settings struct {
 	Target     string
 	APIKey     string
-	HTTPClient *http.Client // nil: a client with no overall timeout
+	HTTPClient *http.Client // nil: a client with no overall timeout that never follows redirects
 	// ReadMaxBytes 0 means DefaultReadMaxBytes; negative means unlimited.
 	ReadMaxBytes int
 	Namespace    string
@@ -67,7 +67,12 @@ func New(o Settings) *Conn {
 	hc := o.HTTPClient
 	if hc == nil {
 		// forge:lint-disable-next-line forge-tracing-raw-http-client: a public SDK must not impose forge's observe/OpenTelemetry stack; applications that want traces pass their own HTTPClient
-		hc = &http.Client{}
+		// It never follows a redirect: the API key is a request header, and a
+		// 307/308 (or a 301/302 on the same domain) would carry it to
+		// wherever the response points. Ranger's server never redirects an
+		// RPC, so a redirect is a misconfigured or hostile path, and the
+		// 3xx response surfaces as the call's error.
+		hc = &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	}
 	label := JobLabel(o.Namespace, o.Name)
 	log := o.Logger

@@ -811,3 +811,156 @@ message SidecarConfig {
     description: "Let /drain on the health listener be called from outside the pod. Off by default: only loopback (and the pod's own IP) may drain. Needed for a kubelet httpGet preStop hook, which calls from the node; then restrict the health port with a NetworkPolicy."
   }];
 }
+
+// OperatorConfig is `ranger operator`'s own surface: the Kubernetes operator
+// that reconciles RangerJob custom resources into Ranger jobs and API keys
+// delivered as Secrets (docs/design/operator.md). It is loaded only by that
+// command: the operator calls the public API with an admin key and never sees
+// the server's database credentials.
+message OperatorConfig {
+  option (forge.v1.binary_config) = {
+    binary: "ranger"
+    command: ["operator"]
+  };
+
+  string ranger_url = 1 [(forge.v1.config) = {
+    env_var: "RANGER_URL"
+    flag: "ranger"
+    required: true
+    description: "Base URL of the Ranger control plane the operator manages jobs and keys on."
+  }];
+
+  string api_key = 2 [(forge.v1.config) = {
+    env_var: "RANGER_API_KEY"
+    sensitive: true
+    required: true
+    description: "Admin API key for the control plane. Environment only, by design."
+  }];
+
+  string advertise_url = 3 [(forge.v1.config) = {
+    env_var: "RANGER_OPERATOR_ADVERTISE_URL"
+    flag: "advertise-url"
+    description: "Control plane URL written into credential Secrets as RANGER_URL, for the applications that read them. Empty means --ranger."
+  }];
+
+  string namespaces = 4 [(forge.v1.config) = {
+    env_var: "RANGER_OPERATOR_NAMESPACES"
+    flag: "namespaces"
+    description: "Comma-separated namespaces whose RangerJobs the operator reconciles, or * for every namespace. Empty means the operator's own namespace (--lease-namespace)."
+  }];
+
+  bool leader_elect = 5 [(forge.v1.config) = {
+    env_var: "RANGER_OPERATOR_LEADER_ELECT"
+    flag: "leader-elect"
+    default_value: "true"
+    description: "Hold a coordination.k8s.io Lease in the operator's namespace before reconciling, so one replica works at a time."
+  }];
+
+  string lease_name = 6 [(forge.v1.config) = {
+    env_var: "RANGER_OPERATOR_LEASE_NAME"
+    flag: "lease-name"
+    default_value: "ranger-operator"
+    description: "Name of the leader-election Lease."
+  }];
+
+  string lease_namespace = 7 [(forge.v1.config) = {
+    env_var: "POD_NAMESPACE"
+    flag: "lease-namespace"
+    description: "The operator's own namespace: where its Lease lives, and the namespace watched when --namespaces is empty. Set from the downward API in a pod."
+  }];
+
+  string identity = 8 [(forge.v1.config) = {
+    env_var: "POD_NAME"
+    flag: "identity"
+    description: "This replica's leader-election identity. Defaults to POD_NAME, then the hostname."
+  }];
+
+  google.protobuf.Duration resync_interval = 9 [(forge.v1.config) = {
+    env_var: "RANGER_OPERATOR_RESYNC_INTERVAL"
+    flag: "resync-interval"
+    default_value: "30s"
+    description: "How often each RangerJob is compared with its Ranger job (Ranger has no watch for job specs): the bound on how long an out-of-band change lasts and how stale status may be. At least 5s."
+  }];
+
+  int32 workers = 10 [(forge.v1.config) = {
+    env_var: "RANGER_OPERATOR_WORKERS"
+    flag: "workers"
+    default_value: "4"
+    description: "Concurrent reconciles, 1 to 64. One RangerJob is never reconciled twice at once."
+  }];
+
+  bool allow_job_namespace_override = 11 [(forge.v1.config) = {
+    env_var: "RANGER_OPERATOR_ALLOW_JOB_NAMESPACE_OVERRIDE"
+    flag: "allow-job-namespace-override"
+    default_value: "false"
+    description: "Honor spec.jobNamespace, letting a RangerJob manage a Ranger job outside the Ranger namespace named like its Kubernetes namespace. Off by default: the Kubernetes namespace is the tenancy boundary."
+  }];
+
+  string admin_addr = 12 [(forge.v1.config) = {
+    env_var: "RANGER_OPERATOR_ADMIN_ADDR"
+    flag: "admin-addr"
+    default_value: ":9005"
+    description: "Address of the HTTP admin listener: /healthz, /readyz and /metrics. Empty disables it."
+  }];
+
+  string kubeconfig = 13 [(forge.v1.config) = {
+    env_var: "RANGER_KUBECONFIG"
+    flag: "kubeconfig"
+    description: "Kubeconfig file, for development outside a cluster. Empty uses the in-cluster ServiceAccount ($KUBECONFIG is not read)."
+  }];
+
+  string log_level = 14 [(forge.v1.config) = {
+    env_var: "RANGER_OPERATOR_LOG_LEVEL"
+    flag: "log-level"
+    default_value: "info"
+    description: "Log level (debug, info, warn, error)."
+  }];
+
+  string otlp_endpoint = 15 [(forge.v1.config) = {
+    env_var: "RANGER_OPERATOR_OTLP_ENDPOINT"
+    flag: "otlp-endpoint"
+    description: "OTLP endpoint for traces and metrics; empty exports nothing (the admin listener's /metrics still serves)."
+  }];
+
+  string instance = 16 [(forge.v1.config) = {
+    env_var: "RANGER_OPERATOR_INSTANCE"
+    flag: "instance"
+    default_value: "default"
+    description: "This operator's instance name (a DNS label of at most 40 characters). It reconciles RangerJobs whose spec.operatorInstance names it, and claims unassigned ones with --claim-unassigned. It is part of the finalizer, key names and Secret labels, so two operators over one namespace never fight (docs/design/operator.md, M4)."
+  }];
+
+  bool claim_unassigned = 17 [(forge.v1.config) = {
+    env_var: "RANGER_OPERATOR_CLAIM_UNASSIGNED"
+    flag: "claim-unassigned"
+    default_value: "true"
+    description: "Claim RangerJobs that name no operatorInstance, unless another instance claimed them first (its finalizer is on the resource)."
+  }];
+
+  string policy_load_sources = 18 [(forge.v1.config) = {
+    env_var: "RANGER_OPERATOR_POLICY_LOAD_SOURCES"
+    flag: "policy-load-sources"
+    default_value: "rangelet,router,none"
+    description: "Comma-separated load sources a RangerJob may use. prometheus is off by default: it sends a free-form PromQL query to a shared Prometheus. A RangerJob outside the policy is refused (PolicyViolation)."
+  }];
+
+  int32 policy_max_replicas = 19 [(forge.v1.config) = {
+    env_var: "RANGER_OPERATOR_POLICY_MAX_REPLICAS"
+    flag: "policy-max-replicas"
+    default_value: "4"
+    description: "The largest minReplicas or maxReplicas a RangerJob may ask for."
+  }];
+
+  google.protobuf.Duration policy_min_rebalance_interval = 20 [(forge.v1.config) = {
+    env_var: "RANGER_OPERATOR_POLICY_MIN_REBALANCE_INTERVAL"
+    flag: "policy-min-rebalance-interval"
+    default_value: "10s"
+    description: "The shortest rebalanceInterval a RangerJob may ask for."
+  }];
+
+  google.protobuf.Duration policy_min_task_ttl = 21 [(forge.v1.config) = {
+    env_var: "RANGER_OPERATOR_POLICY_MIN_TASK_TTL"
+    flag: "policy-min-task-ttl"
+    default_value: "5s"
+    description: "The shortest taskTTL a RangerJob may ask for."
+  }];
+}

@@ -43,6 +43,7 @@ tokens (cannot express load-driven split/merge).
 ```
                  ┌──────────────────────── ranger server (N replicas) ───────────────────────┐
   admin/CLI ───► │ JobsService        (job CRUD: JobSpec)                                     │
+                 │ APIKeysService     (mint / list / revoke scoped keys; admin only)          │
                  │ TasksService       (Heartbeat: membership + per-range load reports)        │
   Rangelet ────► │ AssignmentsService (GetAssignment, WatchAssignment server-stream)          │
   Router ───────► │                                                                            │
@@ -172,18 +173,34 @@ tokens (cannot express load-driven split/merge).
   `router` load source with a `proxy` key. `ranger sidecar` is a heartbeat-only
   Rangelet for an unmodified app: membership, readiness gating and drain. It
   refuses LEASED jobs, because exclusivity needs the app's own `Owns` checks.
+- **Kubernetes operator** (`internal/operator`; [operator.md](operator.md)).
+  `ranger operator` reconciles `RangerJob` custom resources
+  (`ranger.reliantlabs.io/v1alpha1`) into Ranger jobs, and mints job-scoped
+  `dataplane`, `routing` and `proxy` keys into Secrets in the resource's
+  namespace. It is a client of the public API with an admin key — never the
+  database — so every write goes through the same validation and
+  authorization as a human admin's, and the server stays Kubernetes-optional.
+  Level-based: the resource is the source of truth, and an out-of-band change
+  to the job is reverted at the next resync. Jobs it creates carry
+  `ranger.reliantlabs.io/owner-uid` (`Job.labels`); it never touches a job
+  another resource owns and adopts an unowned one only when annotated to.
+  Deleting the resource deletes the job (`deletionPolicy: Delete`, the
+  default) or releases it (`Retain`), and revokes its keys either way. Built
+  on client-go's dynamic client, informers and work queue, with its own
+  Lease-based leader election; controller-runtime (+19.5 MB) and forge's
+  operator scaffold (which joins `ranger server`) were rejected.
 
 ## Data model (Postgres)
 
 | Table                 | Purpose                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `jobs`                | forge entity. `namespace`, `name` (unique together), `spec JSONB` (`JobSpec`), managed timestamps. Deleting a job deletes it (no soft delete) and cascades to its tasks, load reports, assignments and lease; recreating the name makes a new job id whose generations restart.                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `jobs`                | forge entity. `namespace`, `name` (unique together), `spec JSONB` (`JobSpec`), `labels JSONB` (automation metadata, e.g. the operator's owner marker), managed timestamps. Deleting a job deletes it (no soft delete) and cascades to its tasks, load reports, assignments and lease; recreating the name makes a new job id whose generations restart.                                                                                                                                                                                                                                                                                                                                                                     |
 | `tasks`               | `(job_id, task_id)` PK, `incarnation`, `started_at` (orders incarnations: an older process heartbeating under a newer one's task id is refused as superseded), `address`, `capacity`, `zone`, `labels JSONB`, `state` (`ACTIVE`/`DRAINING`), `applied_generation`, `registered_at`, `last_heartbeat_at`, and for LEASED jobs `lease_fence` (the `min_generation` the next lease grant carries; only rises), `fence_heartbeat_at` (the heartbeat the last grant that could still cover a pre-fence generation came from) and `predecessor_heartbeat_at` (the previous incarnation's last heartbeat). Liveness = `last_heartbeat_at > now() - task_ttl` (a LEASED job: younger than `min(task_ttl, lease_duration + 500ms)`). |
 | `task_load_reports`   | `(job_id, task_id, window_end)` PK — one row per reported window, pruned by the task's next heartbeat after `ranger.load_report_max_age`; a report replaces earlier ones of its task whose window it overlaps, and a task keeps at most its newest `min(ceil(load_report_max_age/1s), 600)` windows. `generation` the report was measured against, `window_start`, `window_end`, `payload BYTEA` (proto `LoadReport`).                                                                                                                                                                                                                                                                                                      |
 | `router_load_reports` | `(job_id, reporter_id, incarnation, window_end)` PK, `job_id` cascades — the router twin of `task_load_reports`: one row per reported window, a report replaces its incarnation's overlapping ones, reports older than `ranger.load_report_max_age` are pruned on write (of the whole job, since a crashed router never writes again), and at most `ranger.max_load_reporters` (256) incarnations may hold reports per job. `generation`, `window_start`, `window_end`, `payload BYTEA` (proto `LoadReport`).                                                                                                                                                                                                               |
 | `assignments`         | `(job_id, generation)` PK, `payload BYTEA` (proto `Assignment`, ranges encoded column-wise in a `RangeTable`), stats (`imbalance`, `key_churn`, `total_load`, `range_count`, `task_count`, `balancer`, `reason`), `leader`, `epoch`, `created_at`. History is pruned to the last `history_limit` generations.                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `job_leases`          | `job_id` PK, `holder`, `epoch BIGINT`, `expires_at`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `api_keys`            | hashed keys with a role and an optional job scope, `last_used_at` (see Security). No foreign key to `jobs`: a scoped key outlives its job and then authorizes nothing.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `api_keys`            | hashed keys with a role and an optional job scope, `last_used_at`, `created_by` (the CLI, or the credential that minted it through `APIKeysService`) (see Security). No foreign key to `jobs`: a scoped key outlives its job and then authorizes nothing.                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 
 Assignments are stored as one proto blob per generation because they are
 always read whole and their shape will evolve faster than a relational
@@ -265,8 +282,8 @@ dataplane key can do to other tasks of its job) is spelled out in
 One binary, `ranger server`, runs every service plus the assigner and
 distributor, N replicas behind one Service; Postgres is the only dependency.
 Kubernetes is first-class through the Helm chart (`charts/ranger`,
-[docs/kubernetes.md](../kubernetes.md); an operator with a `RangerJob` CRD is
-planned) but nothing requires it — heartbeat membership works on VMs, Nomad,
+[docs/kubernetes.md](../kubernetes.md)), with an optional operator that turns
+`RangerJob` resources into jobs and credential Secrets, but nothing requires it — heartbeat membership works on VMs, Nomad,
 or a laptop; on Kubernetes a job can take its members from a Service instead.
 
 ## Roadmap beyond v0.1
@@ -274,8 +291,8 @@ or a laptop; on Kubernetes a job can take its members from a Service instead.
 1. ~~Leased (strong) consistency with two-phase moves.~~ Done in v0.2 (see Consistency).
 2. Asymmetric replication of hot ranges.
 3. ~~Kubernetes membership source.~~ Done (see Components and
-   [kubernetes-membership.md](kubernetes-membership.md)). Operator +
-   `RangerJob` CRD.
+   [kubernetes-membership.md](kubernetes-membership.md)). ~~Operator +
+   `RangerJob` CRD.~~ Done (see Components and [operator.md](operator.md)).
 4. Delta-encoded watch streams; hierarchical distributors for very large fan-out.
 5. ~~Envoy integration: an `ext_proc` route-by-key endpoint picker fed by a
    router, load reported by the proxy, and a membership sidecar.~~ Done in

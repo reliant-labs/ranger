@@ -28,6 +28,7 @@ import (
 	"github.com/reliant-labs/ranger/internal/assigner"
 	"github.com/reliant-labs/ranger/internal/config"
 	"github.com/reliant-labs/ranger/internal/distributor"
+	"github.com/reliant-labs/ranger/internal/handlers/api_keys"
 	"github.com/reliant-labs/ranger/internal/handlers/assignments"
 	"github.com/reliant-labs/ranger/internal/handlers/jobs"
 	"github.com/reliant-labs/ranger/internal/handlers/load"
@@ -168,7 +169,8 @@ func (g *Graph) newUserRoutes() (*UserRoutes, error) {
 		Options: MountOptions{
 			Assignments: AssignmentsMountOptions(g.Cfg.GetRanger()),
 		},
-		Load: g.Load(),
+		Load:    g.Load(),
+		APIKeys: g.APIKeys(),
 	})
 }
 
@@ -234,4 +236,13 @@ func (g *Graph) newMembershipK8s() (k8s.Service, error) {
 		return nil, err
 	}
 	return k8s.NewServiceWithForgeMiddleware(svc), nil
+}
+
+// newAPIKeys constructs the api-keys handler (internal/handlers/api_keys).
+func (g *Graph) newAPIKeys() (*api_keys.Service, error) {
+	return api_keys.New(api_keys.Deps{
+		Logger: g.Log,
+		Config: g.Cfg,
+		Store:  g.Store(),
+	})
 }

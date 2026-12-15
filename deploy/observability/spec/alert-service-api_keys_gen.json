@@ -1,0 +1,7 @@
+{
+  "version": "forge.dashboard-parts/v2",
+  "alert": {
+    "name": "api_keys",
+    "rpc_service": "services.apikeys.v1.APIKeysService"
+  }
+}

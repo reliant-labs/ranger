@@ -36,6 +36,11 @@ func (s *Service) GetJobStatus(
 	}
 
 	resp := &pb.GetJobStatusResponse{Job: jobToWire(job)}
+	if p.Role != store.RoleAdmin {
+		// Labels are automation metadata (the operator's ownership markers
+		// among them); a data-plane key reads the job, not who manages it.
+		resp.Job.Labels = nil
+	}
 
 	lease, err := s.deps.Store.GetLease(ctx, job.ID)
 	switch {
@@ -163,6 +168,7 @@ func jobToWire(j store.Job) *pb.Job {
 		Name:        j.Name,
 		Description: j.Description,
 		Spec:        j.Spec,
+		Labels:      j.Labels,
 	}
 	if !j.CreatedAt.IsZero() {
 		m.CreatedAt = timestamppb.New(j.CreatedAt)

@@ -158,7 +158,7 @@ func TestProxyRole(t *testing.T) {
 	if up, err := h.st.ValidateAPIKey(h.ctx, unscoped.Key); err != nil || !up.CanReportLoad("anything") {
 		t.Errorf("unscoped proxy = %+v, %v", up, err)
 	}
-	keys, err := h.st.ListAPIKeys(h.ctx)
+	keys, err := listAllKeys(h, store.ListAPIKeysFilter{IncludeRevoked: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -193,7 +193,7 @@ func TestAPIKeyOutlivesJob(t *testing.T) {
 	if err != nil || p.JobID != job {
 		t.Fatalf("key after job delete = %+v, %v", p, err)
 	}
-	keys, err := h.st.ListAPIKeys(h.ctx)
+	keys, err := listAllKeys(h, store.ListAPIKeysFilter{IncludeRevoked: true})
 	if err != nil || len(keys) != 1 || keys[0].JobID != job || keys[0].JobName != "" {
 		t.Errorf("ListAPIKeys = %+v, %v", keys, err)
 	}
@@ -209,13 +209,13 @@ func TestTouchAPIKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if keys, _ := h.st.ListAPIKeys(h.ctx); !keys[0].LastUsedAt.IsZero() {
+	if keys, _ := listAllKeys(h, store.ListAPIKeysFilter{IncludeRevoked: true}); !keys[0].LastUsedAt.IsZero() {
 		t.Fatalf("new key has last_used_at %v", keys[0].LastUsedAt)
 	}
 	if err := h.st.TouchAPIKey(h.ctx, k.APIKey.Prefix); err != nil {
 		t.Fatal(err)
 	}
-	keys, _ := h.st.ListAPIKeys(h.ctx)
+	keys, _ := listAllKeys(h, store.ListAPIKeysFilter{IncludeRevoked: true})
 	first := keys[0].LastUsedAt
 	if first.IsZero() || time.Since(first) > time.Minute {
 		t.Fatalf("last_used_at = %v", first)
@@ -224,7 +224,7 @@ func TestTouchAPIKey(t *testing.T) {
 	if err := h.st.TouchAPIKey(h.ctx, k.APIKey.Prefix); err != nil {
 		t.Fatal(err)
 	}
-	if keys, _ := h.st.ListAPIKeys(h.ctx); !keys[0].LastUsedAt.Equal(first) {
+	if keys, _ := listAllKeys(h, store.ListAPIKeysFilter{IncludeRevoked: true}); !keys[0].LastUsedAt.Equal(first) {
 		t.Errorf("last_used_at moved within a minute: %v -> %v", first, keys[0].LastUsedAt)
 	}
 }

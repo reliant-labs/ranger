@@ -24,7 +24,7 @@ import (
 // userCommands returns the top-level subcommands besides the server roots
 // (roots_gen.go); cmd/ranger/cmd/root.go registers them.
 func userCommands(deps Deps) []*cobra.Command {
-	return []*cobra.Command{newAPIKeyCmd(deps), newSimCmd(deps), newExtprocCmd(deps), newSidecarCmd(deps)}
+	return []*cobra.Command{newAPIKeyCmd(deps), newJobCmd(deps), newSimCmd(deps), newExtprocCmd(deps), newSidecarCmd(deps), newOperatorCmd(deps)}
 }
 
 // newAPIKeyCmd builds `ranger apikey`: the bootstrap path for credentials.
@@ -56,7 +56,7 @@ func newAPIKeyCmd(_ Deps) *cobra.Command {
 				return err
 			}
 			return withStore(cmd, func(ctx context.Context, st store.Service) error {
-				in := store.CreateAPIKeyInput{Name: name, Role: store.Role(role)}
+				in := store.CreateAPIKeyInput{Name: name, Role: store.Role(role), CreatedBy: "cli"}
 				if job != "" {
 					ns, nm, err := store.ParseJobRef(job)
 					if err != nil {
@@ -91,11 +91,11 @@ func newAPIKeyCmd(_ Deps) *cobra.Command {
 
 	list := &cobra.Command{
 		Use:   "list",
-		Short: "List API keys (never their secrets)",
+		Short: "List every API key, revoked ones included (never their secrets)",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return withStore(cmd, func(ctx context.Context, st store.Service) error {
-				keys, err := st.ListAPIKeys(ctx)
+				keys, err := listEveryAPIKey(ctx, st)
 				if err != nil {
 					return err
 				}
@@ -110,7 +110,7 @@ func newAPIKeyCmd(_ Deps) *cobra.Command {
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return withStore(cmd, func(ctx context.Context, st store.Service) error {
-				if err := st.RevokeAPIKey(ctx, args[0]); err != nil {
+				if err := st.RevokeAPIKey(ctx, args[0], time.Time{}); err != nil {
 					return err
 				}
 				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "revoked %s\n", args[0])
@@ -128,6 +128,24 @@ func newAPIKeyCmd(_ Deps) *cobra.Command {
 	return root
 }
 
+// listEveryAPIKey walks every page of ListAPIKeys, revoked keys included:
+// `ranger apikey list` shows the whole table.
+func listEveryAPIKey(ctx context.Context, st store.Service) ([]store.APIKey, error) {
+	var out []store.APIKey
+	f := store.ListAPIKeysFilter{IncludeRevoked: true, PageSize: store.MaxAPIKeyPageSize}
+	for {
+		page, err := st.ListAPIKeys(ctx, f)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, page.Keys...)
+		if page.NextPageToken == "" {
+			return out, nil
+		}
+		f.PageToken = page.NextPageToken
+	}
+}
+
 // joinRoles lists every role for flag help.
 func joinRoles() string {
 	names := make([]string, len(store.Roles))
@@ -142,7 +160,7 @@ func joinRoles() string {
 // but is still live until revoked.
 func renderAPIKeys(out io.Writer, keys []store.APIKey, now time.Time) error {
 	w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
-	_, _ = fmt.Fprintln(w, "PREFIX\tNAME\tROLE\tJOB\tCREATED\tEXPIRES\tLAST USED\tSTATUS")
+	_, _ = fmt.Fprintln(w, "PREFIX\tNAME\tROLE\tJOB\tCREATED\tCREATED BY\tEXPIRES\tLAST USED\tSTATUS")
 	for _, k := range keys {
 		scope, exp, lastUsed, status := "*", "never", "never", "active"
 		switch {
@@ -164,8 +182,12 @@ func renderAPIKeys(out io.Writer, keys []store.APIKey, now time.Time) error {
 		if !k.RevokedAt.IsZero() {
 			status = "revoked"
 		}
-		_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", k.Prefix, k.Name, k.Role, scope,
-			k.CreatedAt.Format(time.RFC3339), exp, lastUsed, status)
+		createdBy := k.CreatedBy
+		if createdBy == "" {
+			createdBy = "-"
+		}
+		_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", k.Prefix, k.Name, k.Role, scope,
+			k.CreatedAt.Format(time.RFC3339), createdBy, exp, lastUsed, status)
 	}
 	return w.Flush()
 }

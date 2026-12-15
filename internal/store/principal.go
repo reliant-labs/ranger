@@ -13,6 +13,12 @@ import (
 // claimsKeyUserPrefix marks a claims UserID as an API key's.
 const claimsKeyUserPrefix = "apikey:"
 
+// claimsKeyNameField is the Claims.Raw entry that carries an API key's name.
+// Raw is only read for claims an API key's credential proved
+// (PrincipalFromClaims), where KeyValidator alone sets it; a token's own Raw
+// is never consulted for a key principal.
+const claimsKeyNameField = "key_name"
+
 // KeyValidator returns the auth.KeyValidator that authenticates API keys
 // ("X-API-Key: fk_…" or "Authorization: Bearer fk_…") against the api_keys
 // table on db, the serving pool. The claims it returns carry the key's role
@@ -46,6 +52,7 @@ func KeyValidator(db *sql.DB) auth.KeyValidator {
 			Role:   string(p.Role),
 			Roles:  []string{string(p.Role)},
 			OrgID:  p.JobID,
+			Raw:    map[string]any{claimsKeyNameField: p.Name},
 		}, nil
 	})
 }
@@ -68,8 +75,12 @@ func PrincipalFromClaims(claims *auth.Claims) (Principal, bool) {
 		if !role.valid() {
 			return Principal{}, false
 		}
+		name, _ := claims.Raw[claimsKeyNameField].(string)
+		if name == "" {
+			name = claims.Credential.KeyPrefix()
+		}
 		return Principal{
-			Name:      claims.Credential.KeyPrefix(),
+			Name:      name,
 			Role:      role,
 			JobID:     claims.OrgID,
 			KeyPrefix: claims.Credential.KeyPrefix(),

@@ -73,6 +73,25 @@ message Job {
   string id = 6;
   google.protobuf.Timestamp created_at = 7;
   google.protobuf.Timestamp updated_at = 8;
+  // Key/value metadata for automation, with Kubernetes label syntax: at most
+  // 32; a key is a qualified name (an optional DNS-subdomain prefix of at
+  // most 253 characters and "/", then a name of at most 63); a value is at
+  // most 63 characters. The Kubernetes operator marks the jobs it manages
+  // with ranger.reliantlabs.io/* labels (docs/design/operator.md, Decision 3).
+  // UpdateJob writes the whole map only when its update mask names "labels":
+  // a full replace (no mask, or "*") keeps the stored labels. GetJobStatus
+  // returns them to admins only.
+  map<string, string> labels = 9 [
+    (buf.validate.field).map.max_pairs = 32,
+    (buf.validate.field).map.keys.string = {
+      max_len: 317
+      pattern: "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?$"
+    },
+    (buf.validate.field).map.values.string = {
+      max_len: 63
+      pattern: "^([A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?)?$"
+    }
+  ];
 }
 
 // JobSpec is everything tunable about how a job is sharded. Unset fields
@@ -167,6 +186,18 @@ message CreateJobRequest {
   ];
   string description = 3;
   JobSpec spec = 4;
+  // See Job.labels.
+  map<string, string> labels = 5 [
+    (buf.validate.field).map.max_pairs = 32,
+    (buf.validate.field).map.keys.string = {
+      max_len: 317
+      pattern: "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?$"
+    },
+    (buf.validate.field).map.values.string = {
+      max_len: 63
+      pattern: "^([A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?)?$"
+    }
+  ];
 }
 
 message CreateJobResponse {
@@ -184,6 +215,12 @@ message GetJobResponse {
 message UpdateJobRequest {
   Job job = 1;
   google.protobuf.FieldMask update_mask = 2;
+  // A precondition: the update applies only if, when it is written, each
+  // listed label has exactly this value ("" means the label must be absent).
+  // Otherwise FailedPrecondition and nothing changes. Checked and written in
+  // one transaction. The operator names its owner-uid label here so it never
+  // writes a job it no longer owns.
+  map<string, string> expected_labels = 3 [(buf.validate.field).map.max_pairs = 32];
 }
 
 message UpdateJobResponse {
@@ -192,6 +229,8 @@ message UpdateJobResponse {
 
 message DeleteJobRequest {
   string id = 1;
+  // A precondition, as UpdateJobRequest.expected_labels.
+  map<string, string> expected_labels = 2 [(buf.validate.field).map.max_pairs = 32];
 }
 
 message DeleteJobResponse {}
