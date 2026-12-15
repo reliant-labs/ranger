@@ -521,8 +521,122 @@ sidecarConfigEnvMap = lambda c: SidecarConfig, config_secrets: [str] -> {str: st
     } | {_k: _sensitive[_k] for _k in _sensitive if _k in config_secrets}
 }
 
+# forge:section schema OperatorConfig
+# forge:hash=731408d0621dded9a162736402b5519fbb032958a67c59416ed99d8cd57b5262
+schema OperatorConfig:
+    # Base URL of the Ranger control plane the operator manages jobs and keys on.
+    ranger_url: str
+    # Admin API key for the control plane. Environment only, by design.
+    api_key: ConfigSecretRef = ConfigSecretRef { name = "ranger-secrets", key = "ranger_api_key" }
+    # Control plane URL written into credential Secrets as RANGER_URL, for the applications that read them. Empty means --ranger.
+    advertise_url: str = ""
+    # Comma-separated namespaces whose RangerJobs the operator reconciles, or * for every namespace. Empty means the operator's own namespace (--lease-namespace).
+    namespaces: str = ""
+    # Hold a coordination.k8s.io Lease in the operator's namespace before reconciling, so one replica works at a time.
+    leader_elect: bool = True
+    # Name of the leader-election Lease.
+    lease_name: str = "ranger-operator"
+    # The operator's own namespace: where its Lease lives, and the namespace watched when --namespaces is empty. Set from the downward API in a pod.
+    lease_namespace: str = ""
+    # This replica's leader-election identity. Defaults to POD_NAME, then the hostname.
+    identity: str = ""
+    # How often each RangerJob is compared with its Ranger job (Ranger has no watch for job specs): the bound on how long an out-of-band change lasts and how stale status may be. At least 5s.
+    resync_interval: str = "30s"
+    # Concurrent reconciles, 1 to 64. One RangerJob is never reconciled twice at once.
+    workers: int = 4
+    # Honor spec.jobNamespace, letting a RangerJob manage a Ranger job outside the Ranger namespace named like its Kubernetes namespace. Off by default: the Kubernetes namespace is the tenancy boundary.
+    allow_job_namespace_override: bool = False
+    # Address of the HTTP admin listener: /healthz, /readyz and /metrics. Empty disables it.
+    admin_addr: str = ":9005"
+    # Kubeconfig file, for development outside a cluster. Empty uses the in-cluster ServiceAccount ($KUBECONFIG is not read).
+    kubeconfig: str = ""
+    # Log level (debug, info, warn, error).
+    log_level: str = "info"
+    # OTLP endpoint for traces and metrics; empty exports nothing (the admin listener's /metrics still serves).
+    otlp_endpoint: str = ""
+
+    check:
+        lease_name != "", "lease_name = \"\" cannot reach the process: an empty RANGER_OPERATOR_LEASE_NAME counts as unset, so it would load the default \"ranger-operator\" — set a value, or pass --lease-name= in the workload's args to make it empty"
+        resync_interval != "", "resync_interval = \"\" cannot reach the process: an empty RANGER_OPERATOR_RESYNC_INTERVAL counts as unset, so it would load the default \"30s\" — set a value"
+        admin_addr != "", "admin_addr = \"\" cannot reach the process: an empty RANGER_OPERATOR_ADMIN_ADDR counts as unset, so it would load the default \":9005\" — set a value, or pass --admin-addr= in the workload's args to make it empty"
+        log_level != "", "log_level = \"\" cannot reach the process: an empty RANGER_OPERATOR_LOG_LEVEL counts as unset, so it would load the default \"info\" — set a value, or pass --log-level= in the workload's args to make it empty"
+
+# forge:section env-map operatorConfigEnvMap
+# forge:hash=425d2187ddb62d33e916e6f56c30c4ec22d7697427f01aaf244fe8b75d4b5a1e
+# Every ENV_VAR OperatorConfig declares `sensitive: true` for. Used by forge's
+# host-mode config probe, which resolves the whole config for `forge env up`
+# and the parity report. A WORKLOAD must not use it: naming every
+# credential is the broadcast that put one feature's secretKeyRef on
+# every pod. Declare what a workload reads in its `config_secrets` instead.
+OPERATOR_CONFIG_SENSITIVE_ENV: [str] = [
+    # forge:section OPERATOR_CONFIG_SENSITIVE_ENV (root)
+    # forge:hash=e719d78cfeed95c243c39eed934a80ffd87c18c3b58001afe736fb15e60ebc7d
+    "RANGER_API_KEY"
+
+    # forge:section OPERATOR_CONFIG_SENSITIVE_ENV (end)
+    # forge:hash=e5f67092c2e6aeb6aff11ef8e95209a8b09aa667c2d7ccff5cf1a1e2a2d3af68
+]
+
+# Every ENV_VAR OperatorConfig declares BOTH `sensitive: true` and
+# `optional: true` for. The secret pre-flight skips these: a declared
+# secret with no value is an error by default, and this is the author
+# stating that THIS one's absence is intended (a tier's off-switch, a
+# credential only some environments own).
+OPERATOR_CONFIG_OPTIONAL_SECRET_ENV: [str] = [
+    # forge:section OPERATOR_CONFIG_OPTIONAL_SECRET_ENV (end)
+    # forge:hash=3a08c480a99e9e4adef909547f765e15e0221778c363791ca72caf5283e42fe8
+]
+
+# operatorConfigEnvMap projects a typed OperatorConfig into a workload's env MAP (fw.Workload.env):
+# one entry per field that declares an env_var, keyed by ENV_VAR name — a
+# string for an ordinary field, a forge.SecretRef for a sensitive one.
+#
+# Non-sensitive fields are projected for EVERY caller: they are inline
+# values, so they carry no credential and no start-time dependency.
+# Sensitive fields are projected ONLY when `config_secrets` NAMES them, so a
+# workload's manifest carries the secretKeyRefs it declared and no others.
+# A pod whose secretKeyRef names a missing key does not start — it stalls
+# in CreateContainerConfigError with no application log — so a credential
+# broadcast to workloads that never read it turns one feature's missing
+# secret into a whole namespace outage.
+#
+#     env = operatorConfigEnvMap(cfg, config_secrets) | {EXTRA = "value"}
+operatorConfigEnvMap = lambda c: OperatorConfig, config_secrets: [str] -> {str: str | forge.SecretRef} {
+    _sensitive: {str: forge.SecretRef} = {
+        # forge:section operatorConfigEnvMap secrets (root)
+        # forge:hash=611c16822061cc6e3140db4e5508f69d9e541f76273909c3d508670323d59dfd
+        "RANGER_API_KEY" = forge.SecretRef {name = c.api_key.name, key = c.api_key.key, store_key = "RANGER_API_KEY"}
+
+        # forge:section operatorConfigEnvMap secrets (end)
+        # forge:hash=3283744c4a7d29c860ae14be5034a2ec779f5b244813937217bb3892fb4a059b
+    }
+    assert all _n in config_secrets { _n in _sensitive }, \
+        "operatorConfigEnvMap: config_secrets names ${[_n for _n in config_secrets if _n not in _sensitive]}, which is not a `sensitive` field of OperatorConfig. Sensitive fields: ${sorted([_k for _k in _sensitive])}. Add `sensitive: true` to the field's (forge.v1.config) annotation in its config proto, or drop the name from this workload's config_secrets."
+    {
+        # forge:section operatorConfigEnvMap values (root)
+        # forge:hash=11c5148049fc570212601d78af963682ac76a1159a57193de9c0996f8904a251
+        "RANGER_URL" = c.ranger_url
+        "RANGER_OPERATOR_ADVERTISE_URL" = c.advertise_url
+        "RANGER_OPERATOR_NAMESPACES" = c.namespaces
+        "RANGER_OPERATOR_LEADER_ELECT" = "true" if c.leader_elect else "false"
+        "RANGER_OPERATOR_LEASE_NAME" = c.lease_name
+        "POD_NAMESPACE" = c.lease_namespace
+        "POD_NAME" = c.identity
+        "RANGER_OPERATOR_RESYNC_INTERVAL" = c.resync_interval
+        "RANGER_OPERATOR_WORKERS" = str(c.workers)
+        "RANGER_OPERATOR_ALLOW_JOB_NAMESPACE_OVERRIDE" = "true" if c.allow_job_namespace_override else "false"
+        "RANGER_OPERATOR_ADMIN_ADDR" = c.admin_addr
+        "RANGER_KUBECONFIG" = c.kubeconfig
+        "RANGER_OPERATOR_LOG_LEVEL" = c.log_level
+        "RANGER_OPERATOR_OTLP_ENDPOINT" = c.otlp_endpoint
+
+        # forge:section operatorConfigEnvMap values (end)
+        # forge:hash=1516c835c33f988213f6f0e2255827e4d4954f5b6ce0ec75d4f173309f74b652
+    } | {_k: _sensitive[_k] for _k in _sensitive if _k in config_secrets}
+}
+
 # forge:section process-selector RangerProcess
-# forge:hash=434c1967bb4760163f4ceb6b3abeceeff06b76cc18139a74359f5409b7144142
+# forge:hash=bd7341f9dc72c17ad38f9a538107fa3753923131595cafd1f97a37414a32dec8
 # The `ranger` binary binds a config per subcommand, so a workload's env is the
 # binary's root config PLUS the config of the subcommand its process runs.
 # RangerProcess carries the instances (config.k declares one); rangerProcessEnvMap
@@ -532,6 +646,8 @@ schema RangerProcess:
     extproc_config?: ExtprocConfig
     # `ranger sidecar`
     sidecar_config?: SidecarConfig
+    # `ranger operator`
+    operator_config?: OperatorConfig
 
 # rangerProcessEnvMap projects ONE `ranger` process's config into a workload's env
 # map: the root config, plus the config of the subcommand argv runs.
@@ -557,17 +673,18 @@ rangerProcessEnvMap = lambda p: RangerProcess, argv: [str], config_secrets: [str
     _rest = argv[_at[0] + 1:] if _at else argv
     _flags = [_i for _i, _a in _rest if _a.startswith("-")]
     _path = _rest[:_flags[0]] if _flags else _rest
-    _cmd = "extproc_config" if _path[:1] == ["extproc"] else "sidecar_config" if _path[:1] == ["sidecar"] else ""
+    _cmd = "extproc_config" if _path[:1] == ["extproc"] else "sidecar_config" if _path[:1] == ["sidecar"] else "operator_config" if _path[:1] == ["operator"] else ""
     _root_sensitive: [str] = []
     _sub_sensitive: [str] = []
-    _cmd_sensitive: [str] = EXTPROC_CONFIG_SENSITIVE_ENV if _cmd == "extproc_config" else SIDECAR_CONFIG_SENSITIVE_ENV if _cmd == "sidecar_config" else []
+    _cmd_sensitive: [str] = EXTPROC_CONFIG_SENSITIVE_ENV if _cmd == "extproc_config" else SIDECAR_CONFIG_SENSITIVE_ENV if _cmd == "sidecar_config" else OPERATOR_CONFIG_SENSITIVE_ENV if _cmd == "operator_config" else []
     assert all _n in config_secrets { _n in _root_sensitive or _n in _sub_sensitive or _n in _cmd_sensitive }, \
         "rangerProcessEnvMap: config_secrets names ${[_n for _n in config_secrets if _n not in _root_sensitive and _n not in _sub_sensitive and _n not in _cmd_sensitive]}, which is not a `sensitive` field of the config(s) a `ranger` process running ${_path} loads. Sensitive fields: ${sorted(_root_sensitive + _sub_sensitive + _cmd_sensitive)}."
     assert _cmd != "extproc_config" or p.extproc_config not in [None, Undefined], "rangerProcessEnvMap: this workload runs `ranger extproc`, which loads ExtprocConfig — set `extproc_config` on the RangerProcess."
     assert _cmd != "sidecar_config" or p.sidecar_config not in [None, Undefined], "rangerProcessEnvMap: this workload runs `ranger sidecar`, which loads SidecarConfig — set `sidecar_config` on the RangerProcess."
+    assert _cmd != "operator_config" or p.operator_config not in [None, Undefined], "rangerProcessEnvMap: this workload runs `ranger operator`, which loads OperatorConfig — set `operator_config` on the RangerProcess."
     _root_env = {}
     _sub_env = {}
-    _cmd_env = extprocConfigEnvMap(p.extproc_config, [_n for _n in config_secrets if _n in _cmd_sensitive]) if _cmd == "extproc_config" else sidecarConfigEnvMap(p.sidecar_config, [_n for _n in config_secrets if _n in _cmd_sensitive]) if _cmd == "sidecar_config" else {}
+    _cmd_env = extprocConfigEnvMap(p.extproc_config, [_n for _n in config_secrets if _n in _cmd_sensitive]) if _cmd == "extproc_config" else sidecarConfigEnvMap(p.sidecar_config, [_n for _n in config_secrets if _n in _cmd_sensitive]) if _cmd == "sidecar_config" else operatorConfigEnvMap(p.operator_config, [_n for _n in config_secrets if _n in _cmd_sensitive]) if _cmd == "operator_config" else {}
     _root_env | _sub_env | _cmd_env
 }
 

@@ -73,6 +73,23 @@ message Job {
   string id = 6;
   google.protobuf.Timestamp created_at = 7;
   google.protobuf.Timestamp updated_at = 8;
+  // Key/value metadata for automation, with Kubernetes label syntax: at most
+  // 32; a key is an optional DNS-subdomain prefix and "/" and a name of at
+  // most 63 characters; a value is at most 63 characters. The Kubernetes
+  // operator marks the jobs it manages with ranger.reliantlabs.io/* labels
+  // (docs/design/operator.md, Decision 3). UpdateJob writes the whole map
+  // with the update-mask path "labels".
+  map<string, string> labels = 9 [
+    (buf.validate.field).map.max_pairs = 32,
+    (buf.validate.field).map.keys.string = {
+      max_len: 317
+      pattern: "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?$"
+    },
+    (buf.validate.field).map.values.string = {
+      max_len: 63
+      pattern: "^([A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?)?$"
+    }
+  ];
 }
 
 // JobSpec is everything tunable about how a job is sharded. Unset fields
@@ -167,6 +184,18 @@ message CreateJobRequest {
   ];
   string description = 3;
   JobSpec spec = 4;
+  // See Job.labels.
+  map<string, string> labels = 5 [
+    (buf.validate.field).map.max_pairs = 32,
+    (buf.validate.field).map.keys.string = {
+      max_len: 317
+      pattern: "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?$"
+    },
+    (buf.validate.field).map.values.string = {
+      max_len: 63
+      pattern: "^([A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?)?$"
+    }
+  ];
 }
 
 message CreateJobResponse {

@@ -9,6 +9,7 @@
         "server"
       ],
       "components": [
+        "APIKeys",
         "APIListener",
         "Assigner",
         "Assignments",
@@ -27,6 +28,13 @@
         "UserRoutes"
       ],
       "serves": [
+        {
+          "component": "APIKeys",
+          "service": "services.apikeys.v1.APIKeysService",
+          "route_set": "UserRoutes",
+          "audience": "user",
+          "resolution": "declared_route_set"
+        },
         {
           "component": "Assignments",
           "service": "services.assignments.v1.AssignmentsService",
@@ -64,6 +72,348 @@
     }
   ],
   "services": [
+    {
+      "name": "services.apikeys.v1.APIKeysService",
+      "proto_file": "services/apikeys/v1/apikeys.proto",
+      "methods": [
+        {
+          "id": "services.apikeys.v1.APIKeysService/CreateAPIKey",
+          "name": "CreateAPIKey",
+          "input": "services.apikeys.v1.CreateAPIKeyRequest",
+          "output": "services.apikeys.v1.CreateAPIKeyResponse",
+          "client_streaming": false,
+          "server_streaming": false,
+          "idempotency": "UNKNOWN",
+          "auth_required": true
+        },
+        {
+          "id": "services.apikeys.v1.APIKeysService/ListAPIKeys",
+          "name": "ListAPIKeys",
+          "input": "services.apikeys.v1.ListAPIKeysRequest",
+          "output": "services.apikeys.v1.ListAPIKeysResponse",
+          "client_streaming": false,
+          "server_streaming": false,
+          "idempotency": "NO_SIDE_EFFECTS",
+          "auth_required": true
+        },
+        {
+          "id": "services.apikeys.v1.APIKeysService/RevokeAPIKey",
+          "name": "RevokeAPIKey",
+          "input": "services.apikeys.v1.RevokeAPIKeyRequest",
+          "output": "services.apikeys.v1.RevokeAPIKeyResponse",
+          "client_streaming": false,
+          "server_streaming": false,
+          "idempotency": "IDEMPOTENT",
+          "auth_required": true
+        }
+      ],
+      "descriptor": {
+        "Name": "APIKeysService",
+        "Package": "services.apikeys.v1",
+        "GoPackage": "github.com/reliant-labs/ranger/gen/services/apikeys/v1",
+        "PkgName": "apikeysv1",
+        "Methods": [
+          {
+            "Name": "CreateAPIKey",
+            "InputType": "CreateAPIKeyRequest",
+            "OutputType": "CreateAPIKeyResponse",
+            "ClientStreaming": false,
+            "ServerStreaming": false,
+            "AuthRequired": true,
+            "Errors": null,
+            "Custom": true,
+            "Idempotency": "IDEMPOTENCY_UNKNOWN",
+            "InputTypeFQ": "services.apikeys.v1.CreateAPIKeyRequest",
+            "OutputTypeFQ": "services.apikeys.v1.CreateAPIKeyResponse",
+            "InputProtoFile": "services/apikeys/v1/apikeys.proto",
+            "OutputProtoFile": "services/apikeys/v1/apikeys.proto",
+            "InputGoImportPath": "github.com/reliant-labs/ranger/gen/services/apikeys/v1",
+            "OutputGoImportPath": "github.com/reliant-labs/ranger/gen/services/apikeys/v1",
+            "Activity": {
+              "Mutating": true
+            },
+            "Description": "CreateAPIKey mints a dataplane, routing or proxy key, optionally scoped\nto one job, and returns its secret once. The admin role is refused."
+          },
+          {
+            "Name": "ListAPIKeys",
+            "InputType": "ListAPIKeysRequest",
+            "OutputType": "ListAPIKeysResponse",
+            "ClientStreaming": false,
+            "ServerStreaming": false,
+            "AuthRequired": true,
+            "Errors": null,
+            "Custom": true,
+            "NoSideEffects": true,
+            "Idempotency": "NO_SIDE_EFFECTS",
+            "InputTypeFQ": "services.apikeys.v1.ListAPIKeysRequest",
+            "OutputTypeFQ": "services.apikeys.v1.ListAPIKeysResponse",
+            "InputProtoFile": "services/apikeys/v1/apikeys.proto",
+            "OutputProtoFile": "services/apikeys/v1/apikeys.proto",
+            "InputGoImportPath": "github.com/reliant-labs/ranger/gen/services/apikeys/v1",
+            "OutputGoImportPath": "github.com/reliant-labs/ranger/gen/services/apikeys/v1",
+            "Activity": {
+              "Mutating": false
+            },
+            "Description": "ListAPIKeys lists keys, oldest first, never their secrets."
+          },
+          {
+            "Name": "RevokeAPIKey",
+            "InputType": "RevokeAPIKeyRequest",
+            "OutputType": "RevokeAPIKeyResponse",
+            "ClientStreaming": false,
+            "ServerStreaming": false,
+            "AuthRequired": true,
+            "Errors": null,
+            "Custom": true,
+            "Idempotency": "IDEMPOTENT",
+            "InputTypeFQ": "services.apikeys.v1.RevokeAPIKeyRequest",
+            "OutputTypeFQ": "services.apikeys.v1.RevokeAPIKeyResponse",
+            "InputProtoFile": "services/apikeys/v1/apikeys.proto",
+            "OutputProtoFile": "services/apikeys/v1/apikeys.proto",
+            "InputGoImportPath": "github.com/reliant-labs/ranger/gen/services/apikeys/v1",
+            "OutputGoImportPath": "github.com/reliant-labs/ranger/gen/services/apikeys/v1",
+            "Activity": {
+              "Mutating": true
+            },
+            "Description": "RevokeAPIKey revokes the key with the given lookup prefix, effective\nimmediately. Revoking a revoked key succeeds; an unknown prefix is\nNotFound."
+          }
+        ],
+        "ProtoFile": "services/apikeys/v1/apikeys.proto",
+        "ModulePath": "github.com/reliant-labs/ranger",
+        "Messages": {
+          "CreateAPIKeyRequest": [
+            {
+              "Name": "name",
+              "ProtoType": "string",
+              "IsOptional": false
+            },
+            {
+              "Name": "role",
+              "ProtoType": "enum",
+              "IsOptional": false
+            },
+            {
+              "Name": "job",
+              "ProtoType": "message",
+              "IsOptional": false,
+              "MessageType": "shared.v1.JobRef"
+            },
+            {
+              "Name": "expires_at",
+              "ProtoType": "message",
+              "IsOptional": false,
+              "MessageType": "google.protobuf.Timestamp"
+            }
+          ],
+          "CreateAPIKeyResponse": [
+            {
+              "Name": "api_key",
+              "ProtoType": "message",
+              "IsOptional": false,
+              "MessageType": "services.apikeys.v1.APIKey"
+            },
+            {
+              "Name": "key",
+              "ProtoType": "string",
+              "IsOptional": false
+            }
+          ],
+          "ListAPIKeysRequest": [
+            {
+              "Name": "name_prefix",
+              "ProtoType": "string",
+              "IsOptional": true
+            },
+            {
+              "Name": "include_revoked",
+              "ProtoType": "bool",
+              "IsOptional": true
+            }
+          ],
+          "ListAPIKeysResponse": [
+            {
+              "Name": "api_keys",
+              "ProtoType": "[]message",
+              "IsOptional": false,
+              "MessageType": "services.apikeys.v1.APIKey"
+            }
+          ],
+          "RevokeAPIKeyRequest": [
+            {
+              "Name": "prefix",
+              "ProtoType": "string",
+              "IsOptional": false
+            }
+          ],
+          "RevokeAPIKeyResponse": null
+        },
+        "Audience": "user",
+        "Schemas": {
+          "services.apikeys.v1.APIKey": [
+            {
+              "name": "prefix",
+              "kind": "string"
+            },
+            {
+              "name": "name",
+              "kind": "string"
+            },
+            {
+              "name": "role",
+              "kind": "enum",
+              "type_name": "services.apikeys.v1.APIKeyRole"
+            },
+            {
+              "name": "job_id",
+              "kind": "string"
+            },
+            {
+              "name": "job",
+              "kind": "message",
+              "type_name": "shared.v1.JobRef"
+            },
+            {
+              "name": "created_at",
+              "kind": "message",
+              "type_name": "google.protobuf.Timestamp"
+            },
+            {
+              "name": "expires_at",
+              "kind": "message",
+              "type_name": "google.protobuf.Timestamp"
+            },
+            {
+              "name": "revoked_at",
+              "kind": "message",
+              "type_name": "google.protobuf.Timestamp"
+            },
+            {
+              "name": "last_used_at",
+              "kind": "message",
+              "type_name": "google.protobuf.Timestamp"
+            },
+            {
+              "name": "created_by",
+              "kind": "string"
+            }
+          ],
+          "services.apikeys.v1.CreateAPIKeyRequest": [
+            {
+              "name": "name",
+              "kind": "string",
+              "validate": {
+                "min_len": 1,
+                "max_len": 253
+              }
+            },
+            {
+              "name": "role",
+              "kind": "enum",
+              "type_name": "services.apikeys.v1.APIKeyRole"
+            },
+            {
+              "name": "job",
+              "kind": "message",
+              "type_name": "shared.v1.JobRef"
+            },
+            {
+              "name": "expires_at",
+              "kind": "message",
+              "type_name": "google.protobuf.Timestamp"
+            }
+          ],
+          "services.apikeys.v1.CreateAPIKeyResponse": [
+            {
+              "name": "api_key",
+              "kind": "message",
+              "type_name": "services.apikeys.v1.APIKey"
+            },
+            {
+              "name": "key",
+              "kind": "string"
+            }
+          ],
+          "services.apikeys.v1.ListAPIKeysRequest": [
+            {
+              "name": "name_prefix",
+              "kind": "string",
+              "optional": true,
+              "validate": {
+                "max_len": 253
+              }
+            },
+            {
+              "name": "include_revoked",
+              "kind": "bool",
+              "optional": true
+            }
+          ],
+          "services.apikeys.v1.ListAPIKeysResponse": [
+            {
+              "name": "api_keys",
+              "kind": "message",
+              "type_name": "services.apikeys.v1.APIKey",
+              "repeated": true
+            }
+          ],
+          "services.apikeys.v1.RevokeAPIKeyRequest": [
+            {
+              "name": "prefix",
+              "kind": "string",
+              "validate": {
+                "min_len": 1,
+                "max_len": 64
+              }
+            }
+          ],
+          "services.apikeys.v1.RevokeAPIKeyResponse": [],
+          "shared.v1.JobRef": [
+            {
+              "name": "namespace",
+              "kind": "string"
+            },
+            {
+              "name": "name",
+              "kind": "string"
+            }
+          ]
+        },
+        "SchemaFiles": {
+          "services.apikeys.v1.APIKey": "services/apikeys/v1/apikeys.proto",
+          "services.apikeys.v1.CreateAPIKeyRequest": "services/apikeys/v1/apikeys.proto",
+          "services.apikeys.v1.CreateAPIKeyResponse": "services/apikeys/v1/apikeys.proto",
+          "services.apikeys.v1.ListAPIKeysRequest": "services/apikeys/v1/apikeys.proto",
+          "services.apikeys.v1.ListAPIKeysResponse": "services/apikeys/v1/apikeys.proto",
+          "services.apikeys.v1.RevokeAPIKeyRequest": "services/apikeys/v1/apikeys.proto",
+          "services.apikeys.v1.RevokeAPIKeyResponse": "services/apikeys/v1/apikeys.proto",
+          "shared.v1.JobRef": "shared/v1/types.proto"
+        },
+        "Enums": {
+          "services.apikeys.v1.APIKeyRole": [
+            "API_KEY_ROLE_UNSPECIFIED",
+            "API_KEY_ROLE_ADMIN",
+            "API_KEY_ROLE_DATAPLANE",
+            "API_KEY_ROLE_ROUTING",
+            "API_KEY_ROLE_PROXY"
+          ]
+        },
+        "EnumNumbers": {
+          "services.apikeys.v1.APIKeyRole": [
+            0,
+            1,
+            2,
+            3,
+            4
+          ]
+        },
+        "EnumGoRefs": {
+          "services.apikeys.v1.APIKeyRole": {
+            "ImportPath": "github.com/reliant-labs/ranger/gen/services/apikeys/v1",
+            "GoName": "APIKeyRole"
+          }
+        }
+      }
+    },
     {
       "name": "services.assignments.v1.AssignmentsService",
       "proto_file": "services/assignments/v1/assignments.proto",
@@ -804,6 +1154,11 @@
               "ProtoType": "message",
               "IsOptional": false,
               "MessageType": "services.jobs.v1.JobSpec"
+            },
+            {
+              "Name": "labels",
+              "ProtoType": "message",
+              "IsOptional": false
             }
           ],
           "CreateJobResponse": [
@@ -976,6 +1331,12 @@
               "name": "spec",
               "kind": "message",
               "type_name": "services.jobs.v1.JobSpec"
+            },
+            {
+              "name": "labels",
+              "kind": "map",
+              "map_key_kind": "string",
+              "map_value_kind": "string"
             }
           ],
           "services.jobs.v1.CreateJobResponse": [
@@ -1082,6 +1443,12 @@
               "name": "updated_at",
               "kind": "message",
               "type_name": "google.protobuf.Timestamp"
+            },
+            {
+              "name": "labels",
+              "kind": "map",
+              "map_key_kind": "string",
+              "map_value_kind": "string"
             }
           ],
           "services.jobs.v1.JobSpec": [
@@ -1927,6 +2294,18 @@
     }
   ],
   "components": [
+    {
+      "id": "APIKeys",
+      "name": "APIKeys",
+      "kind": "component",
+      "type": "*github.com/reliant-labs/ranger/internal/handlers/api_keys.Service",
+      "source": {
+        "path": "internal/handlers/api_keys/service.go",
+        "symbol": "New"
+      },
+      "methods": [],
+      "implementation_candidates": []
+    },
     {
       "id": "APIListener",
       "name": "APIListener",
