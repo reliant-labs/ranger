@@ -254,7 +254,7 @@ below). A job the operator created carries
 ranger.reliantlabs.io/managed-by: ranger-operator
 ranger.reliantlabs.io/owner-uid: <the RangerJob's metadata.uid>
 ranger.reliantlabs.io/owner-namespace: shop
-ranger.reliantlabs.io/owner-name: cart
+ranger.reliantlabs.io/operator-instance: <instance>   # (revised, M4; owner-name dropped, H2)
 ```
 
 and the operator treats a job as its own **only if `owner-uid` is the CR's
@@ -262,12 +262,12 @@ UID**. UIDs are unique across clusters and across delete/recreate, so two
 clusters sharing one Ranger, or a CR deleted with `Retain` and recreated, are
 told apart.
 
-| The Ranger job…        | The operator…                                                                                                                   |
-| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| does not exist         | creates it, labelled.                                                                                                           |
-| carries this CR's UID  | manages it.                                                                                                                     |
-| carries no owner label | refuses (`AdoptionRefused`) unless the CR is annotated `ranger.reliantlabs.io/adopt: "true"`; then labels it and takes it over. |
-| carries another UID    | refuses (`OwnedElsewhere`), even with the annotation; the other owner must release it first.                                    |
+| The Ranger job…        | The operator…                                                                                                                                                                                                                        |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| does not exist         | creates it, labelled.                                                                                                                                                                                                                |
+| carries this CR's UID  | manages it.                                                                                                                                                                                                                          |
+| carries no owner label | refuses (`AdoptionRefused`) unless the CR is annotated `ranger.reliantlabs.io/adopt: "true"` **and** a Ranger admin labelled the job `ranger.reliantlabs.io/adoptable-by: <CR uid>` (revised, M1); then labels it and takes it over. |
+| carries another UID    | refuses (`OwnedElsewhere`), even with the annotation; the other owner must release it first.                                                                                                                                         |
 
 No silent takeover: a job created with the CLI, possibly serving production,
 is never rewritten because a CR of the same name appeared. The adoption
@@ -293,7 +293,7 @@ the update-mask path `labels` (whole map, like `spec`). Existing jobs get
 
 ## Decision 4 — deletion: finalizer, `deletionPolicy`, owner references
 
-The operator adds the finalizer `ranger.reliantlabs.io/finalizer` before it
+The operator adds its finalizer `ranger.reliantlabs.io/finalizer.<instance>` (revised, M4) before it
 creates anything in Ranger. When the CR is deleted:
 
 1. **The job** — only if it carries this CR's UID (a job whose adoption was
@@ -345,7 +345,8 @@ metadata:
   name: cart-ranger-proxy
   labels:
     app.kubernetes.io/managed-by: ranger-operator
-    ranger.reliantlabs.io/rangerjob: cart
+    ranger.reliantlabs.io/rangerjob-uid: <CR uid> # revised (H2)
+    ranger.reliantlabs.io/operator-instance: <instance> # revised (M4)
   annotations:
     ranger.reliantlabs.io/key-prefix: AbC12xYz
   ownerReferences:
@@ -374,8 +375,9 @@ job's id, so it authorizes nothing else and nothing after the job is deleted.
 
 ### Mint once; Ranger's key name is the ledger
 
-The minted key is named in Ranger `rangerjob/<CR uid>/<secretName>`. The
-operator finds its keys with `ListAPIKeys(name_prefix: "rangerjob/<uid>/")`
+The minted key is named in Ranger `rangerjob/<instance>/<CR uid>/<secretName>`
+(revised, M4). The operator finds its keys with
+`ListAPIKeys(name_prefix: "rangerjob/<instance>/<uid>/")`, every page (H1)
 — one call per reconcile — so the ledger of what it minted lives where the keys
 live, not in CR status that can be lost or stale. Status (`credentials`,
 `retiringKeys`) is a report.
@@ -515,7 +517,8 @@ the same algorithm — read the Lease, take it if it is free or expired as
 observed on the local clock, renew with an update conditional on
 `resourceVersion` — in about 150 lines over the dynamic client.
 
-Correctness never depends on the lease. Every Ranger write is idempotent or
+(Revised, M2: the next paragraph overstated it; see "What the Lease now
+guarantees" below.) Correctness never depends on the lease. Every Ranger write is idempotent or
 conditional (create-if-absent by name, labels checked before writes), every
 Secret write is conditional on `resourceVersion`, and the orphan sweep revokes
 any key a racing replica minted and lost. Two replicas briefly both leading
@@ -632,3 +635,183 @@ tests.
   55.1 MB → 58.0 MB, +2.9 MB (+5.3%) for the operator, its dynamic client,
   informers, work queue and leader election, against +19.5 MB for forge's
   controller-runtime scaffold before any CRD.
+
+## Revisions after review (PR #22)
+
+An independent review found ways to leak keys without bound, names the
+labels could not carry, an adoption path that needed no consent from Ranger's
+side, writes that relied on there being one leader, and two operators able to
+fight over one resource. Each item below changes a decision above; where they
+disagree, this section wins. Every H and M item has a test that fails on the
+first version.
+
+### H1 — a failed Secret write never leaks keys without bound
+
+The first version minted a key, then wrote its Secret; when the write failed
+with anything but `AlreadyExists` (a ResourceQuota, an admission policy, an
+invalid label), the key stayed valid, the reconcile returned before the orphan
+sweep, and every retry minted another. Past `ListAPIKeys`' 10,000-row cap the
+finalizer could no longer list the keys, and the `RangerJob` stayed
+`Terminating` forever.
+
+- A key whose Secret write fails is **revoked at once**, best effort; what
+  that misses, the sweep collects.
+- The orphan **sweep runs on every reconcile that got as far as listing the
+  keys**, also when a credential failed or was refused (it runs in a `defer`).
+  Its two-minute grace protects mints in flight; it reads the Secrets live
+  (M2b), so a failed credential no longer makes its view unreliable.
+- `ListAPIKeys` is **paginated** (`page_size`, at most 1,000, and an opaque
+  `page_token`; keyset order by `created_at`, `prefix`, so revoking keys
+  between pages skips none) and has **no total cap**. The operator and the
+  finalizer walk every page; finalization revokes page by page, so no number
+  of keys can block it.
+
+Bound: with these, a credential whose Secret can never be written holds at
+most one live key per retry within the sweep's grace — with the controller's
+backoff (1 s doubling to 5 min) about 8 keys at the start, then at most one
+per backoff period, each revoked at once or swept two minutes later.
+
+### H2 — names of any length
+
+Kubernetes allows 253-character resource names; label values hold 63. The
+first version put the `RangerJob`'s name in a job label (`owner-name`) and in
+a Secret label (`ranger.reliantlabs.io/rangerjob`), so a long name — exactly
+the case `spec.jobName` exists for — failed every write.
+
+- Jobs carry `ranger.reliantlabs.io/managed-by`, `owner-uid`,
+  `owner-namespace` (a namespace is at most 63) and `operator-instance` (M4);
+  **`owner-name` is dropped**. The UID is the marker; messages name the owner
+  by namespace and UID.
+- Secrets are labelled `ranger.reliantlabs.io/rangerjob-uid: <uid>` (36
+  characters) instead of the name; the controller maps a Secret to its
+  `RangerJob` through its controller owner reference.
+- Key names are `rangerjob/<instance>/<uid>/<secretName>`, up to 364
+  characters, so `CreateAPIKeyRequest.name` allows 512.
+- Every label and annotation the operator writes is checked with
+  apimachinery's validation functions in tests, and the test Ranger enforces
+  the API's own protovalidate rules.
+
+### M1 — adoption needs consent from Ranger's side
+
+Adoption needed only `create` on `rangerjobs` in a matching namespace. With the
+Kubernetes `default` namespace watched, every job created with the CLI in
+Ranger's `default` namespace could be adopted, and its keys minted.
+
+Adoption now needs **both**:
+
+- the `RangerJob` annotation `ranger.reliantlabs.io/adopt: "true"` (the
+  Kubernetes side asks), and
+- the job label `ranger.reliantlabs.io/adoptable-by: <the RangerJob's UID>`,
+  set by a Ranger admin (the Ranger side consents, to that one resource):
+  `ranger job allow-adoption <namespace>/<name> --rangerjob-uid <uid>`. The
+  `AdoptionRefused` message prints the command with the UID filled in.
+
+The UID makes the consent unforgeable and specific: it names one resource
+that already exists, not anyone who can create one with a given name later.
+The adoption write is conditional on both labels (M2a) and removes
+`adoptable-by`. Rejected: consent by namespace or name (`adoptable-by:
+shop.cart`) — any later resource of that name would inherit it, and names do
+not fit in a label value (H2).
+
+### M2 — what depends on a single leader, precisely
+
+The first version said correctness never depends on the Lease. It did: the
+ownership check and the write that followed were two calls, and the orphan
+sweep read Secrets from a cache. Now:
+
+- **(a) Conditional job writes.** `UpdateJobRequest` and `DeleteJobRequest`
+  gain `expected_labels`: the write applies only if, when it is made, every
+  listed label has the given value (`""`: the label is absent); otherwise
+  `FailedPrecondition`. It is checked and written in one transaction, under
+  the row lock. Every operator write names `owner-uid` (adoption: `owner-uid`
+  absent and `adoptable-by` = this UID). Rejected: a revision or etag on
+  `Job` — it serializes every writer of the job, including the drift the
+  operator exists to revert, while the precondition the operator needs is
+  exactly "still mine".
+  A `RangerJob` that finds its job owned by someone else, or unowned, while
+  holding keys scoped to that job's id **revokes them**: a key must not
+  outlive the ownership it was minted under.
+- **(b) The sweep reads Secrets live.** Right before sweeping, the operator
+  lists the `RangerJob`'s Secrets from the API server (by its UID label), not
+  the cache, and abandons the sweep if more than half the grace has passed
+  since that list.
+- **(c) The old leader stops first.** Each renewal attempt's deadline is the
+  last successful renewal plus the renew deadline (10 s), as client-go does,
+  not a fresh timeout per attempt; a leader that cannot renew by then stops
+  reconciling and exits. Another replica takes the Lease only once it has
+  observed it unchanged for the lease duration (15 s) on its own clock, so the
+  old leader has stopped by then unless its clock runs more than 1.5× slow or
+  it is paused.
+
+What the Lease now guarantees, and what does not depend on it:
+
+| Without a single leader (a paused or partitioned old leader acting late) | Outcome                                                                                                                                                                                |
+| ------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Take over, change or delete a job another `RangerJob` owns               | **Impossible**: every job write is conditional on `owner-uid` (M2a).                                                                                                                   |
+| Overwrite a Secret another writer changed                                | **Impossible**: Secret writes are conditional on `resourceVersion`.                                                                                                                    |
+| Two `RangerJob` reconciles mint for one credential                       | Possible; the loser's key is revoked (H1) or swept. Bounded.                                                                                                                           |
+| Revoke a key a newer leader just stored                                  | Only if the old leader pauses for more than half the sweep's grace (one minute) between listing Secrets and revoking: the sweep checks the time before each revocation. Not prevented. |
+| Two leaders revert drift                                                 | Both write the same desired state; idempotent.                                                                                                                                         |
+
+So the Lease is for efficiency and for the last row; the rest holds without
+it.
+
+### M3 — keys are minted for a job id, not a name
+
+`CreateAPIKeyRequest` scopes a key by `job` (a name) **or** `job_id` (a
+`oneof`); the operator passes the id it read, and the server refuses an id
+that does not exist (NotFound). A job deleted and recreated between the
+operator's read and the mint can no longer receive a key meant for its
+predecessor.
+
+### M4 — operator instances
+
+Two operators over one namespace (two releases, or a cluster-wide and a
+namespaced one) reconciled the same resource with one finalizer and fought
+forever.
+
+- Each operator has an **instance** name (`--instance`,
+  `RANGER_OPERATOR_INSTANCE`; Helm `operator.instance`, default the release
+  name; a DNS label of at most 40 characters).
+- A `RangerJob` may name one: `spec.operatorInstance` (immutable). Only that
+  instance reconciles it.
+- A `RangerJob` that names none is **claimed** by the first instance with
+  `--claim-unassigned` (default true; Helm `operator.claimUnassigned`) that
+  adds its finalizer, `ranger.reliantlabs.io/finalizer.<instance>`; the
+  write is conditional on `resourceVersion`, so of two instances racing one
+  wins and the other, re-reading, sees the claim and leaves the resource
+  alone. The claimant also records the annotation
+  `ranger.reliantlabs.io/operator-instance`. Every operator ignores a
+  resource carrying another instance's finalizer.
+- The instance is part of key names, a label on Secrets (and the operator's
+  Secret informer selects on it) and the job label `operator-instance`.
+
+### L1–L9
+
+- **L1** Finalization finds the job by `status.job` (id, namespace, name)
+  when set, not by the identity recomputed from the operator's current flags.
+- **L2** Rotation grace lives in Ranger: `RevokeAPIKeyRequest.at` revokes a
+  key at a future time (its `expires_at` becomes the earlier of the two), so a
+  replaced key expires server-side even if the status write that reported it
+  is lost. The sweep never revokes a key that already has an expiry.
+  `status.retiringKeys` is now a report derived from the key list.
+- **L3** `Job.labels` keys are checked exactly as Kubernetes' qualified names:
+  an optional DNS-subdomain prefix of at most 253 characters, and a name of at
+  most 63; a test compares the check with apimachinery's `IsQualifiedName`.
+- **L4** `GetJobStatus` returns `Job.labels` to admins only.
+- **L5** The operator's HTTP client, and the SDK's default client, refuse
+  redirects: the API key header must never follow a 307/308 to another host.
+- **L6** The chart uses the `Recreate` strategy when `operator.leaderElect`
+  is false, so a rollout never runs two operators.
+- **L7** A full-replace `UpdateJob` (no mask, or `*`) keeps the stored labels:
+  an old client that does not know `labels` must not erase the operator's
+  ownership marker. Name `labels` in the mask to change them.
+- **L8** `deps_test.go` guards `./cmd/ranger` too.
+- **L9** A namespace user who may create `RangerJob`s gets an admin's control
+  over their job's spec. An **operator policy** bounds it:
+  `--policy-load-sources` (default `rangelet,router,none`: `prometheus`, which
+  sends a free-form PromQL query to a shared Prometheus, must be enabled
+  explicitly), `--policy-max-replicas` (default 4),
+  `--policy-min-rebalance-interval` (default 10s) and
+  `--policy-min-task-ttl` (default 5s). A spec outside it is refused with
+  reason `PolicyViolation`. Helm: `operator.policy.*`.
