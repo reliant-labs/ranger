@@ -1,0 +1,3 @@
+# False positives: one fingerprint per line (commit:file:rule:line).
+# A sha256 checksum of the Gateway API CRDs, pinned in the Istio e2e script.
+74689b0ab87dc3fef1b8da8a904b54dd2396df1e:scripts/test-istio-k3d.sh:generic-api-key:28

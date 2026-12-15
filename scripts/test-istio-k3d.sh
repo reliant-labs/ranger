@@ -25,7 +25,7 @@ cd "$(dirname "$0")/.."
 
 istio_version=1.32.1
 gateway_api_version=v1.7.0
-gateway_api_sha256=4e2602c4cbe1afbc394d86f4ac6522e1a5263b01133bba1e40a6d1a549e753a1
+gateway_crds_sha256=4e2602c4cbe1afbc394d86f4ac6522e1a5263b01133bba1e40a6d1a549e753a1
 inference_version=v1.5.0 # the version Istio 1.32 vendors
 inference_sha256=48e72a66bcc59f62d83dcd5faaa59a35763a5f7d7ad60071cfa924e41ea41247
 declare -A istioctl_sha256=(
@@ -102,7 +102,7 @@ fi
 [[ $("$istioctl" version --remote=false 2>/dev/null) == "client version: $istio_version" ]] ||
   { echo "$istioctl is not istioctl $istio_version" >&2; exit 1; }
 fetch "https://github.com/kubernetes-sigs/gateway-api/releases/download/$gateway_api_version/standard-install.yaml" \
-  "$gateway_api_sha256" "$work/gateway-api.yaml"
+  "$gateway_crds_sha256" "$work/gateway-api.yaml"
 fetch "https://github.com/kubernetes-sigs/gateway-api-inference-extension/releases/download/$inference_version/manifests.yaml" \
   "$inference_sha256" "$work/inference.yaml"
 # The test's reference router: each key's owner, from Ranger's assignment.
