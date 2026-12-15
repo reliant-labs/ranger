@@ -17,7 +17,9 @@ The design, with the alternatives considered, is
 [docs/design/envoy.md](design/envoy.md). A runnable demo is
 [`examples/envoy/`](../examples/envoy/). On Kubernetes, Ranger can read the
 replicas from their Service instead, and nothing Ranger-specific runs beside
-the app at all: [On Kubernetes: no sidecar](#on-kubernetes-no-sidecar).
+the app at all: [On Kubernetes: no sidecar](#on-kubernetes-no-sidecar). In an
+Istio mesh the chart wires the same picker into the mesh's own proxies:
+[Ranger in an Istio mesh](istio.md).
 
 ## How it fits together
 
@@ -490,6 +492,13 @@ body key is on the roadmap), score endpoints by live queue depth, or watch
 `InferencePool` objects: membership comes from `ranger sidecar` beside each
 model server or, on Kubernetes, from the model servers' Service
 ([no sidecar](#on-kubernetes-no-sidecar)).
+
+Gateways that stream bodies to the picker work too: in Envoy's
+`FULL_DUPLEX_STREAMED` mode (which Istio's `InferencePool` support uses) Envoy
+forwards only the body chunks the processor sends back, so `ranger extproc`
+echoes each chunk unchanged as it arrives and never buffers it. Istio's
+`InferencePool` gateways, with `ranger extproc` as the `endpointPickerRef`, are
+covered in [Ranger in an Istio mesh](istio.md#gateway-api-inferencepool).
 
 ## Observability
 

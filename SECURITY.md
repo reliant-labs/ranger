@@ -233,6 +233,47 @@ true`). Do not add the header as an OverrideHost source.
   restrict the port with a NetworkPolicy), since anyone who can call it can
   drain the task.
 
+### Istio integration
+
+The chart's Istio values ([guide](docs/istio.md), [design](docs/design/istio.md))
+put `ranger extproc` behind Istio's own proxies. The Envoy section above still
+applies; these are the differences.
+
+- **Mesh mTLS replaces extproc's TLS.** With `istio.extprocSidecar` (default)
+  the extproc pods are injected with a sidecar, so every ext_proc stream is
+  Istio mTLS with a SPIFFE identity on both sides. The sidecar hands the stream
+  to the process in plaintext on the pod's loopback; `extproc.tls` stays off
+  (the chart refuses both).
+- **An `AuthorizationPolicy` admits only the callers that route through
+  extproc.** Port 9002 is open to the namespaces of the configured mesh clients
+  and gateways (`istio.targets`, plus `istio.authorizationPolicy.namespaces`),
+  or to the principals in `istio.authorizationPolicy.from`; a namespace or
+  principal source needs an mTLS identity, so plaintext callers are refused.
+  The admin port 9003 stays open to everyone unless `adminFrom` narrows it. A
+  target whose clients are the root namespace admits every mesh workload.
+  Namespace-level admission trusts everything that runs in those namespaces:
+  list `from` principals for service-account granularity.
+- **Forged headers are still harmless.** The EnvoyFilter's cluster reads only
+  the `envoy.lb` metadata, never a client header, and the virtual host strips a
+  client's `x-gateway-destination-endpoint`, also when extproc is down;
+  `x-ranger-route` is set by the virtual host as stream metadata, which clients
+  cannot reach.
+- **extproc holds one `proxy` key scoped to the job**; the application's pods
+  hold no Ranger credential, and members come from EndpointSlices
+  ([Kubernetes membership](docs/kubernetes.md#kubernetes-membership) has the
+  trust note on who may create them).
+- **Who may write `EnvoyFilter`s controls routing.** An `EnvoyFilter` in
+  `istio.rootNamespace` applies to every sidecar in the mesh, and in any other
+  namespace to that namespace's proxies. Whoever may create them there can
+  already redirect or mirror that traffic; this integration adds an ext_proc
+  filter to the same set of powers, but not a new one. Restrict `EnvoyFilter`
+  and `AuthorizationPolicy` writes in the extproc, client and gateway
+  namespaces with RBAC.
+- **Fail open is a routing choice, not an authorization one.** With
+  `istio.failOpen` a request that extproc cannot decide is balanced by Istio and
+  still goes through the mesh's own authorization, so it reaches only what the
+  client could reach anyway.
+
 ### Kubernetes operator (`ranger operator`)
 
 The operator ([design](docs/design/operator.md)) turns `RangerJob` resources

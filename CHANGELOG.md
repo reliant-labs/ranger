@@ -7,6 +7,46 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Istio integration: key-affinity routing for an app in an Istio mesh, with
+  no code in the app and no Ranger container in its pods.** Mesh clients (in
+  sidecar mode) and Istio gateways call `ranger extproc` from inside their own
+  Envoy proxies, which send each request to the pod that owns its key; the
+  pods behind the app's ClusterIP Service are the job's members
+  (`membership_source: kubernetes`). The Helm chart renders it: `istio.enabled`
+  and `istio.targets` (a Service, its port, the client namespaces and the
+  gateways' selectors and virtual host names) produce, per target, an
+  `EnvoyFilter` (`networking.istio.io/v1alpha3`) with three patches (a disabled
+  ext_proc filter, enabled on the target's virtual host only, and an OverrideHost
+  load-balancing policy on the Service's cluster), and an `AuthorizationPolicy`
+  that admits only those clients' and gateways' namespaces to extproc. With
+  `istio.extprocSidecar` (default) the extproc pods get an Istio sidecar, so the
+  ext_proc stream is mesh mTLS instead of `extproc.tls`; `istio.failOpen` and
+  `istio.messageTimeout` set the proxies' failure behavior. Gateway API
+  `InferencePool` gateways use `ranger extproc` as their `endpointPickerRef`
+  with no Ranger-specific Istio configuration. Needs Istio 1.27 or newer (tested
+  on 1.32.1; the `InferencePool` path needs 1.28 and
+  `ENABLE_GATEWAY_API_INFERENCE_EXTENSION`); ambient waypoints and headless
+  target Services are not supported. See [docs/istio.md](docs/istio.md) and
+  [docs/design/istio.md](docs/design/istio.md). Tested end to end on k3d
+  (`scripts/test-istio-k3d.sh`).
+- **Helm: `extproc.namespace` and `extproc.podLabels`.** `ranger extproc` can
+  run in a namespace other than the release's (an `InferencePool`'s
+  `endpointPickerRef` names a Service in the pool's own namespace); its Secrets
+  must exist there, and it reaches the server by its namespace-qualified name.
+  `podLabels` adds labels to the extproc pods.
+
+### Fixed
+
+- **`ranger extproc` answered `FULL_DUPLEX_STREAMED` body chunks with an empty
+  response, so Envoy and Istio `InferencePool` gateways returned HTTP 500 for
+  every request.** In that mode Envoy forwards only the body chunks the
+  processor sends back and treats an empty response as a spurious message,
+  whatever `failure_mode_allow` says. extproc now reads the body modes from the
+  stream's `protocol_config` and streams each chunk back unchanged, with its
+  `end_of_stream`, without buffering; other processing modes are unchanged.
+
 ## [0.5.0] - 2026-12-15
 
 ### Added

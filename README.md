@@ -208,6 +208,21 @@ Retain`) and revokes its keys; an existing job is never taken over without
 - `APIKeysService`: mint, list and revoke scoped keys over the API (admin
   only; admin keys are never minted through it), and `Job.labels`
 
+**Unreleased — Istio** ([docs/istio.md](docs/istio.md), [design](docs/design/istio.md)):
+
+- Key-affinity routing for an app in an Istio mesh with no code or Ranger
+  container in its pods: the mesh clients' sidecars and Istio gateways call
+  `ranger extproc` to pick each request's pod, and the job's members are the
+  pods behind the app's Service (`membership_source: kubernetes`)
+- Helm values (`istio.enabled`, `istio.targets`) render the `EnvoyFilter`s and
+  an `AuthorizationPolicy`; mesh mTLS replaces extproc's own TLS, and only the
+  namespaces of the clients and gateways may call the picker
+- Gateway API `InferencePool` gateways work with `ranger extproc` as the
+  `endpointPickerRef` (`extproc.namespace` runs it in the pool's namespace);
+  extproc now streams `FULL_DUPLEX_STREAMED` bodies back unchanged
+- Tested on Istio 1.32 (1.27 or newer is required); ambient waypoints are not
+  supported
+
 **Roadmap:**
 
 - Asymmetric replication tuning: more replicas for hot ranges
