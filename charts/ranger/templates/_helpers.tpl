@@ -85,6 +85,38 @@ namespace never contend for a lease.
 {{- end -}}
 
 {{/*
+The operator instance (design M4): operator.instance, else the release name, so
+two releases never share a finalizer. A DNS label of at most 40 characters: it
+is part of finalizer names, API key names and label values.
+*/}}
+{{- define "ranger.operator.instance" -}}
+{{- $i := toString (default .Release.Name .Values.operator.instance) -}}
+{{- if gt (len $i) 40 -}}
+{{- fail (printf "operator.instance %q is longer than 40 characters; set operator.instance (the release name is the default)" $i) -}}
+{{- end -}}
+{{- if not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" $i) -}}
+{{- fail (printf "operator.instance %q must be a DNS label (lowercase letters, digits and '-'); set operator.instance (the release name is the default)" $i) -}}
+{{- end -}}
+{{- $i -}}
+{{- end -}}
+
+{{/*
+The operator's policy (design L9), validated so a typo cannot disable it.
+*/}}
+{{- define "ranger.operator.policyLoadSources" -}}
+{{- $p := .Values.operator.policy -}}
+{{- if not $p.loadSources -}}
+{{- fail "operator.policy.loadSources must list at least one load source (rangelet, router, none, prometheus)" -}}
+{{- end -}}
+{{- range $p.loadSources -}}
+{{- if not (toString .) -}}
+{{- fail "operator.policy.loadSources must not contain an empty name" -}}
+{{- end -}}
+{{- end -}}
+{{- join "," $p.loadSources -}}
+{{- end -}}
+
+{{/*
 The namespaces the operator watches, comma-joined: "*" when clusterWide, else
 the validated, de-duplicated operator.namespaces (default: the release
 namespace).

@@ -15,6 +15,12 @@ metadata:
 spec:
   description: Shopping carts, sharded by cart id.
 
+  # Only needed when several operators watch this namespace: the operator
+  # instance (its Helm release name by default) that reconciles this resource.
+  # Without it the first operator with operator.claimUnassigned claims it and
+  # records itself in a finalizer, ranger.reliantlabs.io/finalizer.<instance>.
+  # operatorInstance: team-a
+
   # The ready pods of Service shop/cart are the tasks: no Rangelet or sidecar
   # in the application, and a deleted pod leaves the job in about a second.
   membershipSource: kubernetes
@@ -24,6 +30,10 @@ spec:
   loadSource: router
 
   # Tuning mirrors the Ranger JobSpec; unset fields take the server's defaults.
+  # The operator's policy bounds it (Helm operator.policy.*): by default
+  # loadSource rangelet, router or none, at most 4 replicas, a rebalance
+  # interval of at least 10s and a taskTTL of at least 5s; a spec outside it
+  # is refused with reason PolicyViolation.
   taskTTL: 2m
   rebalanceInterval: 30s
 

@@ -2,6 +2,12 @@
 {{- $op := .Values.operator }}
 {{- $namespaces := include "ranger.operator.namespaces" . }}
 {{- $leaseName := include "ranger.operator.leaseName" . }}
+{{- $instance := include "ranger.operator.instance" . }}
+{{- $policy := $op.policy }}
+{{- $loadSources := include "ranger.operator.policyLoadSources" . }}
+{{- if lt (int $policy.maxReplicas) 1 }}
+{{- fail "operator.policy.maxReplicas must be at least 1" }}
+{{- end }}
 {{- if and (gt (int $op.replicaCount) 1) (not $op.leaderElect) }}
 {{- fail "operator.replicaCount above 1 requires operator.leaderElect: two replicas without a Lease would both reconcile every RangerJob" }}
 {{- end }}
@@ -9,6 +15,7 @@ apiVersion: v1
 kind: ServiceAccount
 metadata:
   name: {{ include "ranger.operator.fullname" . }}
+  namespace: {{ .Release.Namespace }}
   labels: {{- include "ranger.operator.selectorLabels" . | nindent 4 }}
 {{- if $op.clusterWide }}
 ---
@@ -99,14 +106,22 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: {{ include "ranger.operator.fullname" . }}
+  namespace: {{ .Release.Namespace }}
   labels: {{- include "ranger.operator.selectorLabels" . | nindent 4 }}
 spec:
   replicas: {{ $op.replicaCount }}
+  {{- if $op.leaderElect }}
   strategy:
     type: RollingUpdate
     rollingUpdate:
       maxUnavailable: 0
       maxSurge: 1
+  {{- else }}
+  # No Lease to keep two operators apart, so a rollout must never run the old
+  # and the new pod together.
+  strategy:
+    type: Recreate
+  {{- end }}
   selector:
     matchLabels: {{- include "ranger.operator.selectorLabels" . | nindent 6 }}
   template:
@@ -150,6 +165,18 @@ spec:
                   key: {{ $op.apiKey.secretKey | quote }}
             - name: RANGER_OPERATOR_NAMESPACES
               value: {{ $namespaces | quote }}
+            - name: RANGER_OPERATOR_INSTANCE
+              value: {{ $instance | quote }}
+            - name: RANGER_OPERATOR_CLAIM_UNASSIGNED
+              value: {{ $op.claimUnassigned | quote }}
+            - name: RANGER_OPERATOR_POLICY_LOAD_SOURCES
+              value: {{ $loadSources | quote }}
+            - name: RANGER_OPERATOR_POLICY_MAX_REPLICAS
+              value: {{ $policy.maxReplicas | quote }}
+            - name: RANGER_OPERATOR_POLICY_MIN_REBALANCE_INTERVAL
+              value: {{ $policy.minRebalanceInterval | quote }}
+            - name: RANGER_OPERATOR_POLICY_MIN_TASK_TTL
+              value: {{ $policy.minTaskTTL | quote }}
             - name: RANGER_OPERATOR_LEADER_ELECT
               value: {{ $op.leaderElect | quote }}
             - name: RANGER_OPERATOR_LEASE_NAME
@@ -177,7 +204,7 @@ spec:
                 fieldRef:
                   fieldPath: metadata.name
             {{- range $op.extraEnv }}
-            {{- if has .name (list "RANGER_URL" "RANGER_API_KEY" "RANGER_OPERATOR_NAMESPACES" "RANGER_OPERATOR_LEADER_ELECT" "RANGER_OPERATOR_LEASE_NAME" "RANGER_OPERATOR_ADMIN_ADDR" "POD_NAMESPACE" "POD_NAME") }}
+            {{- if has .name (list "RANGER_URL" "RANGER_API_KEY" "RANGER_OPERATOR_NAMESPACES" "RANGER_OPERATOR_LEADER_ELECT" "RANGER_OPERATOR_LEASE_NAME" "RANGER_OPERATOR_INSTANCE" "RANGER_OPERATOR_CLAIM_UNASSIGNED" "RANGER_OPERATOR_POLICY_LOAD_SOURCES" "RANGER_OPERATOR_POLICY_MAX_REPLICAS" "RANGER_OPERATOR_POLICY_MIN_REBALANCE_INTERVAL" "RANGER_OPERATOR_POLICY_MIN_TASK_TTL" "RANGER_OPERATOR_ADMIN_ADDR" "POD_NAMESPACE" "POD_NAME") }}
             {{- fail (printf "operator.extraEnv must not override %s" .name) }}
             {{- end }}
             - {{- toYaml . | nindent 14 }}
@@ -196,6 +223,7 @@ apiVersion: policy/v1
 kind: PodDisruptionBudget
 metadata:
   name: {{ include "ranger.operator.fullname" . }}
+  namespace: {{ .Release.Namespace }}
 spec:
   maxUnavailable: 1
   selector:

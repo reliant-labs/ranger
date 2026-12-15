@@ -183,7 +183,9 @@ func (e *Elector) Run(ctx context.Context, lead func(ctx context.Context) error)
 // acquire polls until the Lease is ours or ctx ends, reporting which.
 func (e *Elector) acquire(ctx context.Context) bool {
 	for {
-		err := e.tryAcquireOrRenew(ctx)
+		actx, cancel := context.WithTimeout(ctx, e.cfg.RenewDeadline)
+		err := e.tryAcquireOrRenew(actx)
+		cancel()
 		if err == nil {
 			return true
 		}
@@ -200,34 +202,50 @@ func (e *Elector) acquire(ctx context.Context) bool {
 }
 
 // renew keeps the Lease until ctx ends (nil) or it cannot: another replica
-// holds it, or no renewal succeeded within RenewDeadline (ErrLeadershipLost).
+// holds it, or no renewal succeeded within RenewDeadline of the last one
+// (ErrLeadershipLost).
+//
+// The deadline is anchored to the last SUCCESSFUL renewal, and every attempt,
+// a hung request included, is cut off at it. A deadline restarted after each
+// retry sleep, or a fresh timeout per attempt, would let a leader whose API
+// server stopped answering keep reconciling for up to retry period + renew
+// deadline after its last renewal; a follower that observed the Lease
+// unchanged for the lease duration may take over by then, so two replicas
+// would reconcile at once. With the anchor, the old leader has stopped
+// RenewDeadline after its last renewal, LeaseDuration-RenewDeadline before a
+// follower may act (design M2c).
 func (e *Elector) renew(ctx context.Context) error {
+	lastRenew := e.cfg.Clock.Now()
 	for {
-		deadline := e.cfg.Clock.Now().Add(e.cfg.RenewDeadline)
-		for {
-			err := e.tryAcquireOrRenew(ctx)
-			if err == nil {
-				break
-			}
-			if ctx.Err() != nil {
-				return nil
-			}
-			var held errHeldByOther
-			if errors.As(err, &held) {
-				e.log.WarnContext(ctx, "another replica took the leader-election lease", "holder", held.holder)
-				return ErrLeadershipLost
-			}
-			e.log.WarnContext(ctx, "could not renew the leader-election lease", "error", err)
-			if !e.cfg.Clock.Now().Before(deadline) {
-				return ErrLeadershipLost
-			}
-			if !e.sleep(ctx, e.cfg.RetryPeriod) {
-				return nil
-			}
+		wait := e.cfg.RetryPeriod
+		if remaining := lastRenew.Add(e.cfg.RenewDeadline).Sub(e.cfg.Clock.Now()); remaining < wait {
+			wait = remaining
 		}
-		if !e.sleep(ctx, e.cfg.RetryPeriod) {
+		if wait > 0 && !e.sleep(ctx, wait) {
 			return nil
 		}
+		attemptStart := e.cfg.Clock.Now()
+		deadline := lastRenew.Add(e.cfg.RenewDeadline)
+		if !attemptStart.Before(deadline) {
+			e.log.WarnContext(ctx, "could not renew the leader-election lease within the renew deadline", "renew_deadline", e.cfg.RenewDeadline)
+			return ErrLeadershipLost
+		}
+		actx, cancel := context.WithTimeout(ctx, deadline.Sub(attemptStart))
+		err := e.tryAcquireOrRenew(actx)
+		cancel()
+		if err == nil {
+			lastRenew = attemptStart
+			continue
+		}
+		if ctx.Err() != nil {
+			return nil
+		}
+		var held errHeldByOther
+		if errors.As(err, &held) {
+			e.log.WarnContext(ctx, "another replica took the leader-election lease", "holder", held.holder)
+			return ErrLeadershipLost
+		}
+		e.log.WarnContext(ctx, "could not renew the leader-election lease", "error", err)
 	}
 }
 
@@ -275,10 +293,9 @@ func recordOf(u *unstructured.Unstructured) leaseRecord {
 // tryAcquireOrRenew makes one attempt to hold the Lease: nil when it is ours
 // afterwards, errHeldByOther when another replica holds it and it has changed
 // within its duration (as observed locally), another error when the API
-// failed or our conditional write lost a race.
+// failed or our conditional write lost a race. The caller bounds ctx: acquire
+// by one renew deadline, renew by the deadline of the last renewal.
 func (e *Elector) tryAcquireOrRenew(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(ctx, e.cfg.RenewDeadline)
-	defer cancel()
 	now := e.cfg.Clock.Now()
 	durationSeconds := int64((e.cfg.LeaseDuration + time.Second - 1) / time.Second)
 

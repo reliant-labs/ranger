@@ -3,6 +3,7 @@ package operator
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -11,13 +12,17 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/watch"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/utils/ptr"
 
 	"github.com/reliant-labs/ranger/internal/operator/v1alpha1"
 )
+
+const testInstance = "default"
 
 func rangerJob(namespace, name string) *unstructured.Unstructured {
 	return &unstructured.Unstructured{Object: map[string]any{
@@ -34,7 +39,7 @@ func credentialSecret(namespace, name string, mutate func(*unstructured.Unstruct
 		"kind":       "Secret",
 		"metadata":   map[string]any{"namespace": namespace, "name": name},
 	}}
-	s.SetLabels(map[string]string{v1alpha1.LabelManagedBy: v1alpha1.ManagedBy})
+	s.SetLabels(map[string]string{v1alpha1.LabelManagedBy: v1alpha1.ManagedBy, v1alpha1.LabelOperatorInstance: testInstance})
 	if mutate != nil {
 		mutate(s)
 	}
@@ -72,6 +77,16 @@ func (r *recorder) wait(t *testing.T, want types.NamespacedName) {
 	}
 }
 
+// nothing fails if any key is reconciled within d.
+func (r *recorder) nothing(t *testing.T, d time.Duration) {
+	t.Helper()
+	select {
+	case k := <-r.ch:
+		t.Fatalf("unexpected reconcile of %v", k)
+	case <-time.After(d):
+	}
+}
+
 func (r *recorder) none(t *testing.T, key types.NamespacedName, within time.Duration) {
 	t.Helper()
 	timeout := time.After(within)
@@ -92,7 +107,7 @@ func (r *recorder) none(t *testing.T, key types.NamespacedName, within time.Dura
 func startController(t *testing.T, namespaces []string, workers int, reconcile ReconcileFunc, objs ...runtime.Object) (*Controller, *dynamicfake.FakeDynamicClient) {
 	t.Helper()
 	fake := newFakeDynamic(objs...)
-	c, err := NewController(ControllerConfig{Client: fake, Namespaces: namespaces, Workers: workers})
+	c, err := NewController(ControllerConfig{Client: fake, Namespaces: namespaces, Workers: workers, Instance: testInstance})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -155,11 +170,33 @@ func TestControllerSecretEventsEnqueueTheOwningRangerJob(t *testing.T) {
 			want: "cart",
 		},
 		{
-			name: "label when the reference is missing",
+			// The first version also mapped a name label; a name does not fit a
+			// label value (H2), so the owner reference is the only link.
+			name: "the uid label alone is not an owner",
 			secret: credentialSecret("shop", "cart-routing", func(s *unstructured.Unstructured) {
-				s.SetLabels(map[string]string{v1alpha1.LabelManagedBy: v1alpha1.ManagedBy, v1alpha1.LabelRangerJob: "orders"})
+				l := s.GetLabels()
+				l[v1alpha1.LabelRangerJobUID] = "uid-orders"
+				s.SetLabels(l)
 			}),
-			want: "orders",
+			want: "",
+		},
+		{
+			name: "another operator instance's Secret is not watched",
+			secret: credentialSecret("shop", "cart-other", func(s *unstructured.Unstructured) {
+				l := s.GetLabels()
+				l[v1alpha1.LabelOperatorInstance] = "other"
+				s.SetLabels(l)
+				s.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: v1alpha1.APIVersion, Kind: v1alpha1.Kind, Name: "cart", UID: "u1", Controller: ptr.To(true)}})
+			}),
+			want: "",
+		},
+		{
+			name: "a Secret without an instance label is not watched",
+			secret: credentialSecret("shop", "cart-legacy", func(s *unstructured.Unstructured) {
+				s.SetLabels(map[string]string{v1alpha1.LabelManagedBy: v1alpha1.ManagedBy})
+				s.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: v1alpha1.APIVersion, Kind: v1alpha1.Kind, Name: "cart", UID: "u1", Controller: ptr.To(true)}})
+			}),
+			want: "",
 		},
 		{
 			name: "non-controller RangerJob reference is not an owner",
@@ -185,12 +222,7 @@ func TestControllerSecretEventsEnqueueTheOwningRangerJob(t *testing.T) {
 				t.Fatal(err)
 			}
 			if tt.want == "" {
-				rec.none(t, types.NamespacedName{Namespace: "shop", Name: "cart"}, 300*time.Millisecond)
-				select {
-				case k := <-rec.ch:
-					t.Fatalf("unexpected reconcile of %v", k)
-				default:
-				}
+				rec.nothing(t, 300*time.Millisecond)
 				return
 			}
 			rec.wait(t, types.NamespacedName{Namespace: "shop", Name: tt.want})
@@ -416,6 +448,8 @@ func TestNewControllerValidates(t *testing.T) {
 		"no namespaces":    {Client: c, Workers: 1},
 		"zero workers":     {Client: c, Namespaces: []string{"a"}, Workers: 0},
 		"too many workers": {Client: c, Namespaces: []string{"a"}, Workers: MaxWorkers + 1},
+		"bad instance":     {Client: c, Namespaces: []string{"a"}, Workers: 1, Instance: "Not_A_Label"},
+		"long instance":    {Client: c, Namespaces: []string{"a"}, Workers: 1, Instance: strings.Repeat("a", 41)},
 	} {
 		if _, err := NewController(cfg); err == nil {
 			t.Errorf("%s: want an error", name)
@@ -424,6 +458,60 @@ func TestNewControllerValidates(t *testing.T) {
 	for _, w := range []int{MinWorkers, MaxWorkers} {
 		if _, err := NewController(ControllerConfig{Client: c, Namespaces: []string{"a"}, Workers: w}); err != nil {
 			t.Errorf("workers %d: %v", w, err)
+		}
+	}
+}
+
+func TestControllerSecretGetterOnlySeesItsInstance(t *testing.T) {
+	other := credentialSecret("shop", "theirs", func(s *unstructured.Unstructured) {
+		l := s.GetLabels()
+		l[v1alpha1.LabelOperatorInstance] = "other"
+		s.SetLabels(l)
+	})
+	c, _ := startController(t, []string{"shop"}, 1, func(context.Context, string, string) (Result, error) { return Result{}, nil },
+		credentialSecret("shop", "mine", nil), other)
+	if _, err := c.Secrets("shop", "mine"); err != nil {
+		t.Fatalf("own Secret: %v", err)
+	}
+	if _, err := c.Secrets("shop", "theirs"); !apierrors.IsNotFound(err) {
+		t.Fatalf("another instance's Secret: err = %v, want NotFound", err)
+	}
+}
+
+// TestSelectorFilterPassesBookmarks: the instance filter on the Secret watch
+// must never drop a BOOKMARK. With client-go's streaming list, the bookmark
+// annotated k8s.io/initial-events-end is what ends the initial list; the
+// first version filtered it out by its (absent) labels, and on a real API
+// server the Secret informer never synced, so the leader never became ready.
+func TestSelectorFilterPassesBookmarks(t *testing.T) {
+	match, err := labels.Parse("app.kubernetes.io/managed-by=ranger-operator,ranger.reliantlabs.io/operator-instance=a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	filter := selectorFilter(match)
+	obj := func(l map[string]string) *unstructured.Unstructured {
+		u := &unstructured.Unstructured{}
+		u.SetLabels(l)
+		return u
+	}
+	bookmark := obj(nil)
+	bookmark.SetAnnotations(map[string]string{"k8s.io/initial-events-end": "true"})
+	mine := map[string]string{"app.kubernetes.io/managed-by": "ranger-operator", "ranger.reliantlabs.io/operator-instance": "a"}
+	theirs := map[string]string{"app.kubernetes.io/managed-by": "ranger-operator", "ranger.reliantlabs.io/operator-instance": "b"}
+	for _, tt := range []struct {
+		name string
+		ev   watch.Event
+		keep bool
+	}{
+		{"initial-events-end bookmark", watch.Event{Type: watch.Bookmark, Object: bookmark}, true},
+		{"error event", watch.Event{Type: watch.Error, Object: obj(nil)}, true},
+		{"this instance's Secret", watch.Event{Type: watch.Added, Object: obj(mine)}, true},
+		{"another instance's Secret added", watch.Event{Type: watch.Added, Object: obj(theirs)}, false},
+		{"another instance's Secret modified", watch.Event{Type: watch.Modified, Object: obj(theirs)}, false},
+		{"another instance's Secret deleted", watch.Event{Type: watch.Deleted, Object: obj(theirs)}, false},
+	} {
+		if _, keep := filter(tt.ev); keep != tt.keep {
+			t.Errorf("%s: kept = %v, want %v", tt.name, keep, tt.keep)
 		}
 	}
 }

@@ -6,14 +6,21 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
+
+	jobsv1 "github.com/reliant-labs/ranger/gen/services/jobs/v1"
+	sharedv1 "github.com/reliant-labs/ranger/gen/shared/v1"
+	"github.com/reliant-labs/ranger/internal/operator/v1alpha1"
+	"github.com/reliant-labs/ranger/pkg/rangerclient"
 )
 
 func goodOptions() Options {
@@ -26,6 +33,7 @@ func goodOptions() Options {
 		Identity:       "pod-1",
 		ResyncInterval: 30 * time.Second,
 		Workers:        4,
+		Instance:       "default",
 	}
 }
 
@@ -199,4 +207,126 @@ func httpGet(ctx context.Context, url string) (*http.Response, error) {
 		return nil, err
 	}
 	return http.DefaultClient.Do(req)
+}
+
+func TestValidateInstance(t *testing.T) {
+	for _, tt := range []struct {
+		in      string
+		wantErr bool
+	}{
+		{"default", false},
+		{"team-a", false},
+		{"a", false},
+		{strings.Repeat("a", MaxInstanceLength), false},
+		{strings.Repeat("a", MaxInstanceLength+1), true},
+		{"", true},
+		{"Upper", true},
+		{"under_score", true},
+		{"-lead", true},
+		{"trail-", true},
+		{"dot.ted", true},
+	} {
+		if err := ValidateInstance(tt.in); (err != nil) != tt.wantErr {
+			t.Errorf("ValidateInstance(%q) = %v, wantErr %v", tt.in, err, tt.wantErr)
+		}
+	}
+}
+
+func TestOptionsValidateInstance(t *testing.T) {
+	o := goodOptions()
+	o.Instance = ""
+	r, err := o.validate()
+	if err != nil || r.Instance != "default" {
+		t.Fatalf("empty instance = %q, %v; want it to default", r.Instance, err)
+	}
+	o.Instance = "Bad_Instance"
+	if _, err := o.validate(); err == nil || !strings.Contains(err.Error(), "--instance") {
+		t.Fatalf("err = %v, want one mentioning --instance", err)
+	}
+	o.Instance = strings.Repeat("a", MaxInstanceLength+1)
+	if _, err := o.validate(); err == nil || !strings.Contains(err.Error(), "--instance") {
+		t.Fatalf("err = %v, want one mentioning --instance", err)
+	}
+}
+
+func TestParsePolicy(t *testing.T) {
+	tests := []struct {
+		name        string
+		sources     string
+		maxReplicas int32
+		rebal, ttl  time.Duration
+		want        v1alpha1.Policy
+		wantErr     string
+	}{
+		{"defaults", "rangelet,router,none", 4, 10 * time.Second, 5 * time.Second,
+			v1alpha1.Policy{LoadSources: []string{"rangelet", "router", "none"}, MaxReplicas: 4, MinRebalanceInterval: 10 * time.Second, MinTaskTTL: 5 * time.Second}, ""},
+		{"spaces and duplicates", " rangelet , prometheus,rangelet ", 1, 0, 0,
+			v1alpha1.Policy{LoadSources: []string{"rangelet", "prometheus"}, MaxReplicas: 1}, ""},
+		{"empty source name", "rangelet,,router", 4, 0, 0, v1alpha1.Policy{}, "--policy-load-sources"},
+		{"no sources", "", 4, 0, 0, v1alpha1.Policy{}, "--policy-load-sources"},
+		{"only blanks", " , ", 4, 0, 0, v1alpha1.Policy{}, "--policy-load-sources"},
+		{"zero max replicas", "none", 0, 0, 0, v1alpha1.Policy{}, "--policy-max-replicas"},
+		{"negative max replicas", "none", -1, 0, 0, v1alpha1.Policy{}, "--policy-max-replicas"},
+		{"too many replicas", "none", 256, 0, 0, v1alpha1.Policy{}, "--policy-max-replicas"},
+		{"negative rebalance", "none", 4, -time.Second, 0, v1alpha1.Policy{}, "--policy-min-rebalance-interval"},
+		{"negative ttl", "none", 4, 0, -time.Second, v1alpha1.Policy{}, "--policy-min-task-ttl"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := ParsePolicy(tt.sources, tt.maxReplicas, tt.rebal, tt.ttl)
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("err = %v, want one mentioning %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Fatalf("policy = %+v, want %+v", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestRangerClientsRefuseRedirects is L5: a Ranger URL (or a proxy in front of
+// it) that answers 307 must not make the operator re-send its admin key to
+// wherever the Location points. The first version used the default client,
+// which follows a 307/308 and copies custom headers, X-API-Key included.
+func TestRangerClientsRefuseRedirects(t *testing.T) {
+	var gotKey atomic.Value
+	var hits atomic.Int32
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		gotKey.Store(r.Header.Get(rangerclient.APIKeyHeader))
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer target.Close()
+	redirector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+r.URL.Path, http.StatusTemporaryRedirect)
+	}))
+	defer redirector.Close()
+
+	for name, hc := range map[string]*http.Client{"default client": nil, "caller-supplied client": {Timeout: 5 * time.Second}} {
+		t.Run(name, func(t *testing.T) {
+			hits.Store(0)
+			o := goodOptions()
+			o.RangerURL = redirector.URL
+			o.APIKey = "secret-admin-key"
+			o.HTTPClient = hc
+			r, err := o.validate()
+			if err != nil {
+				t.Fatal(err)
+			}
+			jobs, _ := rangerClients(r)
+			_, err = jobs.GetJobStatus(t.Context(), &jobsv1.GetJobStatusRequest{Job: &sharedv1.JobRef{Namespace: "shop", Name: "cart"}})
+			if err == nil {
+				t.Fatal("a redirected call must fail")
+			}
+			if n := hits.Load(); n != 0 {
+				t.Fatalf("the redirect target received %d request(s) (X-API-Key %q): the operator followed the redirect", n, gotKey.Load())
+			}
+		})
+	}
 }

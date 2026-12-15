@@ -37,6 +37,17 @@ func resolveOperator(cfg *config.OperatorConfig, hostname func() (string, error)
 		Workers:                   int(cfg.GetWorkers()),
 		AllowJobNamespaceOverride: cfg.GetAllowJobNamespaceOverride(),
 		Kubeconfig:                cfg.GetKubeconfig(),
+		Instance:                  cfg.GetInstance(),
+		ClaimUnassigned:           cfg.GetClaimUnassigned(),
+	}
+	var err error
+	out.Policy, err = operator.ParsePolicy(cfg.GetPolicyLoadSources(), cfg.GetPolicyMaxReplicas(),
+		cfg.GetPolicyMinRebalanceInterval().AsDuration(), cfg.GetPolicyMinTaskTtl().AsDuration())
+	if err != nil {
+		return out, err
+	}
+	if err := operator.ValidateInstance(out.Instance); err != nil {
+		return out, fmt.Errorf("--instance: %w", err)
 	}
 	if out.Identity == "" {
 		h, err := hostname()

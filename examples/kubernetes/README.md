@@ -43,6 +43,13 @@ Each Secret holds `RANGER_API_KEY`, `RANGER_URL`, `RANGER_NAMESPACE` and
 `RANGER_JOB`, the environment variables `ranger extproc`, `ranger sidecar` and
 the examples read, so a container takes the whole Secret with `envFrom`.
 
+Everything the operator writes names its instance (`operator.instance`, the Helm
+release name by default): the finalizer on the resource
+(`ranger.reliantlabs.io/finalizer.<instance>`), the `operator-instance` label on
+the Secrets and on the Ranger job, and the key names. Two operators over one
+namespace need different instances, and all but one `operator.claimUnassigned:
+false`; a resource then names its operator with `spec.operatorInstance`.
+
 ## 3. Envoy and `ranger extproc`, with the minted key
 
 The route table is the one of [`examples/envoy`](../envoy) with the job renamed

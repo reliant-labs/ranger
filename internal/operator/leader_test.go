@@ -3,7 +3,9 @@ package operator
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -12,6 +14,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/dynamic"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	clienttesting "k8s.io/client-go/testing"
 	clocktesting "k8s.io/utils/clock/testing"
@@ -351,5 +354,146 @@ func TestElectorRunPropagatesLeadError(t *testing.T) {
 	}
 	if got := holderOf(t, c); got != "" {
 		t.Fatalf("holder = %q, want released", got)
+	}
+}
+
+// flakyClient wraps a dynamic client so Lease updates start to hang (until the
+// request's context ends, as a real client does when the API server stops
+// answering) or fail at once, and records when the last update succeeded.
+type flakyClient struct {
+	dynamic.Interface
+	mode atomic.Int32 // 0 healthy, 1 hang, 2 fail
+
+	mu       sync.Mutex
+	lastGood time.Time
+}
+
+func (f *flakyClient) Resource(gvr schema.GroupVersionResource) dynamic.NamespaceableResourceInterface {
+	return flakyResource{NamespaceableResourceInterface: f.Interface.Resource(gvr), f: f}
+}
+
+type flakyResource struct {
+	dynamic.NamespaceableResourceInterface
+	f *flakyClient
+}
+
+func (r flakyResource) Namespace(ns string) dynamic.ResourceInterface {
+	return flakyNamespaced{ResourceInterface: r.NamespaceableResourceInterface.Namespace(ns), f: r.f}
+}
+
+type flakyNamespaced struct {
+	dynamic.ResourceInterface
+	f *flakyClient
+}
+
+func (n flakyNamespaced) Update(ctx context.Context, u *unstructured.Unstructured, o metav1.UpdateOptions, sub ...string) (*unstructured.Unstructured, error) {
+	switch n.f.mode.Load() {
+	case 1:
+		<-ctx.Done()
+		return nil, ctx.Err()
+	case 2:
+		return nil, errors.New("api server unavailable")
+	}
+	out, err := n.ResourceInterface.Update(ctx, u, o, sub...)
+	if err == nil {
+		n.f.mu.Lock()
+		n.f.lastGood = time.Now()
+		n.f.mu.Unlock()
+	}
+	return out, err
+}
+
+// TestElectorStopsWithinRenewDeadlineOfLastRenewal is M2c: when renewals hang
+// or fail, the leader must stop leading by lastRenewal+renewDeadline. The
+// first version started a fresh renew deadline (and gave each attempt its own
+// full timeout) after every retry sleep, so it kept reconciling for up to
+// lastRenewal+retryPeriod+renewDeadline: past the moment a follower, which
+// waits one lease duration, is entitled to take over once the margins shrink.
+func TestElectorStopsWithinRenewDeadlineOfLastRenewal(t *testing.T) {
+	const (
+		renewDeadline = time.Second
+		retryPeriod   = 500 * time.Millisecond
+		slack         = 300 * time.Millisecond // well under retryPeriod, the old code's overshoot
+	)
+	for name, mode := range map[string]int32{"updates hang": 1, "updates fail": 2} {
+		t.Run(name, func(t *testing.T) {
+			c := &flakyClient{Interface: newFakeDynamic()}
+			e, err := NewElector(ElectorConfig{
+				Client: c, Namespace: testLeaseNS, Name: testLeaseName, Identity: "a",
+				LeaseDuration: 5 * time.Second, RenewDeadline: renewDeadline, RetryPeriod: retryPeriod,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			leading := make(chan struct{})
+			stopped := make(chan time.Time, 1)
+			done := make(chan error, 1)
+			go func() {
+				done <- e.Run(t.Context(), func(ctx context.Context) error {
+					close(leading)
+					<-ctx.Done()
+					stopped <- time.Now()
+					return nil
+				})
+			}()
+			select {
+			case <-leading:
+			case <-time.After(10 * time.Second):
+				t.Fatal("never led")
+			}
+			// Let a couple of renewals succeed, then break the API server.
+			// Wait for two renewals beyond the acquisition, then break the API server.
+			first := time.Now()
+			for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+				c.mu.Lock()
+				renewed := c.lastGood.After(first.Add(retryPeriod))
+				c.mu.Unlock()
+				if renewed {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("the leader never renewed")
+				}
+			}
+			c.mode.Store(mode)
+			c.mu.Lock()
+			last := c.lastGood
+			c.mu.Unlock()
+			if last.IsZero() {
+				t.Fatal("no renewal succeeded before the API server broke")
+			}
+			var stopAt time.Time
+			select {
+			case stopAt = <-stopped:
+			case <-time.After(15 * time.Second):
+				t.Fatal("the leader never stopped")
+			}
+			// last may be a renewal that landed just before the switch; a later
+			// one cannot exist because every update since has hung or failed.
+			c.mu.Lock()
+			last = c.lastGood
+			c.mu.Unlock()
+			if got := stopAt.Sub(last); got > renewDeadline+slack {
+				t.Fatalf("the leader kept leading %s after its last renewal; it must stop within the %s renew deadline", got, renewDeadline)
+			}
+			select {
+			case err := <-done:
+				if !errors.Is(err, ErrLeadershipLost) {
+					t.Fatalf("Run = %v, want ErrLeadershipLost", err)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("Run did not return")
+			}
+		})
+	}
+}
+
+func TestNewElectorRequiresLeaseLongerThanRenewDeadline(t *testing.T) {
+	_, err := NewElector(ElectorConfig{
+		Client: newFakeDynamic(), Namespace: "n", Name: "l", Identity: "i",
+		LeaseDuration: 10 * time.Second, RenewDeadline: 10 * time.Second, RetryPeriod: time.Second,
+	})
+	if err == nil || !strings.Contains(err.Error(), "lease duration") {
+		t.Fatalf("err = %v, want a lease duration > renew deadline refusal", err)
 	}
 }

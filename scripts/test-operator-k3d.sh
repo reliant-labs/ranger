@@ -7,9 +7,12 @@
 # runs there as a Deployment behind the Service "cart". One RangerJob "cart"
 # (membershipSource kubernetes, credentials for routing and proxy) is applied.
 # Asserts, in order:
-#   1. the Ranger job shop/cart exists with the spec, labelled with the CR's UID;
-#   2. both credential Secrets exist with the four env keys and owner references;
-#   3. the CR goes Ready with liveTasks == the backend's replicas;
+#   1. the Ranger job shop/cart exists with the spec, labelled with the CR's UID
+#      and the operator instance (no name label: names do not fit label values);
+#   2. both credential Secrets exist with the four env keys, the rangerjob-uid
+#      and operator-instance labels and owner references;
+#   3. the CR carries this instance's finalizer, goes Ready with liveTasks ==
+#      the backend's replicas;
 #   4. the routing key authenticates GetAssignment and is refused ReportLoad
 #      and CreateJob; the proxy key authenticates GetAssignment;
 #   5. an out-of-band UpdateJob is reverted within the resync interval, with a
@@ -19,7 +22,16 @@
 #   8. rotation (annotation) re-mints, and the old key is rejected;
 #   9. deleting a credential Secret re-mints it, and the replaced key is rejected;
 #  10. deleting the RangerJob deletes the job, revokes the keys and
-#      garbage-collects the Secrets.
+#      garbage-collects the Secrets;
+#  11. a RangerJob with a 200-character metadata.name (and spec.jobName) is
+#      Ready and its Secrets are written;
+#  12. two operator instances over one namespace: a second operator
+#      (operator.instance=other, claimUnassigned=false) reconciles only the
+#      RangerJob that names it, and leaves the first instance's alone, and the
+#      first leaves its;
+#  13. adoption needs Ranger's consent: a job made through the API is refused
+#      (AdoptionRefused) until `ranger job allow-adoption` labels it with the
+#      RangerJob's UID, then adopted.
 #
 # Optional: RANGER_TEST_IMAGE (a registry image of Ranger; otherwise this
 # checkout is built), K3D_CLUSTER, K3D_SUBNET, POSTGRES_IMAGE.
@@ -32,6 +44,7 @@ backend_image="ranger-envoy-backend:operator-$cluster"
 source_image=${RANGER_TEST_IMAGE:-}
 postgres=${POSTGRES_IMAGE:-postgres:16-alpine}
 release=op
+second=op2
 work=$(mktemp -d "${TMPDIR:-/tmp}/ranger-op.XXXXXX")
 pids=()
 created=false
@@ -47,8 +60,14 @@ cleanup() {
       kubectl get pods -A -o wide
       echo "--- rangerjob"
       kubectl -n shop get rangerjob cart -o yaml
+      echo "--- all rangerjobs"
+      kubectl -n shop get rangerjob -o custom-columns=NAME:.metadata.name,FINALIZERS:.metadata.finalizers
       echo "--- operator logs"
-      kubectl -n ranger logs deploy/$release-ranger-operator --all-containers --tail=120
+      # Every replica: the leader and the follower fail differently.
+      kubectl -n ranger logs -l "app.kubernetes.io/instance=$release,app.kubernetes.io/component=operator" \
+        --all-containers --prefix --tail=120
+      echo "--- second operator logs"
+      kubectl -n ranger logs deploy/$second-ranger-operator --all-containers --tail=60
       echo "--- events (shop)"
       kubectl -n shop get events --sort-by=.lastTimestamp
       echo "--- secrets (shop, names only)"
@@ -141,6 +160,19 @@ jobs=services.jobs.v1.JobsService
 asg=services.assignments.v1.AssignmentsService
 ref='{"job":{"namespace":"shop","name":"cart"}}'
 status() { status_json=$(api "$admin" $jobs/GetJobStatus "$ref") && jq -e '.job.id' <<<"$status_json" >/dev/null && printf '%s' "$status_json"; }
+# job_status <namespace> <name>: the Ranger job's status (a failure when it does not exist).
+job_status() { api "$admin" $jobs/GetJobStatus "{\"job\":{\"namespace\":\"$1\",\"name\":\"$2\"}}" | jq -e '.job.id' >/dev/null && cat "$work/body"; }
+# crf <name> <jsonpath>: a field of shop's RangerJob <name>.
+crf() { kubectl -n shop get rangerjob "$1" -o jsonpath="$2"; }
+# finalizers_are <name> <finalizer...>: the RangerJob's finalizers are exactly these.
+finalizers_are() {
+  local name=$1 want
+  shift
+  want=$(printf '%s\n' "$@" | sort | jq -R . | jq -s -c .)
+  [[ $(kubectl -n shop get rangerjob "$name" -o json | jq -c '(.metadata.finalizers // []) | sort') == "$want" ]]
+}
+synced_reason_is() { [[ $(crf "$1" '{.status.conditions[?(@.type=="Synced")].reason}') == "$2" ]]; }
+fin="ranger.reliantlabs.io/finalizer"
 secret_field() { kubectl -n shop get secret "$1" -o json | jq -er --arg k "$2" '.data[$k] | @base64d'; }
 cr() { kubectl -n shop get rangerjob cart -o jsonpath="$1"; }
 interval_is() { status | jq -e --arg v "$1" '.job.spec.rebalanceInterval == $v'; }
@@ -238,6 +270,8 @@ kubectl -n ranger rollout status deployment/$release-ranger --timeout=120s
 kubectl get crd rangerjobs.ranger.reliantlabs.io >/dev/null
 kubectl wait --for=condition=Established crd/rangerjobs.ranger.reliantlabs.io --timeout=60s
 
+# Create the file first: the backgrounded redirect may not have when sed reads it.
+: >"$work/port"
 kubectl -n ranger port-forward svc/$release-ranger :8080 > "$work/port" 2>&1 &
 pids+=("$!")
 port=
@@ -303,9 +337,10 @@ jq -e --arg uid "$uid" '
   and .job.labels["ranger.reliantlabs.io/managed-by"] == "ranger-operator"
   and .job.labels["ranger.reliantlabs.io/owner-uid"] == $uid
   and .job.labels["ranger.reliantlabs.io/owner-namespace"] == "shop"
-  and .job.labels["ranger.reliantlabs.io/owner-name"] == "cart"' <<<"$status_json" >/dev/null \
+  and .job.labels["ranger.reliantlabs.io/operator-instance"] == "'"$release"'"
+  and (.job.labels | has("ranger.reliantlabs.io/owner-name") | not)' <<<"$status_json" >/dev/null \
   || fail "the Ranger job does not match the RangerJob: $status_json"
-echo "1. job shop/cart exists, labelled with owner-uid $uid"
+echo "1. job shop/cart exists, labelled with owner-uid $uid and instance $release"
 
 # 2. Both Secrets, in the shape envFrom needs, owned by the CR.
 wait_for 60 "both credential Secrets" kubectl -n shop get secret cart-ranger-routing cart-ranger-proxy
@@ -317,6 +352,9 @@ for s in cart-ranger-routing cart-ranger-proxy; do
     and (.data.RANGER_JOB | @base64d) == "cart"
     and (.data.RANGER_URL | @base64d) == "'"http://$release-ranger.ranger.svc:8080"'"
     and .metadata.labels["app.kubernetes.io/managed-by"] == "ranger-operator"
+    and .metadata.labels["ranger.reliantlabs.io/rangerjob-uid"] == $uid
+    and .metadata.labels["ranger.reliantlabs.io/operator-instance"] == "'"$release"'"
+    and (.metadata.labels | has("ranger.reliantlabs.io/rangerjob") | not)
     and (.metadata.annotations["ranger.reliantlabs.io/key-prefix"] | length) > 0
     and (.metadata.ownerReferences | length) == 1
     and .metadata.ownerReferences[0].kind == "RangerJob"
@@ -335,6 +373,8 @@ kubectl -n shop wait --for=condition=Ready rangerjob/cart --timeout=120s
 wait_for 60 "liveTasks == 3" live_tasks_are 3
 [[ $(cr '{.status.job.name}') == cart ]]
 generation_observed
+finalizers_are cart "$fin.$release" || fail "cart finalizers = $(cr '{.metadata.finalizers}'), want [$fin.$release]"
+[[ $(cr '{.metadata.annotations.ranger\.reliantlabs\.io/operator-instance}') == "$release" ]] || fail "cart does not record the claiming instance"
 echo "3. RangerJob Ready, liveTasks=$(cr '{.status.liveTasks}'), generation $(cr '{.status.generation}')"
 
 # 4. The minted keys authenticate with exactly their roles.
@@ -402,11 +442,116 @@ echo "9. deleted Secret re-minted; the lost key is revoked"
 # 10. Deleting the RangerJob deletes the job, revokes the keys, collects the Secrets.
 kubectl -n shop delete rangerjob cart --wait=true --timeout=90s
 denied "$admin" $jobs/GetJobStatus "$ref" not_found
-allowed "$admin" services.apikeys.v1.APIKeysService/ListAPIKeys '{"namePrefix":"rangerjob/'"$uid"'/"}'
+allowed "$admin" services.apikeys.v1.APIKeysService/ListAPIKeys '{"namePrefix":"rangerjob/'"$release"'/'"$uid"'/"}'
 jq -e '(.apiKeys // []) | length == 0' "$work/body" >/dev/null || fail "keys of the deleted RangerJob remain listed: $(jq -c '[.apiKeys[]?.prefix]' "$work/body")"
 denied "$routing_key" $asg/GetAssignment "$ref" unauthenticated
 denied "$proxy_key" $asg/GetAssignment "$ref" unauthenticated
 wait_for 60 "the credential Secrets garbage-collected" secrets_gone
 echo "10. RangerJob deleted: job gone, keys rejected and unlisted, Secrets collected"
 
-printf 'RangerJob operator: job, credentials, drift revert, edits, admission, rotation, re-mint and deletion passed.\n'
+# 11. Names of any length: a 200-character metadata.name with spec.jobName.
+long=$(printf 'x%.0s' $(seq 1 200))
+cat <<EOF | kubectl apply -f -
+apiVersion: ranger.reliantlabs.io/v1alpha1
+kind: RangerJob
+metadata: {name: $long, namespace: shop}
+spec:
+  jobName: longjob
+  description: a 200-character resource name
+  membershipSource: kubernetes
+  membershipSourceParams: {service: cart, port: http}
+  credentials:
+    - {role: proxy, secretName: longjob-ranger-proxy}
+EOF
+kubectl -n shop wait --for=condition=Ready "rangerjob/$long" --timeout=120s
+long_uid=$(kubectl -n shop get rangerjob "$long" -o jsonpath='{.metadata.uid}')
+wait_for 60 "the long job's Secret" kubectl -n shop get secret longjob-ranger-proxy
+kubectl -n shop get secret longjob-ranger-proxy -o json | jq -e --arg uid "$long_uid" --arg n "$long" '
+  .metadata.labels["ranger.reliantlabs.io/rangerjob-uid"] == $uid
+  and .metadata.ownerReferences[0].name == $n and (.metadata.ownerReferences[0].name | length) == 200' >/dev/null \
+  || fail "the long-named RangerJob's Secret is not as designed"
+job_status shop longjob | jq -e --arg uid "$long_uid" '.job.labels["ranger.reliantlabs.io/owner-uid"] == $uid' >/dev/null \
+  || fail "the job longjob is not owned by the long-named RangerJob"
+kubectl -n shop delete rangerjob "$long" --wait=true --timeout=90s
+denied "$admin" $jobs/GetJobStatus '{"job":{"namespace":"shop","name":"longjob"}}' not_found
+echo "11. a 200-character RangerJob name works: job longjob, Secret labelled with the UID"
+
+# 12. Two operator instances over one namespace. The second is the chart's operator
+# manifests for another release, applied on their own (the control plane is the first
+# release's): instance "other", never claiming a RangerJob that names no instance.
+helm template "$second" ./charts/ranger --namespace ranger --show-only templates/operator.yaml \
+  --set database.existingSecret=ranger-db --set kubernetesMembership.enabled=true --set 'kubernetesMembership.namespaces={shop}' \
+  --set image.repository=ranger --set "image.tag=operator-$cluster" --set image.pullPolicy=Never \
+  --set operator.enabled=true --set operator.apiKey.existingSecret=ranger-operator-key \
+  --set 'operator.namespaces={shop}' --set operator.resyncInterval=5s --set operator.replicaCount=1 \
+  --set "operator.rangerURL=http://$release-ranger.ranger.svc:8080" --set operator.instance=other \
+  --set operator.claimUnassigned=false | kubectl apply -f -
+kubectl -n ranger rollout status "deployment/$second-ranger-operator" --timeout=120s
+cat <<EOF | kubectl apply -f -
+apiVersion: ranger.reliantlabs.io/v1alpha1
+kind: RangerJob
+metadata: {name: shared, namespace: shop}
+spec:
+  membershipSource: kubernetes
+  membershipSourceParams: {service: cart, port: http}
+  credentials:
+    - {role: routing, secretName: shared-ranger-routing}
+---
+apiVersion: ranger.reliantlabs.io/v1alpha1
+kind: RangerJob
+metadata: {name: mine, namespace: shop}
+spec:
+  operatorInstance: other
+  membershipSource: kubernetes
+  membershipSourceParams: {service: cart, port: http}
+  credentials:
+    - {role: routing, secretName: mine-ranger-routing}
+EOF
+kubectl -n shop wait --for=condition=Ready rangerjob/shared rangerjob/mine --timeout=120s
+# Settle for three resync intervals, so a wrong claim would have been made by now.
+sleep 16
+finalizers_are shared "$fin.$release" || fail "shared (names no instance) finalizers = $(crf shared '{.metadata.finalizers}'), want only the first instance's"
+finalizers_are mine "$fin.other" || fail "mine (operatorInstance: other) finalizers = $(crf mine '{.metadata.finalizers}'), want only $fin.other"
+[[ $(crf shared '{.metadata.annotations.ranger\.reliantlabs\.io/operator-instance}') == "$release" ]] || fail "shared does not record its claimant"
+job_status shop shared | jq -e '.job.labels["ranger.reliantlabs.io/operator-instance"] == "'"$release"'"' >/dev/null || fail "job shop/shared is not the first instance's"
+job_status shop mine | jq -e '.job.labels["ranger.reliantlabs.io/operator-instance"] == "other"' >/dev/null || fail "job shop/mine is not the second instance's"
+for pair in "shared-ranger-routing:$release" mine-ranger-routing:other; do
+  kubectl -n shop get secret "${pair%%:*}" -o json | jq -e --arg i "${pair##*:}" '.metadata.labels["ranger.reliantlabs.io/operator-instance"] == $i' >/dev/null \
+    || fail "Secret ${pair%%:*} is not labelled with instance ${pair##*:}"
+done
+kubectl -n shop delete rangerjob shared mine --wait=true --timeout=90s
+denied "$admin" $jobs/GetJobStatus '{"job":{"namespace":"shop","name":"shared"}}' not_found
+denied "$admin" $jobs/GetJobStatus '{"job":{"namespace":"shop","name":"mine"}}' not_found
+echo "12. two instances: shared claimed by $release only, mine reconciled by other only; both cleaned up by their own"
+
+# 13. Adoption needs Ranger's consent. A job made through the API, then a RangerJob
+# of the same name that asks to adopt it: refused until a Ranger admin consents.
+allowed "$admin" $jobs/CreateJob '{"namespace":"shop","name":"legacy","description":"made with the API","spec":{"rebalanceInterval":"30s","taskTtl":"60s"}}'
+cat <<EOF | kubectl apply -f -
+apiVersion: ranger.reliantlabs.io/v1alpha1
+kind: RangerJob
+metadata:
+  name: legacy
+  namespace: shop
+  annotations: {ranger.reliantlabs.io/adopt: "true"}
+spec:
+  description: adopted by the operator
+  rebalanceInterval: 20s
+EOF
+legacy_uid=$(crf legacy '{.metadata.uid}')
+wait_for 60 "AdoptionRefused" synced_reason_is legacy AdoptionRefused
+msg=$(crf legacy '{.status.conditions[?(@.type=="Synced")].message}')
+grep -q "allow-adoption shop/legacy --rangerjob-uid $legacy_uid" <<<"$msg" || fail "the refusal does not print the consent command with the UID: $msg"
+job_status shop legacy | jq -e '(.job.labels // {}) | has("ranger.reliantlabs.io/owner-uid") | not' >/dev/null || fail "the job was taken without consent"
+job_status shop legacy | jq -e '.job.spec.rebalanceInterval == "30s"' >/dev/null || fail "the refused adoption changed the job"
+kubectl -n ranger exec "deploy/$release-ranger" -- /app/ranger job allow-adoption shop/legacy --rangerjob-uid "$legacy_uid"
+wait_for 60 "legacy adopted" synced_reason_is legacy Synced
+job_status shop legacy | jq -e --arg uid "$legacy_uid" '
+  .job.labels["ranger.reliantlabs.io/owner-uid"] == $uid
+  and (.job.labels | has("ranger.reliantlabs.io/adoptable-by") | not)
+  and .job.spec.rebalanceInterval == "20s"' >/dev/null || fail "the adopted job is not as designed: $(cat "$work/body")"
+kubectl -n shop delete rangerjob legacy --wait=true --timeout=90s
+denied "$admin" $jobs/GetJobStatus '{"job":{"namespace":"shop","name":"legacy"}}' not_found
+echo "13. adoption: refused without consent, adopted after allow-adoption; the job follows the spec"
+
+printf 'RangerJob operator: job, credentials, drift revert, edits, admission, rotation, re-mint, deletion, long names, instances and adoption passed.\n'

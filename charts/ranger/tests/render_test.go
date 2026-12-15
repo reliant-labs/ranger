@@ -459,7 +459,7 @@ func checkLeaseRBAC(t *testing.T, out []byte, leaseName string) {
 
 func operatorDeployment(t *testing.T, rendered []byte) map[string]any {
 	t.Helper()
-	d := named(t, rendered, "Deployment", "t-ranger-operator")[""]
+	d := named(t, rendered, "Deployment", "t-ranger-operator")["prod"]
 	if d == nil {
 		t.Fatal("no operator Deployment rendered")
 	}
@@ -501,7 +501,7 @@ func TestOperatorDisabledRendersNothing(t *testing.T) {
 func TestOperatorDefault(t *testing.T) {
 	out := mustHelmOperator(t)
 
-	sa := named(t, out, "ServiceAccount", "t-ranger-operator")[""]
+	sa := named(t, out, "ServiceAccount", "t-ranger-operator")["prod"]
 	if sa == nil {
 		t.Fatal("no operator ServiceAccount")
 	}
@@ -577,7 +577,7 @@ func TestOperatorDefault(t *testing.T) {
 	if len(docs(t, out, "ClusterRole"))+len(docs(t, out, "ClusterRoleBinding")) != 0 {
 		t.Error("cluster-scoped RBAC rendered without clusterWide")
 	}
-	if pdb := named(t, out, "PodDisruptionBudget", "t-ranger-operator")[""]; pdb == nil {
+	if pdb := named(t, out, "PodDisruptionBudget", "t-ranger-operator")["prod"]; pdb == nil {
 		t.Error("no PodDisruptionBudget with two replicas")
 	}
 	// The server keeps its read-only footprint: nothing the operator needs leaks into it.
@@ -769,5 +769,101 @@ func TestRangerJobCRD(t *testing.T) {
 	// helm treats crds/ specially: it is never rendered, so templates must not carry it.
 	if strings.Contains(string(mustHelmServer(t, "--set", "operator.enabled=true", "--set", "operator.apiKey.existingSecret=k")), "CustomResourceDefinition") {
 		t.Error("the CRD is rendered from templates/: helm would delete it on uninstall")
+	}
+}
+
+func operatorStrategy(t *testing.T, rendered []byte) map[string]any {
+	t.Helper()
+	return operatorDeployment(t, rendered)["spec"].(map[string]any)["strategy"].(map[string]any)
+}
+
+// TestOperatorInstance is M4: the instance defaults to the release name (so
+// two releases never share a finalizer by accident), can be set, and claims
+// unassigned RangerJobs unless told not to.
+func TestOperatorInstance(t *testing.T) {
+	vals, _ := operatorEnv(t, mustHelmOperator(t))
+	if vals["RANGER_OPERATOR_INSTANCE"] != "t" {
+		t.Errorf("RANGER_OPERATOR_INSTANCE = %q, want the release name t", vals["RANGER_OPERATOR_INSTANCE"])
+	}
+	if vals["RANGER_OPERATOR_CLAIM_UNASSIGNED"] != "true" {
+		t.Errorf("RANGER_OPERATOR_CLAIM_UNASSIGNED = %q, want true", vals["RANGER_OPERATOR_CLAIM_UNASSIGNED"])
+	}
+	vals, _ = operatorEnv(t, mustHelmOperator(t, "--set", "operator.instance=team-a", "--set", "operator.claimUnassigned=false"))
+	if vals["RANGER_OPERATOR_INSTANCE"] != "team-a" || vals["RANGER_OPERATOR_CLAIM_UNASSIGNED"] != "false" {
+		t.Errorf("instance = %q claim = %q", vals["RANGER_OPERATOR_INSTANCE"], vals["RANGER_OPERATOR_CLAIM_UNASSIGNED"])
+	}
+}
+
+func TestOperatorInstanceRejections(t *testing.T) {
+	for name, tc := range map[string]struct {
+		args []string
+		want string
+	}{
+		"not a DNS label": {[]string{"--set", "operator.instance=Team_A"}, "operator.instance"},
+		"too long":        {[]string{"--set", "operator.instance=" + strings.Repeat("a", 41)}, "40 characters"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			args := append([]string{"--set", "operator.enabled=true", "--set", "operator.apiKey.existingSecret=op-key"}, tc.args...)
+			out, err := helmServer(t, args...)
+			if err == nil || !strings.Contains(string(out), tc.want) {
+				t.Fatalf("err = %v, out = %s; want a failure mentioning %q", err, out, tc.want)
+			}
+		})
+	}
+}
+
+// TestOperatorPolicy is L9: the policy defaults reach the operator as env, and
+// every knob is settable.
+func TestOperatorPolicy(t *testing.T) {
+	vals, _ := operatorEnv(t, mustHelmOperator(t))
+	for k, v := range map[string]string{
+		"RANGER_OPERATOR_POLICY_LOAD_SOURCES":           "rangelet,router,none",
+		"RANGER_OPERATOR_POLICY_MAX_REPLICAS":           "4",
+		"RANGER_OPERATOR_POLICY_MIN_REBALANCE_INTERVAL": "10s",
+		"RANGER_OPERATOR_POLICY_MIN_TASK_TTL":           "5s",
+	} {
+		if vals[k] != v {
+			t.Errorf("default %s = %q, want %q", k, vals[k], v)
+		}
+	}
+	vals, _ = operatorEnv(t, mustHelmOperator(t,
+		"--set", "operator.policy.loadSources={none,prometheus}",
+		"--set", "operator.policy.maxReplicas=8",
+		"--set", "operator.policy.minRebalanceInterval=1m",
+		"--set", "operator.policy.minTaskTTL=30s"))
+	for k, v := range map[string]string{
+		"RANGER_OPERATOR_POLICY_LOAD_SOURCES":           "none,prometheus",
+		"RANGER_OPERATOR_POLICY_MAX_REPLICAS":           "8",
+		"RANGER_OPERATOR_POLICY_MIN_REBALANCE_INTERVAL": "1m",
+		"RANGER_OPERATOR_POLICY_MIN_TASK_TTL":           "30s",
+	} {
+		if vals[k] != v {
+			t.Errorf("%s = %q, want %q", k, vals[k], v)
+		}
+	}
+	for name, args := range map[string][]string{
+		"no load sources":   {"--set", "operator.policy.loadSources={}"},
+		"zero max replicas": {"--set", "operator.policy.maxReplicas=0"},
+	} {
+		out, err := helmServer(t, append([]string{"--set", "operator.enabled=true", "--set", "operator.apiKey.existingSecret=op-key"}, args...)...)
+		if err == nil || !strings.Contains(string(out), "operator.policy") {
+			t.Errorf("%s: err = %v, out = %s; want a failure mentioning operator.policy", name, err, out)
+		}
+	}
+}
+
+// TestOperatorStrategy is L6: Recreate without leader election, so a rollout
+// never runs two operators; RollingUpdate (surge, never unavailable) with it.
+func TestOperatorStrategy(t *testing.T) {
+	st := operatorStrategy(t, mustHelmOperator(t))
+	if st["type"] != "RollingUpdate" {
+		t.Errorf("strategy with leader election = %v, want RollingUpdate", st)
+	}
+	st = operatorStrategy(t, mustHelmOperator(t, "--set", "operator.leaderElect=false", "--set", "operator.replicaCount=1"))
+	if st["type"] != "Recreate" {
+		t.Errorf("strategy without leader election = %v, want Recreate", st)
+	}
+	if _, ok := st["rollingUpdate"]; ok {
+		t.Errorf("Recreate must not carry rollingUpdate parameters: %v", st)
 	}
 }

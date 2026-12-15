@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -21,6 +22,7 @@ import (
 
 	"github.com/reliant-labs/ranger/gen/services/apikeys/v1/apikeysv1connect"
 	"github.com/reliant-labs/ranger/gen/services/jobs/v1/jobsv1connect"
+	"github.com/reliant-labs/ranger/internal/operator/v1alpha1"
 	"github.com/reliant-labs/ranger/pkg/rangerclient"
 )
 
@@ -39,6 +41,56 @@ const (
 	rangerReadMax = 16 << 20
 )
 
+const (
+	// DefaultInstance is the instance name when none is configured.
+	DefaultInstance = "default"
+	// MaxInstanceLength bounds an instance name: it is part of a finalizer
+	// name (a qualified name, at most 63 characters after the prefix's own
+	// 34), of API key names and of label values.
+	MaxInstanceLength = 40
+)
+
+var instanceName = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
+
+// ValidateInstance checks an operator instance name: a DNS label of at most
+// MaxInstanceLength characters.
+func ValidateInstance(name string) error {
+	if name == "" || len(name) > MaxInstanceLength || !instanceName.MatchString(name) {
+		return fmt.Errorf("instance %q must be a DNS label (lower-case letters, digits and '-', starting and ending with a letter or digit) of at most %d characters", name, MaxInstanceLength)
+	}
+	return nil
+}
+
+// ParsePolicy builds the L9 policy from its flags: loadSources is the
+// comma-separated list of load sources a RangerJob may name. Names must be
+// non-empty and maxReplicas between 1 and 255 (the CRD's bound), so a typo
+// cannot silently turn the policy off; the durations may be 0 (unbounded).
+func ParsePolicy(loadSources string, maxReplicas int32, minRebalanceInterval, minTaskTTL time.Duration) (v1alpha1.Policy, error) {
+	var p v1alpha1.Policy
+	seen := map[string]bool{}
+	for _, name := range strings.Split(loadSources, ",") {
+		name = strings.TrimSpace(name)
+		if name == "" {
+			return p, fmt.Errorf("operator: --policy-load-sources %q has an empty name; list the load sources a RangerJob may use, e.g. rangelet,router,none", loadSources)
+		}
+		if !seen[name] {
+			seen[name] = true
+			p.LoadSources = append(p.LoadSources, name)
+		}
+	}
+	if maxReplicas < 1 || maxReplicas > 255 {
+		return p, fmt.Errorf("operator: --policy-max-replicas %d must be between 1 and 255", maxReplicas)
+	}
+	if minRebalanceInterval < 0 {
+		return p, fmt.Errorf("operator: --policy-min-rebalance-interval %s must not be negative", minRebalanceInterval)
+	}
+	if minTaskTTL < 0 {
+		return p, fmt.Errorf("operator: --policy-min-task-ttl %s must not be negative", minTaskTTL)
+	}
+	p.MaxReplicas, p.MinRebalanceInterval, p.MinTaskTTL = maxReplicas, minRebalanceInterval, minTaskTTL
+	return p, nil
+}
+
 // Options configures Run. It mirrors config.OperatorConfig (the typed config
 // behind `ranger operator`), so this package does not import the config
 // package.
@@ -53,6 +105,15 @@ type Options struct {
 	// Namespaces is a comma-separated list of namespaces to watch, or "*" for
 	// all of them; empty means LeaseNamespace.
 	Namespaces string
+
+	// Instance names this operator (M4): its finalizer, key names and Secret
+	// labels carry it. Empty means "default". ClaimUnassigned lets it claim
+	// RangerJobs that name no operatorInstance.
+	Instance        string
+	ClaimUnassigned bool
+
+	// Policy bounds RangerJob specs (L9); see ParsePolicy.
+	Policy v1alpha1.Policy
 
 	LeaderElect    bool
 	LeaseName      string
@@ -104,6 +165,12 @@ func (o Options) validate() (resolved, error) {
 		if a, err := url.Parse(o.AdvertiseURL); err != nil || (a.Scheme != "http" && a.Scheme != "https") || a.Host == "" {
 			return r, fmt.Errorf("operator: --advertise-url %q must be an http:// or https:// URL", o.AdvertiseURL)
 		}
+	}
+	if r.Instance == "" {
+		r.Instance = DefaultInstance
+	}
+	if err := ValidateInstance(r.Instance); err != nil {
+		return r, fmt.Errorf("operator: --instance: %w", err)
 	}
 	if o.ResyncInterval < MinResyncInterval {
 		return r, fmt.Errorf("operator: --resync-interval %s is below the %s minimum", o.ResyncInterval, MinResyncInterval)
@@ -176,13 +243,22 @@ func warnInsecureKey(log *slog.Logger, target string) {
 	log.Warn("sending the admin API key over plain http to a non-loopback host; use an https:// --ranger URL unless the path is inside a trusted network", "ranger", target)
 }
 
+var errRedirect = errors.New("operator: Ranger answered with a redirect; refusing to follow it with the admin API key (point --ranger at the final URL)")
+
 // rangerClients builds the Connect clients for Ranger's public API,
 // authenticated with the admin key in the X-API-Key header.
 func rangerClients(o resolved) (jobsv1connect.JobsServiceClient, apikeysv1connect.APIKeysServiceClient) {
 	hc := o.HTTPClient
 	if hc == nil {
 		hc = observe.NewHTTPClient(observe.HTTPClientOptions{Timeout: rangerHTTPTimeout})
+	} else {
+		c := *hc
+		hc = &c
 	}
+	// The admin key travels in a header the standard library copies across a
+	// 307/308 to another host; a Ranger URL (or a proxy in front of it) must
+	// not be able to bounce it elsewhere (design L5).
+	hc.CheckRedirect = func(*http.Request, []*http.Request) error { return errRedirect }
 	key := o.APIKey
 	auth := func(next connect.ClientFunc) connect.ClientFunc {
 		return func(ctx context.Context, spec connect.Spec) (connect.ClientStream, error) {
@@ -226,7 +302,7 @@ func Run(ctx context.Context, opts Options) error {
 	recorder, stopEvents := NewEventRecorder(client)
 	defer stopEvents()
 
-	ctrl, err := NewController(ControllerConfig{Client: client, Namespaces: o.watch, Workers: o.Workers, Logger: log})
+	ctrl, err := NewController(ControllerConfig{Client: client, Namespaces: o.watch, Workers: o.Workers, Instance: o.Instance, Logger: log})
 	if err != nil {
 		return err
 	}
@@ -243,6 +319,9 @@ func Run(ctx context.Context, opts Options) error {
 		Recorder:                  recorder,
 		AdvertiseURL:              advertise,
 		AllowJobNamespaceOverride: o.AllowJobNamespaceOverride,
+		Instance:                  o.Instance,
+		ClaimUnassigned:           o.ClaimUnassigned,
+		Policy:                    o.Policy,
 		ResyncInterval:            o.ResyncInterval,
 		Logger:                    log,
 	})

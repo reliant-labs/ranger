@@ -16,6 +16,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
@@ -74,7 +75,12 @@ type ControllerConfig struct {
 	Namespaces []string
 	// Workers is the number of concurrent reconciles, 1 to 64.
 	Workers int
-	Logger  *slog.Logger
+	// Instance is this operator's instance name (a DNS label of at most 40
+	// characters; empty means "default"). The Secret informer selects only
+	// Secrets labelled with it, so one instance never sees, and never
+	// reconciles because of, another instance's credentials (design M4).
+	Instance string
+	Logger   *slog.Logger
 }
 
 // Controller feeds RangerJob reconciles from informers and a rate-limited work
@@ -112,6 +118,12 @@ func NewController(cfg ControllerConfig) (*Controller, error) {
 	if len(cfg.Namespaces) == 0 {
 		return nil, errors.New("operator: controller needs at least one namespace to watch")
 	}
+	if cfg.Instance == "" {
+		cfg.Instance = DefaultInstance
+	}
+	if err := ValidateInstance(cfg.Instance); err != nil {
+		return nil, err
+	}
 	log := cfg.Logger
 	if log == nil {
 		log = slog.Default()
@@ -127,7 +139,7 @@ func NewController(cfg ControllerConfig) (*Controller, error) {
 			&workqueue.TypedBucketRateLimiter[types.NamespacedName]{Limiter: rate.NewLimiter(rate.Limit(retryRate), retryBurst)},
 		)),
 	}
-	managed := fmt.Sprintf("%s=%s", v1alpha1.LabelManagedBy, v1alpha1.ManagedBy)
+	managed := fmt.Sprintf("%s=%s,%s=%s", v1alpha1.LabelManagedBy, v1alpha1.ManagedBy, v1alpha1.LabelOperatorInstance, cfg.Instance)
 	for _, ns := range cfg.Namespaces {
 		if _, dup := c.jobs[ns]; dup {
 			continue
@@ -158,6 +170,13 @@ func NewController(cfg ControllerConfig) (*Controller, error) {
 // a resync would only replay cached state.
 func (c *Controller) newInformer(gvr schema.GroupVersionResource, namespace, selector string) cache.SharedIndexInformer {
 	res := c.cfg.Client.Resource(gvr).Namespace(namespace)
+	var match labels.Selector
+	if selector != "" {
+		var err error
+		if match, err = labels.Parse(selector); err != nil {
+			panic(fmt.Sprintf("operator: invalid built-in label selector %q: %v", selector, err))
+		}
+	}
 	lw := &cache.ListWatch{
 		ListWithContextFunc: func(ctx context.Context, o metav1.ListOptions) (runtime.Object, error) {
 			o.LabelSelector = selector
@@ -165,7 +184,15 @@ func (c *Controller) newInformer(gvr schema.GroupVersionResource, namespace, sel
 		},
 		WatchFuncWithContext: func(ctx context.Context, o metav1.ListOptions) (watch.Interface, error) {
 			o.LabelSelector = selector
-			return res.Watch(ctx, o)
+			w, err := res.Watch(ctx, o)
+			if err != nil || match == nil {
+				return w, err
+			}
+			// The API server applies the selector to a watch, so this never
+			// drops anything there. It keeps the instance boundary (M4) a
+			// property of this code rather than of the server honouring a
+			// query parameter, and holds for a client that does not.
+			return watch.Filter(w, selectorFilter(match)), nil
 		},
 	}
 	// The wrapper tells the reflector whether this client can stream the
@@ -241,10 +268,28 @@ func (c *Controller) enqueueJob(obj any) {
 	}
 }
 
-// enqueueSecretOwner enqueues the RangerJob a credential Secret belongs to:
-// its controller owner reference (the authoritative link: the garbage
-// collector uses it), else the rangerjob label (a Secret whose reference was
-// lost or not yet written).
+// selectorFilter keeps the watch events of objects match selects. Only object
+// events are filtered: a BOOKMARK carries no labels, and the one that ends a
+// streaming initial list (annotation k8s.io/initial-events-end) is what
+// completes the informer's sync; dropping it would leave the cache unsynced,
+// and the operator unready, forever.
+func selectorFilter(match labels.Selector) func(watch.Event) (watch.Event, bool) {
+	return func(e watch.Event) (watch.Event, bool) {
+		switch e.Type {
+		case watch.Added, watch.Modified, watch.Deleted:
+		default:
+			return e, true
+		}
+		u, ok := e.Object.(*unstructured.Unstructured)
+		return e, !ok || match.Matches(labels.Set(u.GetLabels()))
+	}
+}
+
+// enqueueSecretOwner enqueues the RangerJob a credential Secret belongs to,
+// through its controller owner reference: the authoritative link, the one the
+// garbage collector uses. A Secret carries the owner's UID in a label, not its
+// name (a name can be 253 characters, a label value holds 63; design H2), so
+// a Secret with no such reference has no owner to find.
 func (c *Controller) enqueueSecretOwner(obj any) {
 	u, ok := objectOf(obj)
 	if !ok {
@@ -262,9 +307,6 @@ func ownerName(u *unstructured.Unstructured) (string, bool) {
 				return ref.Name, true
 			}
 		}
-	}
-	if name := u.GetLabels()[v1alpha1.LabelRangerJob]; name != "" {
-		return name, true
 	}
 	return "", false
 }

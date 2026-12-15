@@ -145,7 +145,26 @@ operator:
   # A ClusterRole and ClusterRoleBinding instead, watching every namespace.
   # Grants Secret write access cluster-wide; cannot be combined with namespaces.
   clusterWide: false
+  # This operator's instance name (docs/design/operator.md, M4): a DNS label of
+  # at most 40 characters; empty means the release name. A RangerJob names one
+  # in spec.operatorInstance, or is claimed by the first instance with
+  # claimUnassigned. Two operators over one namespace need different instances.
+  instance: ""
+  # Claim RangerJobs that name no operatorInstance and carry no operator's
+  # finalizer yet. Turn off on all but one operator per namespace, so only
+  # RangerJobs that name the instance are reconciled by the others.
+  claimUnassigned: true
+  # What a namespace user who may create RangerJobs may make Ranger do (L9). A
+  # spec outside it is refused with reason PolicyViolation.
+  policy:
+    # prometheus sends a free-form PromQL query to a shared Prometheus: add it
+    # only when every RangerJob author is trusted with that.
+    loadSources: [rangelet, router, none]
+    maxReplicas: 4
+    minRebalanceInterval: 10s
+    minTaskTTL: 5s
   # Take a coordination.k8s.io Lease in the release namespace before working.
+  # Without it the Deployment uses the Recreate strategy and exactly one replica.
   leaderElect: true
   # The Lease's name; empty means "<release>-ranger-operator", unique per release.
   leaseName: ""

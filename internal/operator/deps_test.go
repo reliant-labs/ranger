@@ -45,10 +45,15 @@ func TestOperatorDepsStayNarrow(t *testing.T) {
 			t.Errorf("pkg/... depends on %s; the public SDK must not link Kubernetes client libraries", dep)
 		}
 	}
-	for _, dep := range list("github.com/reliant-labs/ranger/internal/operator/...") {
-		for _, f := range forbiddenDeps {
-			if dep == f.prefix || strings.HasPrefix(dep, f.prefix+"/") {
-				t.Errorf("internal/operator/... links %s, which registers the built-in API scheme; use %s", dep, f.instead)
+	// The binary itself is checked too: the operator's own packages could be
+	// clean while another command in cmd/ranger imports the typed clientset,
+	// and the image carries every command (design L8).
+	for _, pkg := range []string{"internal/operator/...", "cmd/ranger"} {
+		for _, dep := range list("github.com/reliant-labs/ranger/" + pkg) {
+			for _, f := range forbiddenDeps {
+				if dep == f.prefix || strings.HasPrefix(dep, f.prefix+"/") {
+					t.Errorf("%s links %s, which registers the built-in API scheme; use %s", pkg, dep, f.instead)
+				}
 			}
 		}
 	}
