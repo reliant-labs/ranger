@@ -184,8 +184,12 @@ cr() { kubectl -n shop get rangerjob cart -o jsonpath="$1"; }
 interval_is() { status | jq -e --arg v "$1" '.job.spec.rebalanceInterval == $v'; }
 # key_is_rejected <key>: GetAssignment with the key answers Unauthenticated.
 key_is_rejected() { api "$1" $asg/GetAssignment "$ref" | jq -e '.code == "unauthenticated"'; }
-# secret_key_differs <secret> <old key>: the Secret now holds another key.
-secret_key_differs() { [[ $(secret_field "$1" RANGER_API_KEY) != "$2" ]]; }
+# secret_key_differs <secret> <old key>: the Secret exists again and holds
+# another key. A missing Secret reads as "" and must not count as different.
+secret_key_differs() {
+  local key
+  key=$(secret_field "$1" RANGER_API_KEY) && [[ -n $key && $key != "$2" ]]
+}
 rotation_observed() { [[ $(cr '{.status.observedRotation}') == 1 ]]; }
 live_tasks_are() { [[ $(cr '{.status.liveTasks}') == "$1" ]]; }
 generation_observed() { [[ $(cr '{.status.observedGeneration}') == "$(cr '{.metadata.generation}')" ]]; }
