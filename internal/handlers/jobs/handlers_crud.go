@@ -19,6 +19,7 @@ import (
 	"google.golang.org/protobuf/types/known/durationpb"
 
 	"github.com/reliant-labs/forge/pkg/crud"
+	"github.com/reliant-labs/forge/pkg/orm"
 	"github.com/reliant-labs/forge/pkg/svcerr"
 
 	pb "github.com/reliant-labs/ranger/gen/services/jobs/v1"
@@ -138,6 +139,9 @@ func (s *Service) CreateJob(
 		return nil, err
 	}
 	req.Namespace = store.NormalizeNamespace(req.Namespace)
+	if err := checkLabels("labels", req.Labels); err != nil {
+		return nil, err
+	}
 	st, err := s.validateSpec(req.Spec)
 	if err != nil {
 		return nil, err
@@ -165,11 +169,29 @@ func (s *Service) GetJob(
 	return crud.Get(s.crudGetJobOp())(ctx, req)
 }
 
+// fullReplaceColumns are the columns a full-replace UpdateJob (no mask, or
+// "*") writes: everything but labels, which only a mask naming "labels"
+// changes, so that a client that predates labels cannot erase the operator's
+// ownership marker by sending the job back as it knows it.
+var fullReplaceColumns = []string{"namespace", "name", "description", "spec"}
+
+// maskNamesLabels reports whether an update mask writes the labels column.
+func maskNamesLabels(paths []string) bool { return slices.Contains(paths, "labels") }
+
+// isFullReplace reports whether an update mask means "replace the job".
+func isFullReplace(paths []string) bool {
+	return len(paths) == 0 || slices.Contains(paths, "*")
+}
+
 // UpdateJob delegates CRUD update to pkg/crud.
-// Auth: admin only. AIP-134: req.UpdateMask is honored (empty or "*" = full replace); op.ReadOnly columns are refused in it and kept on a full replace.
+// Auth: admin only. AIP-134: req.UpdateMask is honored; op.ReadOnly columns are refused in it.
 // The namespace is normalized and, when the spec is written, validated first.
 // The mask path "labels" replaces the whole label map (an empty map clears
 // it); a path inside it ("labels.team") is refused, like one inside the spec.
+// A full replace (empty mask or "*") writes the other columns and keeps the
+// stored labels.
+// expected_labels is a precondition checked and written in one transaction
+// under the row lock (lockAndCheckLabels).
 func (s *Service) UpdateJob(
 	ctx context.Context,
 	req *pb.UpdateJobRequest,
@@ -177,18 +199,50 @@ func (s *Service) UpdateJob(
 	if _, err := access.Admin(ctx); err != nil {
 		return nil, err
 	}
-	if req.Job != nil {
-		req.Job.Namespace = store.NormalizeNamespace(req.Job.Namespace)
-		if err := refuseNestedPaths(req.GetUpdateMask().GetPaths()); err != nil {
+	if req.Job == nil {
+		return crud.Update(s.crudUpdateJobOp())(ctx, req) // the generic "job is required"
+	}
+	req.Job.Namespace = store.NormalizeNamespace(req.Job.Namespace)
+	paths := req.GetUpdateMask().GetPaths()
+	if err := refuseNestedPaths(paths); err != nil {
+		return nil, err
+	}
+	if err := checkLabels("labels", req.Job.Labels); err != nil {
+		return nil, err
+	}
+	if err := checkLabels("expected_labels", req.ExpectedLabels); err != nil {
+		return nil, err
+	}
+	if touchesSpec(paths) {
+		if err := s.prepareSpecUpdate(ctx, req.Job); err != nil {
 			return nil, err
 		}
-		if touchesSpec(req.GetUpdateMask().GetPaths()) {
-			if err := s.prepareSpecUpdate(ctx, req.Job); err != nil {
-				return nil, err
-			}
-		}
 	}
-	return crud.Update(s.crudUpdateJobOp())(ctx, req)
+	op := s.crudUpdateJobOp()
+	if isFullReplace(paths) {
+		cols := fullReplaceColumns
+		if maskNamesLabels(paths) {
+			cols = append(slices.Clone(cols), "labels")
+		}
+		op.Mask = func(*pb.UpdateJobRequest) []string { return cols }
+	}
+	write := func(ctx context.Context) (*pb.UpdateJobResponse, error) { return crud.Update(op)(ctx, req) }
+	if len(req.ExpectedLabels) == 0 {
+		return write(ctx)
+	}
+	var resp *pb.UpdateJobResponse
+	err := s.deps.DB.RunTx(ctx, orm.ReadCommitted, func(ctx context.Context) error {
+		if err := s.lockAndCheckLabels(ctx, req.Job.Id, req.ExpectedLabels); err != nil {
+			return err
+		}
+		var err error
+		resp, err = write(ctx)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return resp, nil
 }
 
 // revalidate re-checks a spec after checkFixedFields filled in stored
@@ -214,7 +268,8 @@ func (s *Service) prepareSpecUpdate(ctx context.Context, job *pb.Job) error {
 }
 
 // DeleteJob delegates CRUD delete to pkg/crud.
-// Auth: admin only.
+// Auth: admin only. expected_labels is a precondition checked and applied in
+// one transaction under the row lock (lockAndCheckLabels).
 func (s *Service) DeleteJob(
 	ctx context.Context,
 	req *pb.DeleteJobRequest,
@@ -222,7 +277,25 @@ func (s *Service) DeleteJob(
 	if _, err := access.Admin(ctx); err != nil {
 		return nil, err
 	}
-	return crud.Delete(s.crudDeleteJobOp())(ctx, req)
+	if err := checkLabels("expected_labels", req.ExpectedLabels); err != nil {
+		return nil, err
+	}
+	if len(req.ExpectedLabels) == 0 {
+		return crud.Delete(s.crudDeleteJobOp())(ctx, req)
+	}
+	var resp *pb.DeleteJobResponse
+	err := s.deps.DB.RunTx(ctx, orm.ReadCommitted, func(ctx context.Context) error {
+		if err := s.lockAndCheckLabels(ctx, req.Id, req.ExpectedLabels); err != nil {
+			return err
+		}
+		var err error
+		resp, err = crud.Delete(s.crudDeleteJobOp())(ctx, req)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return resp, nil
 }
 
 // ListJobs delegates CRUD list to pkg/crud.

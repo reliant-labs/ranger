@@ -405,19 +405,39 @@ type CreateAPIKeyInput struct {
 }
 
 // ListAPIKeysFilter narrows Service.ListAPIKeys. The zero value lists the
-// keys that have not been revoked.
+// first page of the keys that have not been revoked.
 type ListAPIKeysFilter struct {
 	// NamePrefix keeps only keys whose name starts with it. It is matched
 	// literally: "%" and "_" are ordinary characters.
 	NamePrefix string
 	// IncludeRevoked also returns revoked keys.
 	IncludeRevoked bool
+	// PageSize is the most keys to return: 0 means DefaultAPIKeyPageSize,
+	// and it is clamped to MaxAPIKeyPageSize.
+	PageSize int
+	// PageToken is the NextPageToken of the previous page; empty for the
+	// first. A token that is not one is ErrInvalid.
+	PageToken string
 }
 
-// MaxListedAPIKeys bounds what ListAPIKeys returns. A list that would be
-// longer fails with ErrResourceExhausted instead of silently dropping the
-// newest keys, which a caller sweeping for keys to revoke would never see.
-const MaxListedAPIKeys = 10000
+// Page sizes of ListAPIKeys.
+const (
+	DefaultAPIKeyPageSize = 100
+	MaxAPIKeyPageSize     = 1000
+)
+
+// APIKeyPage is one page of ListAPIKeys.
+type APIKeyPage struct {
+	Keys []APIKey
+	// NextPageToken is empty on the last page.
+	NextPageToken string
+}
+
+// AdoptableByLabel is the job label a Ranger admin sets to let one
+// Kubernetes RangerJob (by UID) adopt an existing job (docs/design/operator.md,
+// Revisions after review, M1). It is the same string as the operator's
+// v1alpha1.JobLabelAdoptableBy; the store cannot import the operator package.
+const AdoptableByLabel = "ranger.reliantlabs.io/adoptable-by"
 
 // CreatedAPIKey is a new key. Key is the plaintext, available only now.
 type CreatedAPIKey struct {

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"time"
 
 	connect "connectrpc.com/connect/v2"
 
@@ -30,8 +31,8 @@ type Deps struct {
 type KeyStore interface {
 	ResolveJob(ctx context.Context, namespace, name string) (store.Job, error)
 	CreateAPIKey(ctx context.Context, in store.CreateAPIKeyInput) (store.CreatedAPIKey, error)
-	ListAPIKeys(ctx context.Context, f store.ListAPIKeysFilter) ([]store.APIKey, error)
-	RevokeAPIKey(ctx context.Context, prefix string) error
+	ListAPIKeys(ctx context.Context, f store.ListAPIKeysFilter) (store.APIKeyPage, error)
+	RevokeAPIKey(ctx context.Context, prefix string, at time.Time) error
 }
 
 // validateDeps returns an error if any required Deps field is nil. The

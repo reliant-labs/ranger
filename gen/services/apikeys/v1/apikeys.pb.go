@@ -217,8 +217,15 @@ type CreateAPIKeyRequest struct {
 	Name string `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
 	// dataplane, routing or proxy. admin is refused.
 	Role APIKeyRole `protobuf:"varint,2,opt,name=role,proto3,enum=services.apikeys.v1.APIKeyRole" json:"role,omitempty"`
-	// Scope the key to this job. Unset: valid for every job.
-	Job *v1.JobRef `protobuf:"bytes,3,opt,name=job,proto3" json:"job,omitempty"`
+	// Scope the key to one job, by name or by id. Unset: valid for every job.
+	// An id pins the key to that incarnation of the job: a job deleted and
+	// recreated under its name has a new id, which is NotFound here.
+	//
+	// Types that are valid to be assigned to Scope:
+	//
+	//	*CreateAPIKeyRequest_Job
+	//	*CreateAPIKeyRequest_JobId
+	Scope isCreateAPIKeyRequest_Scope `protobuf_oneof:"scope"`
 	// Unset: never expires. Must be in the future.
 	ExpiresAt     *timestamppb.Timestamp `protobuf:"bytes,4,opt,name=expires_at,json=expiresAt,proto3" json:"expires_at,omitempty"`
 	unknownFields protoimpl.UnknownFields
@@ -269,11 +276,29 @@ func (x *CreateAPIKeyRequest) GetRole() APIKeyRole {
 	return APIKeyRole_API_KEY_ROLE_UNSPECIFIED
 }
 
-func (x *CreateAPIKeyRequest) GetJob() *v1.JobRef {
+func (x *CreateAPIKeyRequest) GetScope() isCreateAPIKeyRequest_Scope {
 	if x != nil {
-		return x.Job
+		return x.Scope
 	}
 	return nil
+}
+
+func (x *CreateAPIKeyRequest) GetJob() *v1.JobRef {
+	if x != nil {
+		if x, ok := x.Scope.(*CreateAPIKeyRequest_Job); ok {
+			return x.Job
+		}
+	}
+	return nil
+}
+
+func (x *CreateAPIKeyRequest) GetJobId() string {
+	if x != nil {
+		if x, ok := x.Scope.(*CreateAPIKeyRequest_JobId); ok {
+			return x.JobId
+		}
+	}
+	return ""
 }
 
 func (x *CreateAPIKeyRequest) GetExpiresAt() *timestamppb.Timestamp {
@@ -282,6 +307,22 @@ func (x *CreateAPIKeyRequest) GetExpiresAt() *timestamppb.Timestamp {
 	}
 	return nil
 }
+
+type isCreateAPIKeyRequest_Scope interface {
+	isCreateAPIKeyRequest_Scope()
+}
+
+type CreateAPIKeyRequest_Job struct {
+	Job *v1.JobRef `protobuf:"bytes,3,opt,name=job,proto3,oneof"`
+}
+
+type CreateAPIKeyRequest_JobId struct {
+	JobId string `protobuf:"bytes,5,opt,name=job_id,json=jobId,proto3,oneof"`
+}
+
+func (*CreateAPIKeyRequest_Job) isCreateAPIKeyRequest_Scope() {}
+
+func (*CreateAPIKeyRequest_JobId) isCreateAPIKeyRequest_Scope() {}
 
 type CreateAPIKeyResponse struct {
 	state  protoimpl.MessageState `protogen:"open.v1"`
@@ -343,8 +384,14 @@ type ListAPIKeysRequest struct {
 	// Include revoked keys (default: only unrevoked ones; expired keys are
 	// always included, with their expires_at).
 	IncludeRevoked *bool `protobuf:"varint,2,opt,name=include_revoked,json=includeRevoked,proto3,oneof" json:"include_revoked,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// Keys per page: default 100, at most 1000.
+	PageSize int32 `protobuf:"varint,3,opt,name=page_size,json=pageSize,proto3" json:"page_size,omitempty"`
+	// next_page_token of the previous page; empty for the first. Pages are in
+	// (created_at, prefix) order and keyed on the last key returned, so keys
+	// revoked between pages never make a later page skip one.
+	PageToken     string `protobuf:"bytes,4,opt,name=page_token,json=pageToken,proto3" json:"page_token,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *ListAPIKeysRequest) Reset() {
@@ -391,9 +438,25 @@ func (x *ListAPIKeysRequest) GetIncludeRevoked() bool {
 	return false
 }
 
+func (x *ListAPIKeysRequest) GetPageSize() int32 {
+	if x != nil {
+		return x.PageSize
+	}
+	return 0
+}
+
+func (x *ListAPIKeysRequest) GetPageToken() string {
+	if x != nil {
+		return x.PageToken
+	}
+	return ""
+}
+
 type ListAPIKeysResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	ApiKeys       []*APIKey              `protobuf:"bytes,1,rep,name=api_keys,json=apiKeys,proto3" json:"api_keys,omitempty"`
+	state   protoimpl.MessageState `protogen:"open.v1"`
+	ApiKeys []*APIKey              `protobuf:"bytes,1,rep,name=api_keys,json=apiKeys,proto3" json:"api_keys,omitempty"`
+	// Empty on the last page.
+	NextPageToken string `protobuf:"bytes,2,opt,name=next_page_token,json=nextPageToken,proto3" json:"next_page_token,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -435,9 +498,21 @@ func (x *ListAPIKeysResponse) GetApiKeys() []*APIKey {
 	return nil
 }
 
+func (x *ListAPIKeysResponse) GetNextPageToken() string {
+	if x != nil {
+		return x.NextPageToken
+	}
+	return ""
+}
+
 type RevokeAPIKeyRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Prefix        string                 `protobuf:"bytes,1,opt,name=prefix,proto3" json:"prefix,omitempty"`
+	state  protoimpl.MessageState `protogen:"open.v1"`
+	Prefix string                 `protobuf:"bytes,1,opt,name=prefix,proto3" json:"prefix,omitempty"`
+	// Revoke at this time instead of now: the key's expires_at becomes the
+	// earlier of its own and this (a key never lives longer for it). Must not
+	// be in the past. The operator uses it for a rotation's grace period, so
+	// the replaced key dies server-side whatever happens to the operator.
+	At            *timestamppb.Timestamp `protobuf:"bytes,2,opt,name=at,proto3" json:"at,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -477,6 +552,13 @@ func (x *RevokeAPIKeyRequest) GetPrefix() string {
 		return x.Prefix
 	}
 	return ""
+}
+
+func (x *RevokeAPIKeyRequest) GetAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.At
+	}
+	return nil
 }
 
 type RevokeAPIKeyResponse struct {
@@ -536,28 +618,36 @@ const file_services_apikeys_v1_apikeys_proto_rawDesc = "" +
 	"lastUsedAt\x12\x1d\n" +
 	"\n" +
 	"created_by\x18\n" +
-	" \x01(\tR\tcreatedBy\"\xd6\x01\n" +
+	" \x01(\tR\tcreatedBy\"\x85\x02\n" +
 	"\x13CreateAPIKeyRequest\x12\x1e\n" +
 	"\x04name\x18\x01 \x01(\tB\n" +
-	"\xbaH\ar\x05\x10\x01\x18\xfd\x01R\x04name\x12?\n" +
+	"\xbaH\ar\x05\x10\x01\x18\x80\x04R\x04name\x12?\n" +
 	"\x04role\x18\x02 \x01(\x0e2\x1f.services.apikeys.v1.APIKeyRoleB\n" +
-	"\xbaH\a\x82\x01\x04\x10\x01 \x00R\x04role\x12#\n" +
-	"\x03job\x18\x03 \x01(\v2\x11.shared.v1.JobRefR\x03job\x129\n" +
+	"\xbaH\a\x82\x01\x04\x10\x01 \x00R\x04role\x12%\n" +
+	"\x03job\x18\x03 \x01(\v2\x11.shared.v1.JobRefH\x00R\x03job\x12\"\n" +
+	"\x06job_id\x18\x05 \x01(\tB\t\xbaH\x06r\x04\x10\x01\x18@H\x00R\x05jobId\x129\n" +
 	"\n" +
-	"expires_at\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\texpiresAt\"^\n" +
+	"expires_at\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\texpiresAtB\a\n" +
+	"\x05scope\"^\n" +
 	"\x14CreateAPIKeyResponse\x124\n" +
 	"\aapi_key\x18\x01 \x01(\v2\x1b.services.apikeys.v1.APIKeyR\x06apiKey\x12\x10\n" +
-	"\x03key\x18\x02 \x01(\tR\x03key\"\x96\x01\n" +
+	"\x03key\x18\x02 \x01(\tR\x03key\"\xe8\x01\n" +
 	"\x12ListAPIKeysRequest\x12.\n" +
-	"\vname_prefix\x18\x01 \x01(\tB\b\xbaH\x05r\x03\x18\xfd\x01H\x00R\n" +
+	"\vname_prefix\x18\x01 \x01(\tB\b\xbaH\x05r\x03\x18\x80\x04H\x00R\n" +
 	"namePrefix\x88\x01\x01\x12,\n" +
-	"\x0finclude_revoked\x18\x02 \x01(\bH\x01R\x0eincludeRevoked\x88\x01\x01B\x0e\n" +
+	"\x0finclude_revoked\x18\x02 \x01(\bH\x01R\x0eincludeRevoked\x88\x01\x01\x12'\n" +
+	"\tpage_size\x18\x03 \x01(\x05B\n" +
+	"\xbaH\a\x1a\x05\x18\xe8\a(\x00R\bpageSize\x12'\n" +
+	"\n" +
+	"page_token\x18\x04 \x01(\tB\b\xbaH\x05r\x03\x18\x80\x02R\tpageTokenB\x0e\n" +
 	"\f_name_prefixB\x12\n" +
-	"\x10_include_revoked\"M\n" +
+	"\x10_include_revoked\"u\n" +
 	"\x13ListAPIKeysResponse\x126\n" +
-	"\bapi_keys\x18\x01 \x03(\v2\x1b.services.apikeys.v1.APIKeyR\aapiKeys\"8\n" +
+	"\bapi_keys\x18\x01 \x03(\v2\x1b.services.apikeys.v1.APIKeyR\aapiKeys\x12&\n" +
+	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken\"d\n" +
 	"\x13RevokeAPIKeyRequest\x12!\n" +
-	"\x06prefix\x18\x01 \x01(\tB\t\xbaH\x06r\x04\x10\x01\x18@R\x06prefix\"\x16\n" +
+	"\x06prefix\x18\x01 \x01(\tB\t\xbaH\x06r\x04\x10\x01\x18@R\x06prefix\x12*\n" +
+	"\x02at\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\x02at\"\x16\n" +
 	"\x14RevokeAPIKeyResponse*\x90\x01\n" +
 	"\n" +
 	"APIKeyRole\x12\x1c\n" +
@@ -610,23 +700,28 @@ var file_services_apikeys_v1_apikeys_proto_depIdxs = []int32{
 	9,  // 8: services.apikeys.v1.CreateAPIKeyRequest.expires_at:type_name -> google.protobuf.Timestamp
 	1,  // 9: services.apikeys.v1.CreateAPIKeyResponse.api_key:type_name -> services.apikeys.v1.APIKey
 	1,  // 10: services.apikeys.v1.ListAPIKeysResponse.api_keys:type_name -> services.apikeys.v1.APIKey
-	2,  // 11: services.apikeys.v1.APIKeysService.CreateAPIKey:input_type -> services.apikeys.v1.CreateAPIKeyRequest
-	4,  // 12: services.apikeys.v1.APIKeysService.ListAPIKeys:input_type -> services.apikeys.v1.ListAPIKeysRequest
-	6,  // 13: services.apikeys.v1.APIKeysService.RevokeAPIKey:input_type -> services.apikeys.v1.RevokeAPIKeyRequest
-	3,  // 14: services.apikeys.v1.APIKeysService.CreateAPIKey:output_type -> services.apikeys.v1.CreateAPIKeyResponse
-	5,  // 15: services.apikeys.v1.APIKeysService.ListAPIKeys:output_type -> services.apikeys.v1.ListAPIKeysResponse
-	7,  // 16: services.apikeys.v1.APIKeysService.RevokeAPIKey:output_type -> services.apikeys.v1.RevokeAPIKeyResponse
-	14, // [14:17] is the sub-list for method output_type
-	11, // [11:14] is the sub-list for method input_type
-	11, // [11:11] is the sub-list for extension type_name
-	11, // [11:11] is the sub-list for extension extendee
-	0,  // [0:11] is the sub-list for field type_name
+	9,  // 11: services.apikeys.v1.RevokeAPIKeyRequest.at:type_name -> google.protobuf.Timestamp
+	2,  // 12: services.apikeys.v1.APIKeysService.CreateAPIKey:input_type -> services.apikeys.v1.CreateAPIKeyRequest
+	4,  // 13: services.apikeys.v1.APIKeysService.ListAPIKeys:input_type -> services.apikeys.v1.ListAPIKeysRequest
+	6,  // 14: services.apikeys.v1.APIKeysService.RevokeAPIKey:input_type -> services.apikeys.v1.RevokeAPIKeyRequest
+	3,  // 15: services.apikeys.v1.APIKeysService.CreateAPIKey:output_type -> services.apikeys.v1.CreateAPIKeyResponse
+	5,  // 16: services.apikeys.v1.APIKeysService.ListAPIKeys:output_type -> services.apikeys.v1.ListAPIKeysResponse
+	7,  // 17: services.apikeys.v1.APIKeysService.RevokeAPIKey:output_type -> services.apikeys.v1.RevokeAPIKeyResponse
+	15, // [15:18] is the sub-list for method output_type
+	12, // [12:15] is the sub-list for method input_type
+	12, // [12:12] is the sub-list for extension type_name
+	12, // [12:12] is the sub-list for extension extendee
+	0,  // [0:12] is the sub-list for field type_name
 }
 
 func init() { file_services_apikeys_v1_apikeys_proto_init() }
 func file_services_apikeys_v1_apikeys_proto_init() {
 	if File_services_apikeys_v1_apikeys_proto != nil {
 		return
+	}
+	file_services_apikeys_v1_apikeys_proto_msgTypes[1].OneofWrappers = []any{
+		(*CreateAPIKeyRequest_Job)(nil),
+		(*CreateAPIKeyRequest_JobId)(nil),
 	}
 	file_services_apikeys_v1_apikeys_proto_msgTypes[3].OneofWrappers = []any{}
 	type x struct{}

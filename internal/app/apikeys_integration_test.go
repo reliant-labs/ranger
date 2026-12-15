@@ -8,6 +8,7 @@ package app_test
 // role, and a revoked one must stop authenticating at once.
 
 import (
+	"fmt"
 	"maps"
 	"net/http"
 	"slices"
@@ -90,6 +91,32 @@ func TestAPIKeysAndJobLabelsEndToEnd(t *testing.T) {
 	}); code(err) != connect.CodeInvalidArgument {
 		t.Errorf("UpdateJob with a nested label path = %v, want invalid_argument", err)
 	}
+	// A full replace keeps the labels (an old client must not erase them).
+	if _, err := jobs.UpdateJob(ctx, &jobsv1.UpdateJobRequest{Job: &jobsv1.Job{Id: jobID, Name: "web", Description: "kept", Spec: &jobsv1.JobSpec{LoadSource: "router"}}}); err != nil {
+		t.Errorf("full-replace UpdateJob: %v", err)
+	}
+	if got, err := jobs.GetJob(ctx, &jobsv1.GetJobRequest{Id: jobID}); err != nil || !maps.Equal(got.GetJob().GetLabels(), replaced) || got.GetJob().GetDescription() != "kept" {
+		t.Errorf("after a full replace: %v, %v; want labels %v kept", got.GetJob(), err, replaced)
+	}
+	// expected_labels: stale refused, met applied; "" means absent.
+	if _, err := jobs.UpdateJob(ctx, &jobsv1.UpdateJobRequest{
+		Job: &jobsv1.Job{Id: jobID, Name: "web", Description: "stale"}, UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"description"}},
+		ExpectedLabels: map[string]string{"team": "someone-else"},
+	}); code(err) != connect.CodeFailedPrecondition || !strings.Contains(err.Error(), "team") {
+		t.Errorf("UpdateJob with a stale expected_labels = %v, want failed_precondition naming team", err)
+	}
+	if _, err := jobs.UpdateJob(ctx, &jobsv1.UpdateJobRequest{
+		Job: &jobsv1.Job{Id: jobID, Name: "web", Description: "mine"}, UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"description"}},
+		ExpectedLabels: map[string]string{"team": "platform", "ranger.reliantlabs.io/owner-uid": ""},
+	}); err != nil {
+		t.Errorf("UpdateJob with a met expected_labels: %v", err)
+	}
+	if got, _ := jobs.GetJob(ctx, &jobsv1.GetJobRequest{Id: jobID}); got.GetJob().GetDescription() != "mine" {
+		t.Errorf("description = %q after the conditional updates", got.GetJob().GetDescription())
+	}
+	if _, err := jobs.DeleteJob(ctx, &jobsv1.DeleteJobRequest{Id: jobID, ExpectedLabels: map[string]string{"team": "nobody"}}); code(err) != connect.CodeFailedPrecondition {
+		t.Errorf("DeleteJob with a stale expected_labels = %v, want failed_precondition", err)
+	}
 	listed, err := jobs.ListJobs(ctx, &jobsv1.ListJobsRequest{})
 	if err != nil || len(listed.GetJobs()) != 1 || !maps.Equal(listed.GetJobs()[0].GetLabels(), replaced) {
 		t.Errorf("ListJobs = %v, %v", listed, err)
@@ -98,7 +125,11 @@ func TestAPIKeysAndJobLabelsEndToEnd(t *testing.T) {
 	// --- Minting over the API ---
 	mint := func(name string, role apikeysv1.APIKeyRole, job *sharedv1.JobRef) *apikeysv1.CreateAPIKeyResponse {
 		t.Helper()
-		resp, err := adminKeys.CreateAPIKey(ctx, &apikeysv1.CreateAPIKeyRequest{Name: name, Role: role, Job: job})
+		req := &apikeysv1.CreateAPIKeyRequest{Name: name, Role: role}
+		if job != nil {
+			req.Scope = &apikeysv1.CreateAPIKeyRequest_Job{Job: job}
+		}
+		resp, err := adminKeys.CreateAPIKey(ctx, req)
 		if err != nil {
 			t.Fatalf("CreateAPIKey %s: %v", name, err)
 		}
@@ -137,9 +168,26 @@ func TestAPIKeysAndJobLabelsEndToEnd(t *testing.T) {
 		}
 	}
 	if _, err := adminKeys.CreateAPIKey(ctx, &apikeysv1.CreateAPIKeyRequest{
-		Name: "x", Role: apikeysv1.APIKeyRole_API_KEY_ROLE_PROXY, Job: &sharedv1.JobRef{Name: "nope"},
+		Name: "x", Role: apikeysv1.APIKeyRole_API_KEY_ROLE_PROXY, Scope: &apikeysv1.CreateAPIKeyRequest_Job{Job: &sharedv1.JobRef{Name: "nope"}},
 	}); code(err) != connect.CodeNotFound {
 		t.Errorf("CreateAPIKey for an unknown job = %v, want not_found", err)
+	}
+
+	// A key pinned to a job id (M3): the id must exist.
+	byID, err := adminKeys.CreateAPIKey(ctx, &apikeysv1.CreateAPIKeyRequest{
+		Name: "byid/job-id-scoped", Role: apikeysv1.APIKeyRole_API_KEY_ROLE_ROUTING,
+		Scope: &apikeysv1.CreateAPIKeyRequest_JobId{JobId: jobID},
+	})
+	if err != nil || byID.GetApiKey().GetJobId() != jobID || byID.GetApiKey().GetJob().GetName() != "web" {
+		t.Errorf("CreateAPIKey by job_id = %v, %v", byID, err)
+	}
+	if _, err := adminKeys.CreateAPIKey(ctx, &apikeysv1.CreateAPIKeyRequest{
+		Name: "x", Role: apikeysv1.APIKeyRole_API_KEY_ROLE_ROUTING, Scope: &apikeysv1.CreateAPIKeyRequest_JobId{JobId: "no-such-job-id"},
+	}); code(err) != connect.CodeNotFound {
+		t.Errorf("CreateAPIKey for an unknown job_id = %v, want not_found", err)
+	}
+	if _, err := adminKeys.RevokeAPIKey(ctx, &apikeysv1.RevokeAPIKeyRequest{Prefix: byID.GetApiKey().GetPrefix()}); err != nil {
+		t.Fatal(err)
 	}
 
 	// Only an admin may manage keys: no minted key can.
@@ -154,6 +202,10 @@ func TestAPIKeysAndJobLabelsEndToEnd(t *testing.T) {
 		if _, err := kc.RevokeAPIKey(ctx, &apikeysv1.RevokeAPIKeyRequest{Prefix: admin.APIKey.Prefix}); code(err) != connect.CodePermissionDenied {
 			t.Errorf("%s key RevokeAPIKey = %v, want permission_denied", name, err)
 		}
+	}
+
+	if st, err := jobs.GetJobStatus(ctx, &jobsv1.GetJobStatusRequest{Job: ref}); err != nil || !maps.Equal(st.GetJob().GetLabels(), replaced) {
+		t.Errorf("admin GetJobStatus labels = %v, %v; want %v", st.GetJob().GetLabels(), err, replaced)
 	}
 
 	// --- What each minted key may do (SECURITY.md, Roles) ---
@@ -173,8 +225,11 @@ func TestAPIKeysAndJobLabelsEndToEnd(t *testing.T) {
 	}
 	for name, key := range map[string]string{"proxy": proxy.GetKey(), "routing": routing.GetKey(), "dataplane": dataplane.GetKey()} {
 		kJobs, kAssign := clients(fr.srv.URL, key)
-		if _, err := kJobs.GetJobStatus(ctx, &jobsv1.GetJobStatusRequest{Job: ref}); err != nil {
+		st, err := kJobs.GetJobStatus(ctx, &jobsv1.GetJobStatusRequest{Job: ref})
+		if err != nil {
 			t.Errorf("%s key GetJobStatus for its job: %v", name, err)
+		} else if len(st.GetJob().GetLabels()) != 0 {
+			t.Errorf("%s key GetJobStatus returned the job's labels %v: admin only", name, st.GetJob().GetLabels())
 		}
 		// No task has registered, so there may be no assignment yet; what
 		// matters is that the call is not refused.
@@ -254,6 +309,59 @@ func TestAPIKeysAndJobLabelsEndToEnd(t *testing.T) {
 		}
 	}
 
+	// --- Pagination: every page, none skipped, also while revoking ---
+	var minted []string
+	for i := range 7 {
+		k := mint(fmt.Sprintf("page/%d", i), apikeysv1.APIKeyRole_API_KEY_ROLE_ROUTING, nil)
+		minted = append(minted, k.GetApiKey().GetPrefix())
+	}
+	pp := "page/"
+	var walked []string
+	token := ""
+	for pages := 0; ; pages++ {
+		resp, err := adminKeys.ListAPIKeys(ctx, &apikeysv1.ListAPIKeysRequest{NamePrefix: &pp, PageSize: 3, PageToken: token})
+		if err != nil {
+			t.Fatalf("ListAPIKeys page %d: %v", pages, err)
+		}
+		for _, k := range resp.GetApiKeys() {
+			walked = append(walked, k.GetPrefix())
+			// Revoke each key as it is seen: the next page must not skip any.
+			if _, err := adminKeys.RevokeAPIKey(ctx, &apikeysv1.RevokeAPIKeyRequest{Prefix: k.GetPrefix()}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if token = resp.GetNextPageToken(); token == "" {
+			break
+		}
+		if pages > 10 {
+			t.Fatal("pagination does not terminate")
+		}
+	}
+	if !slices.Equal(walked, minted) {
+		t.Errorf("a revoking walk saw %v, want every key once, in order: %v", walked, minted)
+	}
+	if _, err := adminKeys.ListAPIKeys(ctx, &apikeysv1.ListAPIKeysRequest{PageToken: "not-a-token"}); code(err) != connect.CodeInvalidArgument {
+		t.Errorf("ListAPIKeys with a bad page_token = %v, want invalid_argument", err)
+	}
+
+	// --- Revocation at a time: the key works until then ---
+	timed := mint("timed/grace", apikeysv1.APIKeyRole_API_KEY_ROLE_PROXY, ref)
+	if _, err := adminKeys.RevokeAPIKey(ctx, &apikeysv1.RevokeAPIKeyRequest{Prefix: timed.GetApiKey().GetPrefix(), At: timestamppb.New(time.Now().Add(-time.Minute))}); code(err) != connect.CodeInvalidArgument {
+		t.Errorf("RevokeAPIKey at a past time = %v, want invalid_argument", err)
+	}
+	until := time.Now().Add(time.Hour)
+	if _, err := adminKeys.RevokeAPIKey(ctx, &apikeysv1.RevokeAPIKeyRequest{Prefix: timed.GetApiKey().GetPrefix(), At: timestamppb.New(until)}); err != nil {
+		t.Fatalf("RevokeAPIKey at a future time: %v", err)
+	}
+	if err := report(timed.GetKey()); err != nil {
+		t.Errorf("a key revoked at a future time stopped working at once: %v", err)
+	}
+	for _, k := range listKeys(&apikeysv1.ListAPIKeysRequest{NamePrefix: strPtr("timed/")}) {
+		if d := k.GetExpiresAt().AsTime().Sub(until); d < -time.Second || d > time.Second || k.GetRevokedAt() != nil {
+			t.Errorf("timed key = %v, want expires_at %v and not revoked", k, until)
+		}
+	}
+
 	// --- Revocation ---
 	if _, err := adminKeys.RevokeAPIKey(ctx, &apikeysv1.RevokeAPIKeyRequest{Prefix: proxy.GetApiKey().GetPrefix()}); err != nil {
 		t.Fatalf("RevokeAPIKey: %v", err)
@@ -287,3 +395,5 @@ func TestAPIKeysAndJobLabelsEndToEnd(t *testing.T) {
 		}
 	}
 }
+
+func strPtr(s string) *string { return &s }

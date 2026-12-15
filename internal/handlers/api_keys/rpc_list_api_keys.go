@@ -12,8 +12,9 @@ import (
 
 // ListAPIKeys lists keys, oldest first, never their secrets.
 // Auth: admin only. Revoked keys are left out unless include_revoked is set.
-// The result is bounded (store.MaxListedAPIKeys): a longer one is
-// ResourceExhausted, and name_prefix narrows it.
+// Results come a page at a time (store.DefaultAPIKeyPageSize, at most
+// store.MaxAPIKeyPageSize); there is no cap on the total, so a caller walks
+// next_page_token until it is empty.
 func (s *Service) ListAPIKeys(
 	ctx context.Context,
 	req *pb.ListAPIKeysRequest,
@@ -21,15 +22,17 @@ func (s *Service) ListAPIKeys(
 	if _, err := access.Admin(ctx); err != nil {
 		return nil, err
 	}
-	keys, err := s.deps.Store.ListAPIKeys(ctx, store.ListAPIKeysFilter{
+	page, err := s.deps.Store.ListAPIKeys(ctx, store.ListAPIKeysFilter{
 		NamePrefix:     req.GetNamePrefix(),
 		IncludeRevoked: req.GetIncludeRevoked(),
+		PageSize:       int(req.GetPageSize()),
+		PageToken:      req.GetPageToken(),
 	})
 	if err != nil {
 		return nil, svcerr.Wrap(err)
 	}
-	resp := &pb.ListAPIKeysResponse{ApiKeys: make([]*pb.APIKey, 0, len(keys))}
-	for _, k := range keys {
+	resp := &pb.ListAPIKeysResponse{NextPageToken: page.NextPageToken, ApiKeys: make([]*pb.APIKey, 0, len(page.Keys))}
+	for _, k := range page.Keys {
 		resp.ApiKeys = append(resp.ApiKeys, toProto(k))
 	}
 	return resp, nil

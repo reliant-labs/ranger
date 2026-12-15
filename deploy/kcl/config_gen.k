@@ -522,7 +522,7 @@ sidecarConfigEnvMap = lambda c: SidecarConfig, config_secrets: [str] -> {str: st
 }
 
 # forge:section schema OperatorConfig
-# forge:hash=731408d0621dded9a162736402b5519fbb032958a67c59416ed99d8cd57b5262
+# forge:hash=a2af756fabb1e13b17545a9478415324567e60c726730e0e02ada4612969129a
 schema OperatorConfig:
     # Base URL of the Ranger control plane the operator manages jobs and keys on.
     ranger_url: str
@@ -554,12 +554,28 @@ schema OperatorConfig:
     log_level: str = "info"
     # OTLP endpoint for traces and metrics; empty exports nothing (the admin listener's /metrics still serves).
     otlp_endpoint: str = ""
+    # This operator's instance name (a DNS label of at most 40 characters). It reconciles RangerJobs whose spec.operatorInstance names it, and claims unassigned ones with --claim-unassigned. It is part of the finalizer, key names and Secret labels, so two operators over one namespace never fight (docs/design/operator.md, M4).
+    instance: str = "default"
+    # Claim RangerJobs that name no operatorInstance, unless another instance claimed them first (its finalizer is on the resource).
+    claim_unassigned: bool = True
+    # Comma-separated load sources a RangerJob may use. prometheus is off by default: it sends a free-form PromQL query to a shared Prometheus. A RangerJob outside the policy is refused (PolicyViolation).
+    policy_load_sources: str = "rangelet,router,none"
+    # The largest minReplicas or maxReplicas a RangerJob may ask for.
+    policy_max_replicas: int = 4
+    # The shortest rebalanceInterval a RangerJob may ask for.
+    policy_min_rebalance_interval: str = "10s"
+    # The shortest taskTTL a RangerJob may ask for.
+    policy_min_task_ttl: str = "5s"
 
     check:
         lease_name != "", "lease_name = \"\" cannot reach the process: an empty RANGER_OPERATOR_LEASE_NAME counts as unset, so it would load the default \"ranger-operator\" — set a value, or pass --lease-name= in the workload's args to make it empty"
         resync_interval != "", "resync_interval = \"\" cannot reach the process: an empty RANGER_OPERATOR_RESYNC_INTERVAL counts as unset, so it would load the default \"30s\" — set a value"
         admin_addr != "", "admin_addr = \"\" cannot reach the process: an empty RANGER_OPERATOR_ADMIN_ADDR counts as unset, so it would load the default \":9005\" — set a value, or pass --admin-addr= in the workload's args to make it empty"
         log_level != "", "log_level = \"\" cannot reach the process: an empty RANGER_OPERATOR_LOG_LEVEL counts as unset, so it would load the default \"info\" — set a value, or pass --log-level= in the workload's args to make it empty"
+        instance != "", "instance = \"\" cannot reach the process: an empty RANGER_OPERATOR_INSTANCE counts as unset, so it would load the default \"default\" — set a value, or pass --instance= in the workload's args to make it empty"
+        policy_load_sources != "", "policy_load_sources = \"\" cannot reach the process: an empty RANGER_OPERATOR_POLICY_LOAD_SOURCES counts as unset, so it would load the default \"rangelet,router,none\" — set a value, or pass --policy-load-sources= in the workload's args to make it empty"
+        policy_min_rebalance_interval != "", "policy_min_rebalance_interval = \"\" cannot reach the process: an empty RANGER_OPERATOR_POLICY_MIN_REBALANCE_INTERVAL counts as unset, so it would load the default \"10s\" — set a value"
+        policy_min_task_ttl != "", "policy_min_task_ttl = \"\" cannot reach the process: an empty RANGER_OPERATOR_POLICY_MIN_TASK_TTL counts as unset, so it would load the default \"5s\" — set a value"
 
 # forge:section env-map operatorConfigEnvMap
 # forge:hash=425d2187ddb62d33e916e6f56c30c4ec22d7697427f01aaf244fe8b75d4b5a1e
@@ -614,7 +630,7 @@ operatorConfigEnvMap = lambda c: OperatorConfig, config_secrets: [str] -> {str: 
         "operatorConfigEnvMap: config_secrets names ${[_n for _n in config_secrets if _n not in _sensitive]}, which is not a `sensitive` field of OperatorConfig. Sensitive fields: ${sorted([_k for _k in _sensitive])}. Add `sensitive: true` to the field's (forge.v1.config) annotation in its config proto, or drop the name from this workload's config_secrets."
     {
         # forge:section operatorConfigEnvMap values (root)
-        # forge:hash=11c5148049fc570212601d78af963682ac76a1159a57193de9c0996f8904a251
+        # forge:hash=cf982c6f8f401ce322a04190640e018d0e088ec67585d0f4f0a390996fcaeb88
         "RANGER_URL" = c.ranger_url
         "RANGER_OPERATOR_ADVERTISE_URL" = c.advertise_url
         "RANGER_OPERATOR_NAMESPACES" = c.namespaces
@@ -629,6 +645,12 @@ operatorConfigEnvMap = lambda c: OperatorConfig, config_secrets: [str] -> {str: 
         "RANGER_KUBECONFIG" = c.kubeconfig
         "RANGER_OPERATOR_LOG_LEVEL" = c.log_level
         "RANGER_OPERATOR_OTLP_ENDPOINT" = c.otlp_endpoint
+        "RANGER_OPERATOR_INSTANCE" = c.instance
+        "RANGER_OPERATOR_CLAIM_UNASSIGNED" = "true" if c.claim_unassigned else "false"
+        "RANGER_OPERATOR_POLICY_LOAD_SOURCES" = c.policy_load_sources
+        "RANGER_OPERATOR_POLICY_MAX_REPLICAS" = str(c.policy_max_replicas)
+        "RANGER_OPERATOR_POLICY_MIN_REBALANCE_INTERVAL" = c.policy_min_rebalance_interval
+        "RANGER_OPERATOR_POLICY_MIN_TASK_TTL" = c.policy_min_task_ttl
 
         # forge:section operatorConfigEnvMap values (end)
         # forge:hash=1516c835c33f988213f6f0e2255827e4d4954f5b6ce0ec75d4f173309f74b652

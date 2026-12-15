@@ -156,7 +156,7 @@
             "Activity": {
               "Mutating": false
             },
-            "Description": "ListAPIKeys lists keys, oldest first, never their secrets. At most\n10,000 keys: a longer result is ResourceExhausted rather than silently\ntruncated (narrow it with name_prefix)."
+            "Description": "ListAPIKeys lists keys, oldest first, never their secrets, one page at\na time (page_size, page_token). There is no cap on the total: walk the\npages."
           },
           {
             "Name": "RevokeAPIKey",
@@ -179,7 +179,7 @@
               "Declared": true,
               "None": "the key row itself is the record: revoked_at, shown by ListAPIKeys and `ranger apikey list`, plus an audit log line naming who revoked it"
             },
-            "Description": "RevokeAPIKey revokes the key with the given lookup prefix, effective\nimmediately. Revoking a revoked key succeeds; an unknown prefix is\nNotFound."
+            "Description": "RevokeAPIKey revokes the key with the given lookup prefix, effective\nimmediately, or at a future time (`at`: the key's expiry becomes the\nearlier of its own and `at`). Revoking a revoked key succeeds; an\nunknown prefix is NotFound."
           }
         ],
         "ProtoFile": "services/apikeys/v1/apikeys.proto",
@@ -201,6 +201,11 @@
               "ProtoType": "message",
               "IsOptional": false,
               "MessageType": "shared.v1.JobRef"
+            },
+            {
+              "Name": "job_id",
+              "ProtoType": "string",
+              "IsOptional": false
             },
             {
               "Name": "expires_at",
@@ -232,6 +237,16 @@
               "Name": "include_revoked",
               "ProtoType": "bool",
               "IsOptional": true
+            },
+            {
+              "Name": "page_size",
+              "ProtoType": "int32",
+              "IsOptional": false
+            },
+            {
+              "Name": "page_token",
+              "ProtoType": "string",
+              "IsOptional": false
             }
           ],
           "ListAPIKeysResponse": [
@@ -240,6 +255,11 @@
               "ProtoType": "[]message",
               "IsOptional": false,
               "MessageType": "services.apikeys.v1.APIKey"
+            },
+            {
+              "Name": "next_page_token",
+              "ProtoType": "string",
+              "IsOptional": false
             }
           ],
           "RevokeAPIKeyRequest": [
@@ -247,6 +267,12 @@
               "Name": "prefix",
               "ProtoType": "string",
               "IsOptional": false
+            },
+            {
+              "Name": "at",
+              "ProtoType": "message",
+              "IsOptional": false,
+              "MessageType": "google.protobuf.Timestamp"
             }
           ],
           "RevokeAPIKeyResponse": null
@@ -307,7 +333,7 @@
               "kind": "string",
               "validate": {
                 "min_len": 1,
-                "max_len": 253
+                "max_len": 512
               }
             },
             {
@@ -318,7 +344,17 @@
             {
               "name": "job",
               "kind": "message",
-              "type_name": "shared.v1.JobRef"
+              "type_name": "shared.v1.JobRef",
+              "oneof": "scope"
+            },
+            {
+              "name": "job_id",
+              "kind": "string",
+              "oneof": "scope",
+              "validate": {
+                "min_len": 1,
+                "max_len": 64
+              }
             },
             {
               "name": "expires_at",
@@ -343,13 +379,28 @@
               "kind": "string",
               "optional": true,
               "validate": {
-                "max_len": 253
+                "max_len": 512
               }
             },
             {
               "name": "include_revoked",
               "kind": "bool",
               "optional": true
+            },
+            {
+              "name": "page_size",
+              "kind": "int32",
+              "validate": {
+                "gte": "0",
+                "lte": "1000"
+              }
+            },
+            {
+              "name": "page_token",
+              "kind": "string",
+              "validate": {
+                "max_len": 256
+              }
             }
           ],
           "services.apikeys.v1.ListAPIKeysResponse": [
@@ -358,6 +409,10 @@
               "kind": "message",
               "type_name": "services.apikeys.v1.APIKey",
               "repeated": true
+            },
+            {
+              "name": "next_page_token",
+              "kind": "string"
             }
           ],
           "services.apikeys.v1.RevokeAPIKeyRequest": [
@@ -368,6 +423,11 @@
                 "min_len": 1,
                 "max_len": 64
               }
+            },
+            {
+              "name": "at",
+              "kind": "message",
+              "type_name": "google.protobuf.Timestamp"
             }
           ],
           "services.apikeys.v1.RevokeAPIKeyResponse": [],
@@ -1178,6 +1238,11 @@
               "Name": "id",
               "ProtoType": "string",
               "IsOptional": false
+            },
+            {
+              "Name": "expected_labels",
+              "ProtoType": "message",
+              "IsOptional": false
             }
           ],
           "DeleteJobResponse": null,
@@ -1297,6 +1362,11 @@
               "ProtoType": "message",
               "IsOptional": false,
               "MessageType": "google.protobuf.FieldMask"
+            },
+            {
+              "Name": "expected_labels",
+              "ProtoType": "message",
+              "IsOptional": false
             }
           ],
           "UpdateJobResponse": [
@@ -1354,6 +1424,12 @@
             {
               "name": "id",
               "kind": "string"
+            },
+            {
+              "name": "expected_labels",
+              "kind": "map",
+              "map_key_kind": "string",
+              "map_value_kind": "string"
             }
           ],
           "services.jobs.v1.DeleteJobResponse": [],
@@ -1613,6 +1689,12 @@
               "name": "update_mask",
               "kind": "message",
               "type_name": "google.protobuf.FieldMask"
+            },
+            {
+              "name": "expected_labels",
+              "kind": "map",
+              "map_key_kind": "string",
+              "map_value_kind": "string"
             }
           ],
           "services.jobs.v1.UpdateJobResponse": [

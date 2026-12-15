@@ -100,13 +100,13 @@ func TestCreateAPIKey_Validation(t *testing.T) {
 		want connect.Code
 	}{
 		{"empty name", &pb.CreateAPIKeyRequest{Role: proxy}, connect.CodeInvalidArgument},
-		{"name too long", &pb.CreateAPIKeyRequest{Name: strings.Repeat("n", 254), Role: proxy}, connect.CodeInvalidArgument},
-		{"name at the limit", &pb.CreateAPIKeyRequest{Name: strings.Repeat("n", 253), Role: proxy}, 0},
+		{"name too long", &pb.CreateAPIKeyRequest{Name: strings.Repeat("n", 513), Role: proxy}, connect.CodeInvalidArgument},
+		{"name at the limit", &pb.CreateAPIKeyRequest{Name: strings.Repeat("n", 512), Role: proxy}, 0},
 		{"expiry in the past", &pb.CreateAPIKeyRequest{Name: "k", Role: proxy, ExpiresAt: timestamppb.New(time.Now().Add(-time.Minute))}, connect.CodeInvalidArgument},
 		{"expiry now", &pb.CreateAPIKeyRequest{Name: "k", Role: proxy, ExpiresAt: timestamppb.Now()}, connect.CodeInvalidArgument},
 		{"expiry in the future", &pb.CreateAPIKeyRequest{Name: "k", Role: proxy, ExpiresAt: timestamppb.New(time.Now().Add(time.Hour))}, 0},
-		{"job without a name", &pb.CreateAPIKeyRequest{Name: "k", Role: proxy, Job: &sharedv1.JobRef{Namespace: "prod"}}, connect.CodeInvalidArgument},
-		{"unknown job", &pb.CreateAPIKeyRequest{Name: "k", Role: proxy, Job: &sharedv1.JobRef{Namespace: "prod", Name: "nope"}}, connect.CodeNotFound},
+		{"job without a name", &pb.CreateAPIKeyRequest{Name: "k", Role: proxy, Scope: &pb.CreateAPIKeyRequest_Job{Job: &sharedv1.JobRef{Namespace: "prod"}}}, connect.CodeInvalidArgument},
+		{"unknown job", &pb.CreateAPIKeyRequest{Name: "k", Role: proxy, Scope: &pb.CreateAPIKeyRequest_Job{Job: &sharedv1.JobRef{Namespace: "prod", Name: "nope"}}}, connect.CodeNotFound},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -129,7 +129,7 @@ func TestCreateAPIKey_Mints(t *testing.T) {
 	st := createStore(&in)
 	resp, err := newClient(t, st).CreateAPIKey(t.Context(), &pb.CreateAPIKeyRequest{
 		Name: "rangerjob/uid/proxy", Role: pb.APIKeyRole_API_KEY_ROLE_PROXY,
-		Job: &sharedv1.JobRef{Namespace: "prod", Name: "kv"}, ExpiresAt: timestamppb.New(expires),
+		Scope: &pb.CreateAPIKeyRequest_Job{Job: &sharedv1.JobRef{Namespace: "prod", Name: "kv"}}, ExpiresAt: timestamppb.New(expires),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -188,4 +188,52 @@ func TestCreateAPIKey_StoreErrors(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestCreateAPIKey_ByJobID (M3): a key is scoped by the job's id, which must
+// exist: a job deleted and recreated under its name has a new id.
+func TestCreateAPIKey_ByJobID(t *testing.T) {
+	t.Parallel()
+	proxy := pb.APIKeyRole_API_KEY_ROLE_PROXY
+	t.Run("existing id", func(t *testing.T) {
+		t.Parallel()
+		var in store.CreateAPIKeyInput
+		st := createStore(&in)
+		resp, err := newClient(t, st).CreateAPIKey(t.Context(), &pb.CreateAPIKeyRequest{
+			Name: "k", Role: proxy, Scope: &pb.CreateAPIKeyRequest_JobId{JobId: "job-1"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if in.JobID != "job-1" || resp.GetApiKey().GetJobId() != "job-1" {
+			t.Errorf("store input = %+v, response %v", in, resp.GetApiKey())
+		}
+		if st.CallCount("ResolveJob") != 0 {
+			t.Error("a job_id was resolved by name")
+		}
+	})
+	t.Run("unknown id is NotFound", func(t *testing.T) {
+		t.Parallel()
+		var in store.CreateAPIKeyInput
+		st := createStore(&in)
+		st.CreateAPIKeyFunc = func(_ context.Context, in store.CreateAPIKeyInput) (store.CreatedAPIKey, error) {
+			if in.JobID == "job-1" {
+				return store.CreatedAPIKey{APIKey: store.APIKey{JobID: "job-1"}, Key: "fk_x"}, nil
+			}
+			return store.CreatedAPIKey{}, store.ErrNotFound
+		}
+		_, err := newClient(t, st).CreateAPIKey(t.Context(), &pb.CreateAPIKeyRequest{
+			Name: "k", Role: proxy, Scope: &pb.CreateAPIKeyRequest_JobId{JobId: "job-gone"},
+		})
+		assertCode(t, err, connect.CodeNotFound)
+	})
+	t.Run("an empty id is refused by validation", func(t *testing.T) {
+		t.Parallel()
+		var in store.CreateAPIKeyInput
+		st := createStore(&in)
+		_, err := newClient(t, st).CreateAPIKey(t.Context(), &pb.CreateAPIKeyRequest{
+			Name: "k", Role: proxy, Scope: &pb.CreateAPIKeyRequest_JobId{JobId: ""},
+		})
+		assertCode(t, err, connect.CodeInvalidArgument)
+	})
 }

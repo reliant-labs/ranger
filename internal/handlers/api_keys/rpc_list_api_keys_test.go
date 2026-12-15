@@ -3,6 +3,7 @@ package api_keys_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -18,7 +19,9 @@ func TestListAPIKeys_Auth(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			st := &store.MockService{}
-			st.ListAPIKeysFunc = func(context.Context, store.ListAPIKeysFilter) ([]store.APIKey, error) { return nil, nil }
+			st.ListAPIKeysFunc = func(context.Context, store.ListAPIKeysFilter) (store.APIKeyPage, error) {
+				return store.APIKeyPage{}, nil
+			}
 			_, err := newClient(t, st, tc.opts...).ListAPIKeys(t.Context(), &pb.ListAPIKeysRequest{})
 			assertCode(t, err, tc.want)
 			if tc.want != 0 && st.CallCount("ListAPIKeys") != 0 {
@@ -34,23 +37,26 @@ func TestListAPIKeys_FilterAndMapping(t *testing.T) {
 	used := created.Add(time.Hour)
 	var gotFilter store.ListAPIKeysFilter
 	st := &store.MockService{}
-	st.ListAPIKeysFunc = func(_ context.Context, f store.ListAPIKeysFilter) ([]store.APIKey, error) {
+	st.ListAPIKeysFunc = func(_ context.Context, f store.ListAPIKeysFilter) (store.APIKeyPage, error) {
 		gotFilter = f
-		return []store.APIKey{
+		return store.APIKeyPage{NextPageToken: "tok-2", Keys: []store.APIKey{
 			{Prefix: "aaaaaaaa", Name: "admin", Role: store.RoleAdmin, CreatedAt: created, CreatedBy: "cli"},
 			{Prefix: "bbbbbbbb", Name: "router", Role: store.RoleRouter, JobID: "j1", JobNamespace: "prod", JobName: "kv", CreatedAt: created, LastUsedAt: used, ExpiresAt: used, CreatedBy: "jwt:alice"},
 			{Prefix: "cccccccc", Name: "orphan", Role: store.RoleProxy, JobID: "j-gone", CreatedAt: created, RevokedAt: used},
 			{Prefix: "dddddddd", Name: "dp", Role: store.RoleDataplane, CreatedAt: created},
-		}, nil
+		}}, nil
 	}
 	prefix := "rangerjob/"
 	include := true
-	resp, err := newClient(t, st).ListAPIKeys(t.Context(), &pb.ListAPIKeysRequest{NamePrefix: &prefix, IncludeRevoked: &include})
+	resp, err := newClient(t, st).ListAPIKeys(t.Context(), &pb.ListAPIKeysRequest{NamePrefix: &prefix, IncludeRevoked: &include, PageSize: 250, PageToken: "tok-1"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if gotFilter != (store.ListAPIKeysFilter{NamePrefix: prefix, IncludeRevoked: true}) {
+	if gotFilter != (store.ListAPIKeysFilter{NamePrefix: prefix, IncludeRevoked: true, PageSize: 250, PageToken: "tok-1"}) {
 		t.Errorf("filter = %+v", gotFilter)
+	}
+	if resp.GetNextPageToken() != "tok-2" {
+		t.Errorf("next_page_token = %q, want the store's", resp.GetNextPageToken())
 	}
 	keys := resp.GetApiKeys()
 	if len(keys) != 4 {
@@ -85,9 +91,9 @@ func TestListAPIKeys_DefaultsExcludeRevoked(t *testing.T) {
 	t.Parallel()
 	var gotFilter store.ListAPIKeysFilter
 	st := &store.MockService{}
-	st.ListAPIKeysFunc = func(_ context.Context, f store.ListAPIKeysFilter) ([]store.APIKey, error) {
+	st.ListAPIKeysFunc = func(_ context.Context, f store.ListAPIKeysFilter) (store.APIKeyPage, error) {
 		gotFilter = f
-		return nil, nil
+		return store.APIKeyPage{}, nil
 	}
 	resp, err := newClient(t, st).ListAPIKeys(t.Context(), &pb.ListAPIKeysRequest{})
 	if err != nil || len(resp.GetApiKeys()) != 0 {
@@ -105,14 +111,16 @@ func TestListAPIKeys_Errors(t *testing.T) {
 		err  error
 		want connect.Code
 	}{
-		{"over the bound", store.ErrResourceExhausted, connect.CodeResourceExhausted},
+		{"bad page token", store.ErrInvalid, connect.CodeInvalidArgument},
 		{"storage failure", errors.New("boom"), connect.CodeInternal},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			st := &store.MockService{}
-			st.ListAPIKeysFunc = func(context.Context, store.ListAPIKeysFilter) ([]store.APIKey, error) { return nil, tc.err }
+			st.ListAPIKeysFunc = func(context.Context, store.ListAPIKeysFilter) (store.APIKeyPage, error) {
+				return store.APIKeyPage{}, tc.err
+			}
 			_, err := newClient(t, st).ListAPIKeys(t.Context(), &pb.ListAPIKeysRequest{})
 			assertCode(t, err, tc.want)
 		})
@@ -121,7 +129,7 @@ func TestListAPIKeys_Errors(t *testing.T) {
 
 func TestListAPIKeys_PrefixTooLong(t *testing.T) {
 	t.Parallel()
-	long := make([]byte, 254)
+	long := make([]byte, 513)
 	for i := range long {
 		long[i] = 'a'
 	}
@@ -131,5 +139,34 @@ func TestListAPIKeys_PrefixTooLong(t *testing.T) {
 	assertCode(t, err, connect.CodeInvalidArgument)
 	if st.CallCount("ListAPIKeys") != 0 {
 		t.Error("an invalid request reached the store")
+	}
+}
+
+// TestListAPIKeys_PageSizeBounds: protovalidate refuses a page size outside
+// 0..1000 and an oversized token before the store is touched.
+func TestListAPIKeys_PageSizeBounds(t *testing.T) {
+	t.Parallel()
+	for name, req := range map[string]*pb.ListAPIKeysRequest{
+		"negative page size": {PageSize: -1},
+		"page size 1001":     {PageSize: 1001},
+		"huge token":         {PageToken: strings.Repeat("a", 257)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			st := &store.MockService{}
+			_, err := newClient(t, st).ListAPIKeys(t.Context(), req)
+			assertCode(t, err, connect.CodeInvalidArgument)
+			if st.CallCount("ListAPIKeys") != 0 {
+				t.Error("an invalid request reached the store")
+			}
+		})
+	}
+	st := &store.MockService{ListAPIKeysFunc: func(context.Context, store.ListAPIKeysFilter) (store.APIKeyPage, error) {
+		return store.APIKeyPage{}, nil
+	}}
+	for _, size := range []int32{0, 1, 1000} {
+		if _, err := newClient(t, st).ListAPIKeys(t.Context(), &pb.ListAPIKeysRequest{PageSize: size}); err != nil {
+			t.Errorf("page size %d: %v", size, err)
+		}
 	}
 }

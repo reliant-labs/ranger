@@ -66,14 +66,15 @@ type APIKeysServiceClient interface {
 	// to one job, and returns its secret once. The admin role is refused.
 	// forge:custom
 	CreateAPIKey(context.Context, *v1.CreateAPIKeyRequest) (*v1.CreateAPIKeyResponse, error)
-	// ListAPIKeys lists keys, oldest first, never their secrets. At most
-	// 10,000 keys: a longer result is ResourceExhausted rather than silently
-	// truncated (narrow it with name_prefix).
+	// ListAPIKeys lists keys, oldest first, never their secrets, one page at
+	// a time (page_size, page_token). There is no cap on the total: walk the
+	// pages.
 	// forge:custom
 	ListAPIKeys(context.Context, *v1.ListAPIKeysRequest) (*v1.ListAPIKeysResponse, error)
 	// RevokeAPIKey revokes the key with the given lookup prefix, effective
-	// immediately. Revoking a revoked key succeeds; an unknown prefix is
-	// NotFound.
+	// immediately, or at a future time (`at`: the key's expiry becomes the
+	// earlier of its own and `at`). Revoking a revoked key succeeds; an
+	// unknown prefix is NotFound.
 	// forge:custom
 	RevokeAPIKey(context.Context, *v1.RevokeAPIKeyRequest) (*v1.RevokeAPIKeyResponse, error)
 }
@@ -90,14 +91,15 @@ type APIKeysServiceHandler interface {
 	// to one job, and returns its secret once. The admin role is refused.
 	// forge:custom
 	CreateAPIKey(context.Context, *v1.CreateAPIKeyRequest) (*v1.CreateAPIKeyResponse, error)
-	// ListAPIKeys lists keys, oldest first, never their secrets. At most
-	// 10,000 keys: a longer result is ResourceExhausted rather than silently
-	// truncated (narrow it with name_prefix).
+	// ListAPIKeys lists keys, oldest first, never their secrets, one page at
+	// a time (page_size, page_token). There is no cap on the total: walk the
+	// pages.
 	// forge:custom
 	ListAPIKeys(context.Context, *v1.ListAPIKeysRequest) (*v1.ListAPIKeysResponse, error)
 	// RevokeAPIKey revokes the key with the given lookup prefix, effective
-	// immediately. Revoking a revoked key succeeds; an unknown prefix is
-	// NotFound.
+	// immediately, or at a future time (`at`: the key's expiry becomes the
+	// earlier of its own and `at`). Revoking a revoked key succeeds; an
+	// unknown prefix is NotFound.
 	// forge:custom
 	RevokeAPIKey(context.Context, *v1.RevokeAPIKeyRequest) (*v1.RevokeAPIKeyResponse, error)
 }

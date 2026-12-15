@@ -44,11 +44,13 @@ type Job struct {
 	CreatedAt *timestamppb.Timestamp `protobuf:"bytes,7,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
 	UpdatedAt *timestamppb.Timestamp `protobuf:"bytes,8,opt,name=updated_at,json=updatedAt,proto3" json:"updated_at,omitempty"`
 	// Key/value metadata for automation, with Kubernetes label syntax: at most
-	// 32; a key is an optional DNS-subdomain prefix and "/" and a name of at
-	// most 63 characters; a value is at most 63 characters. The Kubernetes
-	// operator marks the jobs it manages with ranger.reliantlabs.io/* labels
-	// (docs/design/operator.md, Decision 3). UpdateJob writes the whole map
-	// with the update-mask path "labels".
+	// 32; a key is a qualified name (an optional DNS-subdomain prefix of at
+	// most 253 characters and "/", then a name of at most 63); a value is at
+	// most 63 characters. The Kubernetes operator marks the jobs it manages
+	// with ranger.reliantlabs.io/* labels (docs/design/operator.md, Decision 3).
+	// UpdateJob writes the whole map only when its update mask names "labels":
+	// a full replace (no mask, or "*") keeps the stored labels. GetJobStatus
+	// returns them to admins only.
 	Labels        map[string]string `protobuf:"bytes,9,rep,name=labels,proto3" json:"labels,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -780,11 +782,17 @@ func (x *GetJobResponse) GetJob() *Job {
 }
 
 type UpdateJobRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Job           *Job                   `protobuf:"bytes,1,opt,name=job,proto3" json:"job,omitempty"`
-	UpdateMask    *fieldmaskpb.FieldMask `protobuf:"bytes,2,opt,name=update_mask,json=updateMask,proto3" json:"update_mask,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state      protoimpl.MessageState `protogen:"open.v1"`
+	Job        *Job                   `protobuf:"bytes,1,opt,name=job,proto3" json:"job,omitempty"`
+	UpdateMask *fieldmaskpb.FieldMask `protobuf:"bytes,2,opt,name=update_mask,json=updateMask,proto3" json:"update_mask,omitempty"`
+	// A precondition: the update applies only if, when it is written, each
+	// listed label has exactly this value ("" means the label must be absent).
+	// Otherwise FailedPrecondition and nothing changes. Checked and written in
+	// one transaction. The operator names its owner-uid label here so it never
+	// writes a job it no longer owns.
+	ExpectedLabels map[string]string `protobuf:"bytes,3,rep,name=expected_labels,json=expectedLabels,proto3" json:"expected_labels,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *UpdateJobRequest) Reset() {
@@ -827,6 +835,13 @@ func (x *UpdateJobRequest) GetJob() *Job {
 func (x *UpdateJobRequest) GetUpdateMask() *fieldmaskpb.FieldMask {
 	if x != nil {
 		return x.UpdateMask
+	}
+	return nil
+}
+
+func (x *UpdateJobRequest) GetExpectedLabels() map[string]string {
+	if x != nil {
+		return x.ExpectedLabels
 	}
 	return nil
 }
@@ -876,10 +891,12 @@ func (x *UpdateJobResponse) GetJob() *Job {
 }
 
 type DeleteJobRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Id            string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Id    string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	// A precondition, as UpdateJobRequest.expected_labels.
+	ExpectedLabels map[string]string `protobuf:"bytes,2,rep,name=expected_labels,json=expectedLabels,proto3" json:"expected_labels,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *DeleteJobRequest) Reset() {
@@ -917,6 +934,13 @@ func (x *DeleteJobRequest) GetId() string {
 		return x.Id
 	}
 	return ""
+}
+
+func (x *DeleteJobRequest) GetExpectedLabels() map[string]string {
+	if x != nil {
+		return x.ExpectedLabels
+	}
+	return nil
 }
 
 type DeleteJobResponse struct {
@@ -1172,15 +1196,23 @@ const file_services_jobs_v1_jobs_proto_rawDesc = "" +
 	"\rGetJobRequest\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\"9\n" +
 	"\x0eGetJobResponse\x12'\n" +
-	"\x03job\x18\x01 \x01(\v2\x15.services.jobs.v1.JobR\x03job\"x\n" +
+	"\x03job\x18\x01 \x01(\v2\x15.services.jobs.v1.JobR\x03job\"\xa6\x02\n" +
 	"\x10UpdateJobRequest\x12'\n" +
 	"\x03job\x18\x01 \x01(\v2\x15.services.jobs.v1.JobR\x03job\x12;\n" +
 	"\vupdate_mask\x18\x02 \x01(\v2\x1a.google.protobuf.FieldMaskR\n" +
-	"updateMask\"<\n" +
+	"updateMask\x12i\n" +
+	"\x0fexpected_labels\x18\x03 \x03(\v26.services.jobs.v1.UpdateJobRequest.ExpectedLabelsEntryB\b\xbaH\x05\x9a\x01\x02\x10 R\x0eexpectedLabels\x1aA\n" +
+	"\x13ExpectedLabelsEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"<\n" +
 	"\x11UpdateJobResponse\x12'\n" +
-	"\x03job\x18\x01 \x01(\v2\x15.services.jobs.v1.JobR\x03job\"\"\n" +
+	"\x03job\x18\x01 \x01(\v2\x15.services.jobs.v1.JobR\x03job\"\xd0\x01\n" +
 	"\x10DeleteJobRequest\x12\x0e\n" +
-	"\x02id\x18\x01 \x01(\tR\x02id\"\x13\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\x12i\n" +
+	"\x0fexpected_labels\x18\x02 \x03(\v26.services.jobs.v1.DeleteJobRequest.ExpectedLabelsEntryB\b\xbaH\x05\x9a\x01\x02\x10 R\x0eexpectedLabels\x1aA\n" +
+	"\x13ExpectedLabelsEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\x13\n" +
 	"\x11DeleteJobResponse\"\xb0\x01\n" +
 	"\x0fListJobsRequest\x12\x1b\n" +
 	"\tpage_size\x18\x01 \x01(\x05R\bpageSize\x12\x1d\n" +
@@ -1218,7 +1250,7 @@ func file_services_jobs_v1_jobs_proto_rawDescGZIP() []byte {
 	return file_services_jobs_v1_jobs_proto_rawDescData
 }
 
-var file_services_jobs_v1_jobs_proto_msgTypes = make([]protoimpl.MessageInfo, 17)
+var file_services_jobs_v1_jobs_proto_msgTypes = make([]protoimpl.MessageInfo, 19)
 var file_services_jobs_v1_jobs_proto_goTypes = []any{
 	(*Job)(nil),                   // 0: services.jobs.v1.Job
 	(*JobSpec)(nil),               // 1: services.jobs.v1.JobSpec
@@ -1237,59 +1269,63 @@ var file_services_jobs_v1_jobs_proto_goTypes = []any{
 	(*ListJobsResponse)(nil),      // 14: services.jobs.v1.ListJobsResponse
 	nil,                           // 15: services.jobs.v1.Job.LabelsEntry
 	nil,                           // 16: services.jobs.v1.CreateJobRequest.LabelsEntry
-	(*timestamppb.Timestamp)(nil), // 17: google.protobuf.Timestamp
-	(*structpb.Struct)(nil),       // 18: google.protobuf.Struct
-	(v1.HashFunction)(0),          // 19: shared.v1.HashFunction
-	(*durationpb.Duration)(nil),   // 20: google.protobuf.Duration
-	(v1.ConsistencyMode)(0),       // 21: shared.v1.ConsistencyMode
-	(*v1.JobRef)(nil),             // 22: shared.v1.JobRef
-	(*v1.AssignmentStats)(nil),    // 23: shared.v1.AssignmentStats
-	(*fieldmaskpb.FieldMask)(nil), // 24: google.protobuf.FieldMask
+	nil,                           // 17: services.jobs.v1.UpdateJobRequest.ExpectedLabelsEntry
+	nil,                           // 18: services.jobs.v1.DeleteJobRequest.ExpectedLabelsEntry
+	(*timestamppb.Timestamp)(nil), // 19: google.protobuf.Timestamp
+	(*structpb.Struct)(nil),       // 20: google.protobuf.Struct
+	(v1.HashFunction)(0),          // 21: shared.v1.HashFunction
+	(*durationpb.Duration)(nil),   // 22: google.protobuf.Duration
+	(v1.ConsistencyMode)(0),       // 23: shared.v1.ConsistencyMode
+	(*v1.JobRef)(nil),             // 24: shared.v1.JobRef
+	(*v1.AssignmentStats)(nil),    // 25: shared.v1.AssignmentStats
+	(*fieldmaskpb.FieldMask)(nil), // 26: google.protobuf.FieldMask
 }
 var file_services_jobs_v1_jobs_proto_depIdxs = []int32{
 	1,  // 0: services.jobs.v1.Job.spec:type_name -> services.jobs.v1.JobSpec
-	17, // 1: services.jobs.v1.Job.created_at:type_name -> google.protobuf.Timestamp
-	17, // 2: services.jobs.v1.Job.updated_at:type_name -> google.protobuf.Timestamp
+	19, // 1: services.jobs.v1.Job.created_at:type_name -> google.protobuf.Timestamp
+	19, // 2: services.jobs.v1.Job.updated_at:type_name -> google.protobuf.Timestamp
 	15, // 3: services.jobs.v1.Job.labels:type_name -> services.jobs.v1.Job.LabelsEntry
-	18, // 4: services.jobs.v1.JobSpec.balancer_params:type_name -> google.protobuf.Struct
-	19, // 5: services.jobs.v1.JobSpec.hash:type_name -> shared.v1.HashFunction
-	20, // 6: services.jobs.v1.JobSpec.rebalance_interval:type_name -> google.protobuf.Duration
-	20, // 7: services.jobs.v1.JobSpec.task_ttl:type_name -> google.protobuf.Duration
-	18, // 8: services.jobs.v1.JobSpec.membership_source_params:type_name -> google.protobuf.Struct
-	18, // 9: services.jobs.v1.JobSpec.load_source_params:type_name -> google.protobuf.Struct
-	21, // 10: services.jobs.v1.JobSpec.consistency:type_name -> shared.v1.ConsistencyMode
-	20, // 11: services.jobs.v1.JobSpec.lease_duration:type_name -> google.protobuf.Duration
-	22, // 12: services.jobs.v1.GetJobStatusRequest.job:type_name -> shared.v1.JobRef
+	20, // 4: services.jobs.v1.JobSpec.balancer_params:type_name -> google.protobuf.Struct
+	21, // 5: services.jobs.v1.JobSpec.hash:type_name -> shared.v1.HashFunction
+	22, // 6: services.jobs.v1.JobSpec.rebalance_interval:type_name -> google.protobuf.Duration
+	22, // 7: services.jobs.v1.JobSpec.task_ttl:type_name -> google.protobuf.Duration
+	20, // 8: services.jobs.v1.JobSpec.membership_source_params:type_name -> google.protobuf.Struct
+	20, // 9: services.jobs.v1.JobSpec.load_source_params:type_name -> google.protobuf.Struct
+	23, // 10: services.jobs.v1.JobSpec.consistency:type_name -> shared.v1.ConsistencyMode
+	22, // 11: services.jobs.v1.JobSpec.lease_duration:type_name -> google.protobuf.Duration
+	24, // 12: services.jobs.v1.GetJobStatusRequest.job:type_name -> shared.v1.JobRef
 	0,  // 13: services.jobs.v1.GetJobStatusResponse.job:type_name -> services.jobs.v1.Job
-	17, // 14: services.jobs.v1.GetJobStatusResponse.generation_created_at:type_name -> google.protobuf.Timestamp
-	23, // 15: services.jobs.v1.GetJobStatusResponse.stats:type_name -> shared.v1.AssignmentStats
+	19, // 14: services.jobs.v1.GetJobStatusResponse.generation_created_at:type_name -> google.protobuf.Timestamp
+	25, // 15: services.jobs.v1.GetJobStatusResponse.stats:type_name -> shared.v1.AssignmentStats
 	4,  // 16: services.jobs.v1.GetJobStatusResponse.tasks:type_name -> services.jobs.v1.TaskStatus
-	17, // 17: services.jobs.v1.TaskStatus.last_heartbeat_at:type_name -> google.protobuf.Timestamp
+	19, // 17: services.jobs.v1.TaskStatus.last_heartbeat_at:type_name -> google.protobuf.Timestamp
 	1,  // 18: services.jobs.v1.CreateJobRequest.spec:type_name -> services.jobs.v1.JobSpec
 	16, // 19: services.jobs.v1.CreateJobRequest.labels:type_name -> services.jobs.v1.CreateJobRequest.LabelsEntry
 	0,  // 20: services.jobs.v1.CreateJobResponse.job:type_name -> services.jobs.v1.Job
 	0,  // 21: services.jobs.v1.GetJobResponse.job:type_name -> services.jobs.v1.Job
 	0,  // 22: services.jobs.v1.UpdateJobRequest.job:type_name -> services.jobs.v1.Job
-	24, // 23: services.jobs.v1.UpdateJobRequest.update_mask:type_name -> google.protobuf.FieldMask
-	0,  // 24: services.jobs.v1.UpdateJobResponse.job:type_name -> services.jobs.v1.Job
-	0,  // 25: services.jobs.v1.ListJobsResponse.jobs:type_name -> services.jobs.v1.Job
-	2,  // 26: services.jobs.v1.JobsService.GetJobStatus:input_type -> services.jobs.v1.GetJobStatusRequest
-	5,  // 27: services.jobs.v1.JobsService.CreateJob:input_type -> services.jobs.v1.CreateJobRequest
-	7,  // 28: services.jobs.v1.JobsService.GetJob:input_type -> services.jobs.v1.GetJobRequest
-	9,  // 29: services.jobs.v1.JobsService.UpdateJob:input_type -> services.jobs.v1.UpdateJobRequest
-	11, // 30: services.jobs.v1.JobsService.DeleteJob:input_type -> services.jobs.v1.DeleteJobRequest
-	13, // 31: services.jobs.v1.JobsService.ListJobs:input_type -> services.jobs.v1.ListJobsRequest
-	3,  // 32: services.jobs.v1.JobsService.GetJobStatus:output_type -> services.jobs.v1.GetJobStatusResponse
-	6,  // 33: services.jobs.v1.JobsService.CreateJob:output_type -> services.jobs.v1.CreateJobResponse
-	8,  // 34: services.jobs.v1.JobsService.GetJob:output_type -> services.jobs.v1.GetJobResponse
-	10, // 35: services.jobs.v1.JobsService.UpdateJob:output_type -> services.jobs.v1.UpdateJobResponse
-	12, // 36: services.jobs.v1.JobsService.DeleteJob:output_type -> services.jobs.v1.DeleteJobResponse
-	14, // 37: services.jobs.v1.JobsService.ListJobs:output_type -> services.jobs.v1.ListJobsResponse
-	32, // [32:38] is the sub-list for method output_type
-	26, // [26:32] is the sub-list for method input_type
-	26, // [26:26] is the sub-list for extension type_name
-	26, // [26:26] is the sub-list for extension extendee
-	0,  // [0:26] is the sub-list for field type_name
+	26, // 23: services.jobs.v1.UpdateJobRequest.update_mask:type_name -> google.protobuf.FieldMask
+	17, // 24: services.jobs.v1.UpdateJobRequest.expected_labels:type_name -> services.jobs.v1.UpdateJobRequest.ExpectedLabelsEntry
+	0,  // 25: services.jobs.v1.UpdateJobResponse.job:type_name -> services.jobs.v1.Job
+	18, // 26: services.jobs.v1.DeleteJobRequest.expected_labels:type_name -> services.jobs.v1.DeleteJobRequest.ExpectedLabelsEntry
+	0,  // 27: services.jobs.v1.ListJobsResponse.jobs:type_name -> services.jobs.v1.Job
+	2,  // 28: services.jobs.v1.JobsService.GetJobStatus:input_type -> services.jobs.v1.GetJobStatusRequest
+	5,  // 29: services.jobs.v1.JobsService.CreateJob:input_type -> services.jobs.v1.CreateJobRequest
+	7,  // 30: services.jobs.v1.JobsService.GetJob:input_type -> services.jobs.v1.GetJobRequest
+	9,  // 31: services.jobs.v1.JobsService.UpdateJob:input_type -> services.jobs.v1.UpdateJobRequest
+	11, // 32: services.jobs.v1.JobsService.DeleteJob:input_type -> services.jobs.v1.DeleteJobRequest
+	13, // 33: services.jobs.v1.JobsService.ListJobs:input_type -> services.jobs.v1.ListJobsRequest
+	3,  // 34: services.jobs.v1.JobsService.GetJobStatus:output_type -> services.jobs.v1.GetJobStatusResponse
+	6,  // 35: services.jobs.v1.JobsService.CreateJob:output_type -> services.jobs.v1.CreateJobResponse
+	8,  // 36: services.jobs.v1.JobsService.GetJob:output_type -> services.jobs.v1.GetJobResponse
+	10, // 37: services.jobs.v1.JobsService.UpdateJob:output_type -> services.jobs.v1.UpdateJobResponse
+	12, // 38: services.jobs.v1.JobsService.DeleteJob:output_type -> services.jobs.v1.DeleteJobResponse
+	14, // 39: services.jobs.v1.JobsService.ListJobs:output_type -> services.jobs.v1.ListJobsResponse
+	34, // [34:40] is the sub-list for method output_type
+	28, // [28:34] is the sub-list for method input_type
+	28, // [28:28] is the sub-list for extension type_name
+	28, // [28:28] is the sub-list for extension extendee
+	0,  // [0:28] is the sub-list for field type_name
 }
 
 func init() { file_services_jobs_v1_jobs_proto_init() }
@@ -1304,7 +1340,7 @@ func file_services_jobs_v1_jobs_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_services_jobs_v1_jobs_proto_rawDesc), len(file_services_jobs_v1_jobs_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   17,
+			NumMessages:   19,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

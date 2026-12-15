@@ -2,7 +2,10 @@ package store_test
 
 import (
 	"context"
+	"database/sql"
+	"encoding/base64"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -10,7 +13,6 @@ import (
 
 	"github.com/reliant-labs/forge/pkg/auth"
 	"github.com/reliant-labs/forge/pkg/authn"
-	"github.com/reliant-labs/forge/pkg/testkit"
 
 	"github.com/reliant-labs/ranger/internal/store"
 )
@@ -66,23 +68,23 @@ func TestAPIKeyCreateValidateRevoke(t *testing.T) {
 		}
 	}
 
-	if err := h.st.RevokeAPIKey(h.ctx, admin.APIKey.Prefix); err != nil {
+	if err := h.st.RevokeAPIKey(h.ctx, admin.APIKey.Prefix, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.st.RevokeAPIKey(h.ctx, admin.APIKey.Prefix); err != nil {
+	if err := h.st.RevokeAPIKey(h.ctx, admin.APIKey.Prefix, time.Time{}); err != nil {
 		t.Errorf("re-revoke: %v", err)
 	}
 	if _, err := h.st.ValidateAPIKey(h.ctx, admin.Key); !errors.Is(err, store.ErrInvalidAPIKey) {
 		t.Errorf("revoked key validated: %v", err)
 	}
-	if err := h.st.RevokeAPIKey(h.ctx, "nosuchpx"); !errors.Is(err, store.ErrNotFound) {
+	if err := h.st.RevokeAPIKey(h.ctx, "nosuchpx", time.Time{}); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("revoke unknown = %v, want ErrNotFound", err)
 	}
 	if _, err := h.st.ValidateAPIKey(h.ctx, scoped.Key); err != nil {
 		t.Errorf("revoking one key broke another: %v", err)
 	}
 
-	keys, err := h.st.ListAPIKeys(h.ctx, store.ListAPIKeysFilter{IncludeRevoked: true})
+	keys, err := listAllKeys(h, store.ListAPIKeysFilter{IncludeRevoked: true})
 	if err != nil || len(keys) != 2 {
 		t.Fatalf("ListAPIKeys = %v, %v", keys, err)
 	}
@@ -228,7 +230,7 @@ func TestAPIKeyCreatedByRoundTrips(t *testing.T) {
 	}
 	// A key minted before created_by existed (the column's default) is empty.
 	h.exec(t, `INSERT INTO api_keys (prefix, key_hash, name, role) VALUES ('legacy01', 'x', 'legacy', 'admin')`)
-	keys, err := h.st.ListAPIKeys(h.ctx, store.ListAPIKeysFilter{})
+	keys, err := listAllKeys(h, store.ListAPIKeysFilter{})
 	if err != nil || len(keys) != 2 {
 		t.Fatalf("ListAPIKeys = %v, %v", keys, err)
 	}
@@ -257,13 +259,13 @@ func TestListAPIKeysFilter(t *testing.T) {
 	mint("100x")
 	mint("axb")
 	mint("backXslash")
-	if err := h.st.RevokeAPIKey(h.ctx, a2.APIKey.Prefix); err != nil {
+	if err := h.st.RevokeAPIKey(h.ctx, a2.APIKey.Prefix, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 
 	names := func(f store.ListAPIKeysFilter) []string {
 		t.Helper()
-		keys, err := h.st.ListAPIKeys(h.ctx, f)
+		keys, err := listAllKeys(h, f)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -302,25 +304,6 @@ func TestListAPIKeysFilter(t *testing.T) {
 	}
 }
 
-func TestListAPIKeysBounded(t *testing.T) {
-	testkit.Slow(t, "inserts store.MaxListedAPIKeys+1 rows")
-	h := newHarness(t)
-	h.exec(t, `INSERT INTO api_keys (prefix, key_hash, name, role)
-		SELECT 'p' || lpad(g::text, 7, '0'), 'x', 'k' || g, 'clerk' FROM generate_series(1, $1::int) g`, store.MaxListedAPIKeys)
-	keys, err := h.st.ListAPIKeys(h.ctx, store.ListAPIKeysFilter{})
-	if err != nil || len(keys) != store.MaxListedAPIKeys {
-		t.Fatalf("at the bound: %d keys, %v", len(keys), err)
-	}
-	h.exec(t, `INSERT INTO api_keys (prefix, key_hash, name, role) VALUES ('overflow', 'x', 'one-too-many', 'clerk')`)
-	if _, err := h.st.ListAPIKeys(h.ctx, store.ListAPIKeysFilter{}); !errors.Is(err, store.ErrResourceExhausted) {
-		t.Errorf("over the bound: err = %v, want ErrResourceExhausted", err)
-	}
-	narrowed, err := h.st.ListAPIKeys(h.ctx, store.ListAPIKeysFilter{NamePrefix: "one-too"})
-	if err != nil || len(narrowed) != 1 {
-		t.Errorf("narrowed = %v, %v", narrowed, err)
-	}
-}
-
 func TestPrincipalFromClaimsKeyName(t *testing.T) {
 	withName := &auth.Claims{Role: "proxy", Raw: map[string]any{"key_name": "envoy"}, Credential: auth.APIKeyCredential("abcd1234")}
 	p, ok := store.PrincipalFromClaims(withName)
@@ -333,5 +316,274 @@ func TestPrincipalFromClaimsKeyName(t *testing.T) {
 	p, ok = store.PrincipalFromClaims(token)
 	if !ok || p.Name != "u" || p.CreatedBy() != "jwt:u" {
 		t.Errorf("token principal = %+v, %v", p, ok)
+	}
+}
+
+// listAllKeys walks every page of ListAPIKeys.
+func listAllKeys(h *harness, f store.ListAPIKeysFilter) ([]store.APIKey, error) {
+	var out []store.APIKey
+	for {
+		page, err := h.st.ListAPIKeys(h.ctx, f)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, page.Keys...)
+		if page.NextPageToken == "" {
+			return out, nil
+		}
+		f.PageToken = page.NextPageToken
+	}
+}
+
+func TestListAPIKeysPagination(t *testing.T) {
+	h := newHarness(t)
+	const n = 25
+	var want []string
+	for i := range n {
+		k, err := h.st.CreateAPIKey(h.ctx, store.CreateAPIKeyInput{Name: fmt.Sprintf("k%02d", i), Role: store.RoleRouter})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want = append(want, k.APIKey.Prefix)
+	}
+
+	t.Run("walks every key once, oldest first", func(t *testing.T) {
+		var got []string
+		pages := 0
+		f := store.ListAPIKeysFilter{PageSize: 10}
+		for {
+			page, err := h.st.ListAPIKeys(h.ctx, f)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pages++
+			if len(page.Keys) > 10 {
+				t.Fatalf("page %d has %d keys, page size is 10", pages, len(page.Keys))
+			}
+			for _, k := range page.Keys {
+				got = append(got, k.Prefix)
+			}
+			if page.NextPageToken == "" {
+				break
+			}
+			f.PageToken = page.NextPageToken
+		}
+		if pages != 3 || !slices.Equal(got, want) {
+			t.Errorf("%d pages, keys = %v\nwant %v", pages, got, want)
+		}
+	})
+
+	t.Run("an exact multiple ends with an empty token, not an empty page", func(t *testing.T) {
+		f := store.ListAPIKeysFilter{PageSize: 5}
+		var total, pages int
+		for {
+			page, err := h.st.ListAPIKeys(h.ctx, f)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pages++
+			total += len(page.Keys)
+			if len(page.Keys) == 0 {
+				t.Fatalf("page %d is empty", pages)
+			}
+			if page.NextPageToken == "" {
+				break
+			}
+			f.PageToken = page.NextPageToken
+		}
+		if total != n || pages != 5 {
+			t.Errorf("total %d in %d pages", total, pages)
+		}
+	})
+
+	t.Run("revoking keys between pages skips none", func(t *testing.T) {
+		first, err := h.st.ListAPIKeys(h.ctx, store.ListAPIKeysFilter{PageSize: 10})
+		if err != nil || len(first.Keys) != 10 || first.NextPageToken == "" {
+			t.Fatalf("first page = %d keys, %q, %v", len(first.Keys), first.NextPageToken, err)
+		}
+		// Revoke the page's own keys, as a sweep or a finalizer does: with
+		// offset paging the next page would now start 10 keys too late.
+		for _, k := range first.Keys {
+			if err := h.st.RevokeAPIKey(h.ctx, k.Prefix, time.Time{}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		rest, err := listAllKeys(h, store.ListAPIKeysFilter{PageSize: 10, PageToken: first.NextPageToken})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, k := range rest {
+			got = append(got, k.Prefix)
+		}
+		if !slices.Equal(got, want[10:]) {
+			t.Errorf("after revoking the first page the rest = %v, want %v", got, want[10:])
+		}
+	})
+
+	t.Run("page size defaults and is clamped", func(t *testing.T) {
+		page, err := h.st.ListAPIKeys(h.ctx, store.ListAPIKeysFilter{IncludeRevoked: true})
+		if err != nil || len(page.Keys) != n || page.NextPageToken != "" {
+			t.Errorf("default page = %d keys, token %q, %v", len(page.Keys), page.NextPageToken, err)
+		}
+		page, err = h.st.ListAPIKeys(h.ctx, store.ListAPIKeysFilter{IncludeRevoked: true, PageSize: -3})
+		if err != nil || len(page.Keys) != n {
+			t.Errorf("negative page size: %d keys, %v", len(page.Keys), err)
+		}
+		page, err = h.st.ListAPIKeys(h.ctx, store.ListAPIKeysFilter{IncludeRevoked: true, PageSize: 1 << 20})
+		if err != nil || len(page.Keys) != n {
+			t.Errorf("huge page size: %d keys, %v", len(page.Keys), err)
+		}
+	})
+
+	t.Run("bad tokens are ErrInvalid", func(t *testing.T) {
+		for name, tok := range map[string]string{
+			"not base64": "!!!", "not a token": base64.RawURLEncoding.EncodeToString([]byte("hello")),
+			"bad time": base64.RawURLEncoding.EncodeToString([]byte("x|abcd1234")), "empty prefix": base64.RawURLEncoding.EncodeToString([]byte("1700000000000000|")),
+		} {
+			if _, err := h.st.ListAPIKeys(h.ctx, store.ListAPIKeysFilter{PageToken: tok}); !errors.Is(err, store.ErrInvalid) {
+				t.Errorf("%s: err = %v, want ErrInvalid", name, err)
+			}
+		}
+	})
+}
+
+func TestRevokeAPIKeyAt(t *testing.T) {
+	h := newHarness(t)
+	mint := func(expires time.Duration) store.CreatedAPIKey {
+		in := store.CreateAPIKeyInput{Name: "k", Role: store.RoleRouter}
+		if expires != 0 {
+			in.ExpiresAt = time.Now().Add(expires)
+		}
+		k, err := h.st.CreateAPIKey(h.ctx, in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return k
+	}
+	expiry := func(prefix string) (e, r sql.NullTime) {
+		t.Helper()
+		if err := h.db.QueryRowContext(h.ctx, `SELECT expires_at, revoked_at FROM api_keys WHERE prefix = $1`, prefix).Scan(&e, &r); err != nil {
+			t.Fatal(err)
+		}
+		return e, r
+	}
+	near := time.Now().Add(time.Hour).Truncate(time.Microsecond)
+	far := time.Now().Add(48 * time.Hour).Truncate(time.Microsecond)
+
+	t.Run("a never-expiring key expires at at, and works until then", func(t *testing.T) {
+		k := mint(0)
+		if err := h.st.RevokeAPIKey(h.ctx, k.APIKey.Prefix, near); err != nil {
+			t.Fatal(err)
+		}
+		e, r := expiry(k.APIKey.Prefix)
+		if !e.Valid || !e.Time.Equal(near) || r.Valid {
+			t.Errorf("expires_at = %v, revoked_at = %v; want expiry %v and not revoked", e, r, near)
+		}
+		if _, err := h.st.ValidateAPIKey(h.ctx, k.Key); err != nil {
+			t.Errorf("key refused before its expiry: %v", err)
+		}
+		h.exec(t, `UPDATE api_keys SET expires_at = now() - interval '1 second' WHERE prefix = $1`, k.APIKey.Prefix)
+		if _, err := h.st.ValidateAPIKey(h.ctx, k.Key); !errors.Is(err, store.ErrInvalidAPIKey) {
+			t.Errorf("key past its expiry validated: %v", err)
+		}
+	})
+	t.Run("a later at never extends an expiry", func(t *testing.T) {
+		k := mint(2 * time.Hour)
+		before, _ := expiry(k.APIKey.Prefix)
+		if err := h.st.RevokeAPIKey(h.ctx, k.APIKey.Prefix, far); err != nil {
+			t.Fatal(err)
+		}
+		if after, _ := expiry(k.APIKey.Prefix); !after.Time.Equal(before.Time) {
+			t.Errorf("expires_at moved from %v to %v", before.Time, after.Time)
+		}
+	})
+	t.Run("an earlier at shortens it", func(t *testing.T) {
+		k := mint(48 * time.Hour)
+		if err := h.st.RevokeAPIKey(h.ctx, k.APIKey.Prefix, near); err != nil {
+			t.Fatal(err)
+		}
+		if after, _ := expiry(k.APIKey.Prefix); !after.Time.Equal(near) {
+			t.Errorf("expires_at = %v, want %v", after.Time, near)
+		}
+	})
+	t.Run("a time in the past is ErrInvalid and changes nothing", func(t *testing.T) {
+		k := mint(0)
+		if err := h.st.RevokeAPIKey(h.ctx, k.APIKey.Prefix, time.Now().Add(-time.Minute)); !errors.Is(err, store.ErrInvalid) {
+			t.Errorf("err = %v, want ErrInvalid", err)
+		}
+		if e, r := expiry(k.APIKey.Prefix); e.Valid || r.Valid {
+			t.Errorf("a refused revoke changed the key: %v %v", e, r)
+		}
+	})
+	t.Run("an unknown prefix is NotFound, also with at", func(t *testing.T) {
+		if err := h.st.RevokeAPIKey(h.ctx, "nosuchpx", near); !errors.Is(err, store.ErrNotFound) {
+			t.Errorf("err = %v, want ErrNotFound", err)
+		}
+	})
+	t.Run("no at revokes now and is idempotent", func(t *testing.T) {
+		k := mint(0)
+		for range 2 {
+			if err := h.st.RevokeAPIKey(h.ctx, k.APIKey.Prefix, time.Time{}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, r := expiry(k.APIKey.Prefix); !r.Valid {
+			t.Error("not revoked")
+		}
+		if _, err := h.st.ValidateAPIKey(h.ctx, k.Key); !errors.Is(err, store.ErrInvalidAPIKey) {
+			t.Errorf("revoked key validated: %v", err)
+		}
+	})
+}
+
+func TestAllowJobAdoption(t *testing.T) {
+	h := newHarness(t)
+	const uid = "0b1f2d1e-aaaa-4bbb-8ccc-1234567890ab"
+	h.seedJob(t, "prod", "kv", "")
+	h.seedJob(t, "", "web", "")
+	h.exec(t, `UPDATE jobs SET labels = '{"team":"infra"}' WHERE name = 'kv'`)
+
+	j, err := h.st.AllowJobAdoption(h.ctx, "prod", "kv", uid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if j.Labels[store.AdoptableByLabel] != uid || j.Labels["team"] != "infra" || len(j.Labels) != 2 {
+		t.Errorf("labels = %v: want adoptable-by merged into the existing ones", j.Labels)
+	}
+	got, err := h.st.ResolveJob(h.ctx, "prod", "kv")
+	if err != nil || got.Labels[store.AdoptableByLabel] != uid || got.Labels["team"] != "infra" {
+		t.Errorf("stored = %v, %v", got.Labels, err)
+	}
+	// The default namespace, by either spelling; a new consent replaces the old.
+	if _, err := h.st.AllowJobAdoption(h.ctx, "", "web", uid); err != nil {
+		t.Errorf("default namespace: %v", err)
+	}
+	const other = "ffffffff-aaaa-4bbb-8ccc-1234567890ab"
+	if j, err := h.st.AllowJobAdoption(h.ctx, "default", "web", other); err != nil || j.Labels[store.AdoptableByLabel] != other {
+		t.Errorf("second consent = %v, %v", j.Labels, err)
+	}
+
+	for name, tc := range map[string]struct {
+		ns, name, uid string
+		want          error
+	}{
+		"unknown job":       {"prod", "nope", uid, store.ErrNotFound},
+		"empty uid":         {"prod", "kv", "", store.ErrInvalid},
+		"uppercase uid":     {"prod", "kv", strings.ToUpper(uid), store.ErrInvalid},
+		"short uid":         {"prod", "kv", uid[:35], store.ErrInvalid},
+		"long uid":          {"prod", "kv", uid + "0", store.ErrInvalid},
+		"not hex":           {"prod", "kv", strings.Replace(uid, "0b1f", "zzzz", 1), store.ErrInvalid},
+		"dashes misplaced":  {"prod", "kv", "0b1f2d1eaaaa-4bbb-8ccc-1234567890ab-", store.ErrInvalid},
+		"a name, not a uid": {"prod", "kv", "rangerjob-shop-cart-abcdefghijklmnop12", store.ErrInvalid},
+	} {
+		if _, err := h.st.AllowJobAdoption(h.ctx, tc.ns, tc.name, tc.uid); !errors.Is(err, tc.want) {
+			t.Errorf("%s: err = %v, want %v", name, err, tc.want)
+		}
+	}
+	// Thirty-two labels already: no room for a thirty-third.
+	h.exec(t, `UPDATE jobs SET labels = (SELECT jsonb_object_agg('k' || g, 'v') FROM generate_series(1, 32) g) WHERE name = 'kv'`)
+	if _, err := h.st.AllowJobAdoption(h.ctx, "prod", "kv", uid); !errors.Is(err, store.ErrInvalid) {
+		t.Errorf("full labels: err = %v, want ErrInvalid", err)
 	}
 }

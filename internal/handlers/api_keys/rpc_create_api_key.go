@@ -39,7 +39,9 @@ func (s *Service) CreateAPIKey(
 			return nil, svcerr.Wrap(svcerr.InvalidArgument("expires_at must be in the future"))
 		}
 	}
-	if ref := req.GetJob(); ref != nil {
+	switch scope := req.GetScope().(type) {
+	case *pb.CreateAPIKeyRequest_Job:
+		ref := scope.Job
 		if ref.GetName() == "" {
 			return nil, svcerr.Wrap(svcerr.InvalidArgument("job.name is required"))
 		}
@@ -48,6 +50,11 @@ func (s *Service) CreateAPIKey(
 			return nil, svcerr.Wrap(err)
 		}
 		in.JobID = job.ID
+	case *pb.CreateAPIKeyRequest_JobId:
+		// The store refuses an id that names no job (NotFound), in the same
+		// statement that inserts the key, so a job deleted between a
+		// caller's read and this mint cannot receive a key.
+		in.JobID = scope.JobId
 	}
 	created, err := s.deps.Store.CreateAPIKey(ctx, in)
 	if err != nil {

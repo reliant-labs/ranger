@@ -921,4 +921,46 @@ message OperatorConfig {
     flag: "otlp-endpoint"
     description: "OTLP endpoint for traces and metrics; empty exports nothing (the admin listener's /metrics still serves)."
   }];
+
+  string instance = 16 [(forge.v1.config) = {
+    env_var: "RANGER_OPERATOR_INSTANCE"
+    flag: "instance"
+    default_value: "default"
+    description: "This operator's instance name (a DNS label of at most 40 characters). It reconciles RangerJobs whose spec.operatorInstance names it, and claims unassigned ones with --claim-unassigned. It is part of the finalizer, key names and Secret labels, so two operators over one namespace never fight (docs/design/operator.md, M4)."
+  }];
+
+  bool claim_unassigned = 17 [(forge.v1.config) = {
+    env_var: "RANGER_OPERATOR_CLAIM_UNASSIGNED"
+    flag: "claim-unassigned"
+    default_value: "true"
+    description: "Claim RangerJobs that name no operatorInstance, unless another instance claimed them first (its finalizer is on the resource)."
+  }];
+
+  string policy_load_sources = 18 [(forge.v1.config) = {
+    env_var: "RANGER_OPERATOR_POLICY_LOAD_SOURCES"
+    flag: "policy-load-sources"
+    default_value: "rangelet,router,none"
+    description: "Comma-separated load sources a RangerJob may use. prometheus is off by default: it sends a free-form PromQL query to a shared Prometheus. A RangerJob outside the policy is refused (PolicyViolation)."
+  }];
+
+  int32 policy_max_replicas = 19 [(forge.v1.config) = {
+    env_var: "RANGER_OPERATOR_POLICY_MAX_REPLICAS"
+    flag: "policy-max-replicas"
+    default_value: "4"
+    description: "The largest minReplicas or maxReplicas a RangerJob may ask for."
+  }];
+
+  google.protobuf.Duration policy_min_rebalance_interval = 20 [(forge.v1.config) = {
+    env_var: "RANGER_OPERATOR_POLICY_MIN_REBALANCE_INTERVAL"
+    flag: "policy-min-rebalance-interval"
+    default_value: "10s"
+    description: "The shortest rebalanceInterval a RangerJob may ask for."
+  }];
+
+  google.protobuf.Duration policy_min_task_ttl = 21 [(forge.v1.config) = {
+    env_var: "RANGER_OPERATOR_POLICY_MIN_TASK_TTL"
+    flag: "policy-min-task-ttl"
+    default_value: "5s"
+    description: "The shortest taskTTL a RangerJob may ask for."
+  }];
 }

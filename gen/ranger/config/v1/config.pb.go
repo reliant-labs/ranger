@@ -1039,24 +1039,30 @@ func (x *SidecarConfig) GetDrainAllowRemote() bool {
 // command: the operator calls the public API with an admin key and never sees
 // the server's database credentials.
 type OperatorConfig struct {
-	state                     protoimpl.MessageState `protogen:"open.v1"`
-	RangerUrl                 string                 `protobuf:"bytes,1,opt,name=ranger_url,json=rangerUrl,proto3" json:"ranger_url,omitempty"`
-	ApiKey                    string                 `protobuf:"bytes,2,opt,name=api_key,json=apiKey,proto3" json:"api_key,omitempty"`
-	AdvertiseUrl              string                 `protobuf:"bytes,3,opt,name=advertise_url,json=advertiseUrl,proto3" json:"advertise_url,omitempty"`
-	Namespaces                string                 `protobuf:"bytes,4,opt,name=namespaces,proto3" json:"namespaces,omitempty"`
-	LeaderElect               bool                   `protobuf:"varint,5,opt,name=leader_elect,json=leaderElect,proto3" json:"leader_elect,omitempty"`
-	LeaseName                 string                 `protobuf:"bytes,6,opt,name=lease_name,json=leaseName,proto3" json:"lease_name,omitempty"`
-	LeaseNamespace            string                 `protobuf:"bytes,7,opt,name=lease_namespace,json=leaseNamespace,proto3" json:"lease_namespace,omitempty"`
-	Identity                  string                 `protobuf:"bytes,8,opt,name=identity,proto3" json:"identity,omitempty"`
-	ResyncInterval            *durationpb.Duration   `protobuf:"bytes,9,opt,name=resync_interval,json=resyncInterval,proto3" json:"resync_interval,omitempty"`
-	Workers                   int32                  `protobuf:"varint,10,opt,name=workers,proto3" json:"workers,omitempty"`
-	AllowJobNamespaceOverride bool                   `protobuf:"varint,11,opt,name=allow_job_namespace_override,json=allowJobNamespaceOverride,proto3" json:"allow_job_namespace_override,omitempty"`
-	AdminAddr                 string                 `protobuf:"bytes,12,opt,name=admin_addr,json=adminAddr,proto3" json:"admin_addr,omitempty"`
-	Kubeconfig                string                 `protobuf:"bytes,13,opt,name=kubeconfig,proto3" json:"kubeconfig,omitempty"`
-	LogLevel                  string                 `protobuf:"bytes,14,opt,name=log_level,json=logLevel,proto3" json:"log_level,omitempty"`
-	OtlpEndpoint              string                 `protobuf:"bytes,15,opt,name=otlp_endpoint,json=otlpEndpoint,proto3" json:"otlp_endpoint,omitempty"`
-	unknownFields             protoimpl.UnknownFields
-	sizeCache                 protoimpl.SizeCache
+	state                      protoimpl.MessageState `protogen:"open.v1"`
+	RangerUrl                  string                 `protobuf:"bytes,1,opt,name=ranger_url,json=rangerUrl,proto3" json:"ranger_url,omitempty"`
+	ApiKey                     string                 `protobuf:"bytes,2,opt,name=api_key,json=apiKey,proto3" json:"api_key,omitempty"`
+	AdvertiseUrl               string                 `protobuf:"bytes,3,opt,name=advertise_url,json=advertiseUrl,proto3" json:"advertise_url,omitempty"`
+	Namespaces                 string                 `protobuf:"bytes,4,opt,name=namespaces,proto3" json:"namespaces,omitempty"`
+	LeaderElect                bool                   `protobuf:"varint,5,opt,name=leader_elect,json=leaderElect,proto3" json:"leader_elect,omitempty"`
+	LeaseName                  string                 `protobuf:"bytes,6,opt,name=lease_name,json=leaseName,proto3" json:"lease_name,omitempty"`
+	LeaseNamespace             string                 `protobuf:"bytes,7,opt,name=lease_namespace,json=leaseNamespace,proto3" json:"lease_namespace,omitempty"`
+	Identity                   string                 `protobuf:"bytes,8,opt,name=identity,proto3" json:"identity,omitempty"`
+	ResyncInterval             *durationpb.Duration   `protobuf:"bytes,9,opt,name=resync_interval,json=resyncInterval,proto3" json:"resync_interval,omitempty"`
+	Workers                    int32                  `protobuf:"varint,10,opt,name=workers,proto3" json:"workers,omitempty"`
+	AllowJobNamespaceOverride  bool                   `protobuf:"varint,11,opt,name=allow_job_namespace_override,json=allowJobNamespaceOverride,proto3" json:"allow_job_namespace_override,omitempty"`
+	AdminAddr                  string                 `protobuf:"bytes,12,opt,name=admin_addr,json=adminAddr,proto3" json:"admin_addr,omitempty"`
+	Kubeconfig                 string                 `protobuf:"bytes,13,opt,name=kubeconfig,proto3" json:"kubeconfig,omitempty"`
+	LogLevel                   string                 `protobuf:"bytes,14,opt,name=log_level,json=logLevel,proto3" json:"log_level,omitempty"`
+	OtlpEndpoint               string                 `protobuf:"bytes,15,opt,name=otlp_endpoint,json=otlpEndpoint,proto3" json:"otlp_endpoint,omitempty"`
+	Instance                   string                 `protobuf:"bytes,16,opt,name=instance,proto3" json:"instance,omitempty"`
+	ClaimUnassigned            bool                   `protobuf:"varint,17,opt,name=claim_unassigned,json=claimUnassigned,proto3" json:"claim_unassigned,omitempty"`
+	PolicyLoadSources          string                 `protobuf:"bytes,18,opt,name=policy_load_sources,json=policyLoadSources,proto3" json:"policy_load_sources,omitempty"`
+	PolicyMaxReplicas          int32                  `protobuf:"varint,19,opt,name=policy_max_replicas,json=policyMaxReplicas,proto3" json:"policy_max_replicas,omitempty"`
+	PolicyMinRebalanceInterval *durationpb.Duration   `protobuf:"bytes,20,opt,name=policy_min_rebalance_interval,json=policyMinRebalanceInterval,proto3" json:"policy_min_rebalance_interval,omitempty"`
+	PolicyMinTaskTtl           *durationpb.Duration   `protobuf:"bytes,21,opt,name=policy_min_task_ttl,json=policyMinTaskTtl,proto3" json:"policy_min_task_ttl,omitempty"`
+	unknownFields              protoimpl.UnknownFields
+	sizeCache                  protoimpl.SizeCache
 }
 
 func (x *OperatorConfig) Reset() {
@@ -1192,6 +1198,48 @@ func (x *OperatorConfig) GetOtlpEndpoint() string {
 		return x.OtlpEndpoint
 	}
 	return ""
+}
+
+func (x *OperatorConfig) GetInstance() string {
+	if x != nil {
+		return x.Instance
+	}
+	return ""
+}
+
+func (x *OperatorConfig) GetClaimUnassigned() bool {
+	if x != nil {
+		return x.ClaimUnassigned
+	}
+	return false
+}
+
+func (x *OperatorConfig) GetPolicyLoadSources() string {
+	if x != nil {
+		return x.PolicyLoadSources
+	}
+	return ""
+}
+
+func (x *OperatorConfig) GetPolicyMaxReplicas() int32 {
+	if x != nil {
+		return x.PolicyMaxReplicas
+	}
+	return 0
+}
+
+func (x *OperatorConfig) GetPolicyMinRebalanceInterval() *durationpb.Duration {
+	if x != nil {
+		return x.PolicyMinRebalanceInterval
+	}
+	return nil
+}
+
+func (x *OperatorConfig) GetPolicyMinTaskTtl() *durationpb.Duration {
+	if x != nil {
+		return x.PolicyMinTaskTtl
+	}
+	return nil
 }
 
 var File_ranger_config_v1_config_proto protoreflect.FileDescriptor
@@ -1416,7 +1464,7 @@ const file_ranger_config_v1_config_proto_rawDesc = "" +
 	"\x18RANGER_SIDECAR_LOG_LEVEL\x12\tlog-level\x1a\x04info*%Log level (debug, info, warn, error).R\blogLevel\x12\xe8\x02\n" +
 	"\x12drain_allow_remote\x18\x12 \x01(\bB\xb9\x02\x82\xce\x18\xb4\x02\n" +
 	"\x19RANGER_DRAIN_ALLOW_REMOTE\x12\x12drain-allow-remote\x1a\x05false*\xfb\x01Let /drain on the health listener be called from outside the pod. Off by default: only loopback (and the pod's own IP) may drain. Needed for a kubelet httpGet preStop hook, which calls from the node; then restrict the health port with a NetworkPolicy.R\x10drainAllowRemote:\x15\xca\xc1\x18\x11\n" +
-	"\x06ranger\x12\asidecar\"\x99\x17\n" +
+	"\x06ranger\x12\asidecar\"\xd6#\n" +
 	"\x0eOperatorConfig\x12\x86\x01\n" +
 	"\n" +
 	"ranger_url\x18\x01 \x01(\tBg\x82\xce\x18c\n" +
@@ -1460,7 +1508,19 @@ const file_ranger_config_v1_config_proto_rawDesc = "" +
 	"\tlog_level\x18\x0e \x01(\tBW\x82\xce\x18S\n" +
 	"\x19RANGER_OPERATOR_LOG_LEVEL\x12\tlog-level\x1a\x04info*%Log level (debug, info, warn, error).R\blogLevel\x12\xc4\x01\n" +
 	"\rotlp_endpoint\x18\x0f \x01(\tB\x9e\x01\x82\xce\x18\x99\x01\n" +
-	"\x1dRANGER_OPERATOR_OTLP_ENDPOINT\x12\rotlp-endpoint*iOTLP endpoint for traces and metrics; empty exports nothing (the admin listener's /metrics still serves).R\fotlpEndpoint:\x16\xca\xc1\x18\x12\n" +
+	"\x1dRANGER_OPERATOR_OTLP_ENDPOINT\x12\rotlp-endpoint*iOTLP endpoint for traces and metrics; empty exports nothing (the admin listener's /metrics still serves).R\fotlpEndpoint\x12\x93\x03\n" +
+	"\binstance\x18\x10 \x01(\tB\xf6\x02\x82\xce\x18\xf1\x02\n" +
+	"\x18RANGER_OPERATOR_INSTANCE\x12\binstance\x1a\adefault*\xc1\x02This operator's instance name (a DNS label of at most 40 characters). It reconciles RangerJobs whose spec.operatorInstance names it, and claims unassigned ones with --claim-unassigned. It is part of the finalizer, key names and Secret labels, so two operators over one namespace never fight (docs/design/operator.md, M4).R\binstance\x12\xeb\x01\n" +
+	"\x10claim_unassigned\x18\x11 \x01(\bB\xbf\x01\x82\xce\x18\xba\x01\n" +
+	" RANGER_OPERATOR_CLAIM_UNASSIGNED\x12\x10claim-unassigned\x1a\x04true*~Claim RangerJobs that name no operatorInstance, unless another instance claimed them first (its finalizer is on the resource).R\x0fclaimUnassigned\x12\xcf\x02\n" +
+	"\x13policy_load_sources\x18\x12 \x01(\tB\x9e\x02\x82\xce\x18\x99\x02\n" +
+	"#RANGER_OPERATOR_POLICY_LOAD_SOURCES\x12\x13policy-load-sources\x1a\x14rangelet,router,none*\xc6\x01Comma-separated load sources a RangerJob may use. prometheus is off by default: it sends a free-form PromQL query to a shared Prometheus. A RangerJob outside the policy is refused (PolicyViolation).R\x11policyLoadSources\x12\xb3\x01\n" +
+	"\x13policy_max_replicas\x18\x13 \x01(\x05B\x82\x01\x82\xce\x18~\n" +
+	"#RANGER_OPERATOR_POLICY_MAX_REPLICAS\x12\x13policy-max-replicas\x1a\x014*?The largest minReplicas or maxReplicas a RangerJob may ask for.R\x11policyMaxReplicas\x12\xf0\x01\n" +
+	"\x1dpolicy_min_rebalance_interval\x18\x14 \x01(\v2\x19.google.protobuf.DurationB\x91\x01\x82\xce\x18\x8c\x01\n" +
+	"-RANGER_OPERATOR_POLICY_MIN_REBALANCE_INTERVAL\x12\x1dpolicy-min-rebalance-interval\x1a\x0310s*7The shortest rebalanceInterval a RangerJob may ask for.R\x1apolicyMinRebalanceInterval\x12\xbb\x01\n" +
+	"\x13policy_min_task_ttl\x18\x15 \x01(\v2\x19.google.protobuf.DurationBq\x82\xce\x18m\n" +
+	"#RANGER_OPERATOR_POLICY_MIN_TASK_TTL\x12\x13policy-min-task-ttl\x1a\x025s*-The shortest taskTTL a RangerJob may ask for.R\x10policyMinTaskTtl:\x16\xca\xc1\x18\x12\n" +
 	"\x06ranger\x12\boperatorB>Z<github.com/reliant-labs/ranger/gen/ranger/config/v1;configv1b\x06proto3"
 
 var (
@@ -1512,11 +1572,13 @@ var file_ranger_config_v1_config_proto_depIdxs = []int32{
 	5,  // 24: ranger.config.v1.SidecarConfig.drain_timeout:type_name -> google.protobuf.Duration
 	5,  // 25: ranger.config.v1.SidecarConfig.linger:type_name -> google.protobuf.Duration
 	5,  // 26: ranger.config.v1.OperatorConfig.resync_interval:type_name -> google.protobuf.Duration
-	27, // [27:27] is the sub-list for method output_type
-	27, // [27:27] is the sub-list for method input_type
-	27, // [27:27] is the sub-list for extension type_name
-	27, // [27:27] is the sub-list for extension extendee
-	0,  // [0:27] is the sub-list for field type_name
+	5,  // 27: ranger.config.v1.OperatorConfig.policy_min_rebalance_interval:type_name -> google.protobuf.Duration
+	5,  // 28: ranger.config.v1.OperatorConfig.policy_min_task_ttl:type_name -> google.protobuf.Duration
+	29, // [29:29] is the sub-list for method output_type
+	29, // [29:29] is the sub-list for method input_type
+	29, // [29:29] is the sub-list for extension type_name
+	29, // [29:29] is the sub-list for extension extendee
+	0,  // [0:29] is the sub-list for field type_name
 }
 
 func init() { file_ranger_config_v1_config_proto_init() }

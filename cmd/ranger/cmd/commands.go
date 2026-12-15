@@ -24,7 +24,7 @@ import (
 // userCommands returns the top-level subcommands besides the server roots
 // (roots_gen.go); cmd/ranger/cmd/root.go registers them.
 func userCommands(deps Deps) []*cobra.Command {
-	return []*cobra.Command{newAPIKeyCmd(deps), newSimCmd(deps), newExtprocCmd(deps), newSidecarCmd(deps), newOperatorCmd(deps)}
+	return []*cobra.Command{newAPIKeyCmd(deps), newJobCmd(deps), newSimCmd(deps), newExtprocCmd(deps), newSidecarCmd(deps), newOperatorCmd(deps)}
 }
 
 // newAPIKeyCmd builds `ranger apikey`: the bootstrap path for credentials.
@@ -95,7 +95,7 @@ func newAPIKeyCmd(_ Deps) *cobra.Command {
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return withStore(cmd, func(ctx context.Context, st store.Service) error {
-				keys, err := st.ListAPIKeys(ctx, store.ListAPIKeysFilter{IncludeRevoked: true})
+				keys, err := listEveryAPIKey(ctx, st)
 				if err != nil {
 					return err
 				}
@@ -110,7 +110,7 @@ func newAPIKeyCmd(_ Deps) *cobra.Command {
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return withStore(cmd, func(ctx context.Context, st store.Service) error {
-				if err := st.RevokeAPIKey(ctx, args[0]); err != nil {
+				if err := st.RevokeAPIKey(ctx, args[0], time.Time{}); err != nil {
 					return err
 				}
 				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "revoked %s\n", args[0])
@@ -126,6 +126,24 @@ func newAPIKeyCmd(_ Deps) *cobra.Command {
 	}
 	root.AddCommand(create, list, revoke)
 	return root
+}
+
+// listEveryAPIKey walks every page of ListAPIKeys, revoked keys included:
+// `ranger apikey list` shows the whole table.
+func listEveryAPIKey(ctx context.Context, st store.Service) ([]store.APIKey, error) {
+	var out []store.APIKey
+	f := store.ListAPIKeysFilter{IncludeRevoked: true, PageSize: store.MaxAPIKeyPageSize}
+	for {
+		page, err := st.ListAPIKeys(ctx, f)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, page.Keys...)
+		if page.NextPageToken == "" {
+			return out, nil
+		}
+		f.PageToken = page.NextPageToken
+	}
 }
 
 // joinRoles lists every role for flag help.
