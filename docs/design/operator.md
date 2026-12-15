@@ -784,7 +784,11 @@ forever.
   `ranger.reliantlabs.io/operator-instance`. Every operator ignores a
   resource carrying another instance's finalizer.
 - The instance is part of key names, a label on Secrets (and the operator's
-  Secret informer selects on it) and the job label `operator-instance`.
+  Secret informer selects on it) and the job label `operator-instance`. The
+  operator also filters the Secret watch by that selector itself, events of
+  objects only: the bookmark that ends client-go's streaming initial list
+  carries no labels, and filtering it out left the informer unsynced on a
+  real API server (the k3d test caught it; the fake client does not stream).
 
 ### L1–L9
 

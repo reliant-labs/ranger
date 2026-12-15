@@ -28,10 +28,17 @@ secretName}`: the operator mints a key scoped to the job for each and writes
   (`consistency`, `leaseDuration`, `hash`) and the job identity are immutable
   (CEL validation). Jobs it creates are labelled with the resource's UID; an
   existing job is adopted only with the `ranger.reliantlabs.io/adopt: "true"`
-  annotation, and one owned by another resource is never touched. Deleting the
+  annotation and a Ranger admin's `ranger job allow-adoption`, and one
+  owned by another resource is never touched. Deleting the
   resource deletes the job (`deletionPolicy: Delete`, the default) or releases
   it (`Retain`), and revokes its keys either way. Status reports `Ready` and
   `Synced` conditions, the job id, its generation, live tasks and imbalance.
+  Each operator is an instance (`--instance`; Helm `operator.instance`,
+  default the release name): a `RangerJob` names one in
+  `spec.operatorInstance` or is claimed by the first, so two operators never
+  fight. An operator policy (`operator.policy.*`) bounds what a `RangerJob`
+  may ask for: load sources (`prometheus` off by default), replicas, and
+  minimum rebalance interval and task TTL.
   The operator calls the public API with an admin key (never the database),
   elects a leader with a Lease, and is built on client-go's dynamic client
   without controller-runtime. See [docs/kubernetes.md](docs/kubernetes.md#the-operator-rangerjob)
@@ -46,12 +53,19 @@ secretName}`: the operator mints a key scoped to the job for each and writes
   only. The `admin` role is refused: admin keys are still minted only with
   `ranger apikey create`, which needs database access. Keys record who minted
   them (`created_by`; `ranger apikey list` shows it in a new `CREATED BY`
-  column). `ListAPIKeys` filters by name prefix and returns at most 10,000
-  keys (`ResourceExhausted` beyond).
+  column). `ListAPIKeys` filters by name prefix and is paginated
+  (`page_size`, `page_token`). `CreateAPIKey` scopes a key by job name or by
+  `job_id`; `RevokeAPIKey` can revoke at a future time (`at`).
 - **`Job.labels`**: key/value metadata on jobs (Kubernetes label syntax, at
   most 32), written by `CreateJob` and by `UpdateJob` with the update-mask
-  path `labels` (a nested path such as `labels.team` is refused), and
-  returned by every read, `GetJobStatus` included. Migration `20261215000000_ranger_operator` adds
+  path `labels` (a nested path such as `labels.team` is refused; a full
+  replace without a mask keeps them). Keys follow Kubernetes' qualified-name
+  rules exactly. `GetJobStatus` returns them to admins only. `UpdateJob` and
+  `DeleteJob` take `expected_labels`, a precondition checked in the same
+  transaction as the write.
+- **`ranger job allow-adoption <namespace>/<name> --rangerjob-uid <uid>`**:
+  lets one `RangerJob` adopt an existing job (both the resource's annotation
+  and this label are required). Migration `20261215000000_ranger_operator` adds
   `jobs.labels` and `api_keys.created_by`.
 
 ## [0.4.0] - 2026-12-02

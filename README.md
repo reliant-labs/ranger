@@ -199,7 +199,9 @@ protobuf payloads are unchanged.
   re-minted when deleted or revoked, rotated by an annotation
 - Deleting the resource deletes the job (or keeps it, `deletionPolicy:
 Retain`) and revokes its keys; an existing job is never taken over without
-  an explicit annotation
+  consent on both sides (an annotation, and a Ranger admin's
+  `ranger job allow-adoption`); several operator instances never fight over
+  one resource, and a policy bounds what a namespace may ask for
 - A client of the public API (an admin key, no database access), with
   namespace-scoped RBAC, leader election, and no controller-runtime: about
   3 MB on the binary; Helm option `operator.enabled`
