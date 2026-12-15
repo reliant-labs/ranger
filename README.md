@@ -144,7 +144,8 @@ protobuf payloads are unchanged.
 - Replica lists per range on the wire (`min_replicas`/`max_replicas`)
 - `since`-generation continuity handles for safe externalization
 - Go SDK; Postgres store; API-key auth; per-job leader election with fencing
-- Connect/gRPC API: any language can call it, though only Go has an SDK
+- Connect/gRPC API: any language can call it; Go has an SDK, every other
+  language uses `ranger adapter` (below)
 
 **v0.2 — leased consistency** ([concepts](docs/concepts.md#consistency-mode), [design](docs/design/leased-consistency.md)):
 
@@ -208,11 +209,28 @@ Retain`) and revokes its keys; an existing job is never taken over without
 - `APIKeysService`: mint, list and revoke scoped keys over the API (admin
   only; admin keys are never minted through it), and `Job.labels`
 
+**Unreleased — Ranger from any language: `ranger adapter`** ([docs/adapter.md](docs/adapter.md), [design](docs/design/adapter.md)):
+
+- A local process beside the app (a sidecar container or a host daemon) that
+  runs the Go Router and Rangelet and serves them over gRPC on a unix socket
+  (`ranger.adapter.v1`), so any language gets Ranger from generated stubs, with
+  no per-language SDK
+- Routing (`Route`, `RouteBatch`), the routing table as a stream for routing
+  in process, ownership (`Owns`, continuity handles, ownership-change stream),
+  load, drain, and LEASED jobs (`WaitOwns`, fencing tokens)
+- Raw keys hashed in the adapter, or pre-hashed by the client; the replica
+  choice (rendezvous) is specified, so local routing equals the adapter's
+- A thin Python client ([clients/python](clients/python)) with in-process
+  routing, a Python key-value example ([examples/python-kvcache](examples/python-kvcache))
+  and an e2e test of Python servers and clients against a real control plane
+- The socket's file permissions are the access control; TCP is opt-in and
+  loopback-only by default
+
 **Roadmap:**
 
 - Asymmetric replication tuning: more replicas for hot ranges
 - Envoy: key extraction from JSON request bodies; a WASM/native router once a second hash implementation exists
-- Routing and Rangelet SDKs in other languages (the hash is specified with test vectors; see [concepts](docs/concepts.md#how-keys-become-positions))
+- ~~Routing and Rangelet SDKs in other languages~~: via `ranger adapter` and generated stubs ([docs/adapter.md](docs/adapter.md)); more thin clients (TypeScript, Java) and the Python client on PyPI next
 - Delta-encoded watch streams and hierarchical distributors for very large fan-out
 - Hosted, multi-tenant Ranger (namespaces are already in the schema)
 
@@ -247,9 +265,10 @@ See [CONTRIBUTING.md](CONTRIBUTING.md).
 - [Concepts](docs/concepts.md): jobs, ranges, hashing spec, generations, balancing
 - [Go SDK](docs/sdk-go.md): routing, rangelet, rangertest
 - [Ranger behind Envoy](docs/envoy.md): `ranger extproc`, `ranger sidecar`, the endpoint-picker protocol
+- [Ranger from any language](docs/adapter.md): `ranger adapter`, the gRPC adapter, and the Python client
 - [Install on Kubernetes](docs/kubernetes.md): the Helm chart, Kubernetes membership, the `RangerJob` operator
 - [Simulation](docs/simulation.md): rounds to equilibrium under any load skew, the scenario matrix, tuning
-- [Architecture](docs/design/architecture.md): the design and its rejected alternatives ([Envoy design](docs/design/envoy.md), [operator design](docs/design/operator.md))
+- [Architecture](docs/design/architecture.md): the design and its rejected alternatives ([Envoy design](docs/design/envoy.md), [operator design](docs/design/operator.md), [adapter design](docs/design/adapter.md))
 - [The Slicer paper, digested](docs/research/slicer-paper.md)
 
 ## License

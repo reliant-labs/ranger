@@ -1,0 +1,183 @@
+syntax = "proto3";
+
+package ranger.adapter.v1;
+
+import "ranger/adapter/v1/types.proto";
+
+option go_package = "github.com/reliant-labs/ranger/gen/ranger/adapter/v1;adapterv1";
+
+// forge:unmanaged — served by `ranger adapter` (internal/adapter) on a local socket, not by `ranger server`.
+
+// RouterService routes application keys to the job's tasks: the Go
+// routing.Router (the Slicer paper's Clerk), run by the adapter. Routing never
+// waits on the network: the adapter follows the job's assignment in the
+// background and answers from its copy. It fails static: when the control
+// plane is unreachable it keeps answering from the last assignment received.
+// Every adapter serves it, in both modes.
+service RouterService {
+  // Route returns where to send one key: the replica chosen among the
+  // range's replicas (rendezvous-hashed by default, so a key keeps to one
+  // replica; see docs/design/adapter.md), and all of them for failover.
+  // UNAVAILABLE until the first assignment arrives.
+  rpc Route(RouteRequest) returns (RouteResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+
+  // RouteBatch is Route for up to 10,000 keys in one call, answered in
+  // request order.
+  rpc RouteBatch(RouteBatchRequest) returns (RouteBatchResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+
+  // WatchAssignment streams the job's routing table: the one the adapter
+  // holds at once (or when the first arrives), then the newest after every
+  // change. A client that routes locally from it needs no call per request;
+  // see RoutingTable for the routing rule it must apply. If the client falls
+  // behind, intermediate generations are skipped: each message is the
+  // newest. The stream is long-lived; redial when it ends.
+  rpc WatchAssignment(WatchAssignmentRequest) returns (stream WatchAssignmentResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+
+  // RecordLoad adds request costs to the load this adapter reports to the
+  // `router` load source (the adapter needs --report-load and a proxy-role
+  // key; FAILED_PRECONDITION otherwise). Batch samples: one call every few
+  // tens of milliseconds costs far less than one per request.
+  // forge:lint-disable-next-line forgeconv-activity-declared: served by `ranger adapter`, not forge; nothing records activity for the local API
+  rpc RecordLoad(RouterServiceRecordLoadRequest) returns (RouterServiceRecordLoadResponse);
+
+  // GetStatus reports the router's state. With wait_ready it first blocks
+  // until the first assignment arrives, bounded by the call's deadline
+  // (DEADLINE_EXCEEDED past it).
+  rpc GetStatus(RouterServiceGetStatusRequest) returns (RouterServiceGetStatusResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+}
+
+message RouteRequest {
+  Key key = 1;
+}
+
+// Route is where one key should be sent.
+message Route {
+  // slice_key is the key's position in the key space (the hash the adapter
+  // computed, or the slice_key sent).
+  uint64 slice_key = 1;
+  // task_id and address identify the chosen replica.
+  string task_id = 2;
+  string address = 3;
+  // replicas lists every replica a route may use for the key's range, in
+  // assignment order, the chosen one included: the range's ACTIVE replicas
+  // or, in a LEASED job mid handoff, its PENDING ones. Never REVOKING.
+  repeated Replica replicas = 4;
+  // generation is the assignment generation the route was computed from.
+  uint64 generation = 5;
+}
+
+message RouteResponse {
+  Route route = 1;
+}
+
+message RouteBatchRequest {
+  // keys are routed in order; at most 10,000.
+  repeated Key keys = 1;
+}
+
+message RouteBatchResponse {
+  // routes[i] is the route of keys[i].
+  repeated Route routes = 1;
+}
+
+message WatchAssignmentRequest {
+  // known_job_id and known_generation describe the table the client holds,
+  // if any: the first message is skipped when the adapter holds the same.
+  string known_job_id = 1;
+  uint64 known_generation = 2;
+  // summary_only sends generations without tables, for clients that only
+  // need to know that routing changed.
+  bool summary_only = 3;
+}
+
+message WatchAssignmentResponse {
+  // job_id identifies the job incarnation: a job deleted and recreated
+  // under its name has a new id, and its generations restart.
+  string job_id = 1;
+  uint64 generation = 2;
+  // leased is true for a LEASED job.
+  bool leased = 3;
+  // table is the routing table, unless the request asked for summary_only.
+  RoutingTable table = 4;
+  // prehashed is true for a PREHASHED job: route only slice keys.
+  bool prehashed = 5;
+}
+
+// RoutingTable is an assignment reduced to what routing needs, column-wise so
+// that even 100,000 ranges decode in a few milliseconds in any language.
+//
+// Range i covers [starts[i], starts[i+1]), the last one up to 2^63; starts[0]
+// is 0 and starts strictly increase. Its routable replicas are
+// replica_tasks[replica_offsets[i] : replica_offsets[i+1]], indexes into
+// tasks, in assignment order, and replica_since[j] is the Since generation of
+// replica j (parallel to replica_tasks); replica_offsets has len(starts)+1
+// entries. They
+// are already filtered by the routing rule (ACTIVE replicas, or PENDING ones
+// when a LEASED range has none ACTIVE; never REVOKING), so every replica
+// listed for a range is in range_states[i], and every range lists at least
+// one.
+//
+// To route a key exactly as the adapter does: hash it (XXH64_63), find the
+// last start <= the key (binary search), and among its replicas pick the one
+// with the highest rendezvous score (docs/design/adapter.md, "Routing
+// rule"), or any one if the adapter was started with --picker random.
+message RoutingTable {
+  repeated uint64 starts = 1;
+  repeated uint32 replica_offsets = 2;
+  repeated uint32 replica_tasks = 3;
+  repeated ReplicaState range_states = 4;
+  repeated Task tasks = 5;
+  repeated uint64 replica_since = 6;
+}
+
+// Task is one entry of a RoutingTable's task table.
+message Task {
+  string task_id = 1;
+  string address = 2;
+  string zone = 3;
+}
+
+message RouterServiceRecordLoadRequest {
+  // samples are recorded in order; at most 10,000.
+  repeated LoadSample samples = 1;
+}
+
+message RouterServiceRecordLoadResponse {
+  // accepted counts the samples recorded (those with a usable cost).
+  uint32 accepted = 1;
+}
+
+message RouterServiceGetStatusRequest {
+  // wait_ready blocks until the first assignment arrives, bounded by the
+  // call's deadline.
+  bool wait_ready = 1;
+}
+
+message RouterServiceGetStatusResponse {
+  // ready is true once an assignment is held; routes are served from then
+  // on, even while the control plane is unreachable.
+  bool ready = 1;
+  // job is "namespace/name".
+  string job = 2;
+  string job_id = 3;
+  uint64 generation = 4;
+  bool leased = 5;
+  // prehashed is true for a PREHASHED job: only slice_key keys are routable.
+  bool prehashed = 6;
+  // reporting_load is true when RecordLoad reports to the router load
+  // source.
+  bool reporting_load = 7;
+  // picker is the replica choice: "rendezvous" or "random".
+  string picker = 8;
+  // adapter_incarnation is random per adapter process: it changes when the
+  // adapter restarts.
+  string adapter_incarnation = 9;
+}

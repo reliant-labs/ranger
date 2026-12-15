@@ -41,32 +41,53 @@ func resolveSidecar(cfg *config.SidecarConfig, labels []string, hostname func() 
 		HealthAddr:       cfg.GetHealthAddr(),
 		DrainAllowRemote: cfg.GetDrainAllowRemote(),
 	}
-	if out.TaskID == "" {
+	var err error
+	if out.TaskID, out.Address, err = resolveTaskIdentity(out.TaskID, out.Address, cfg.GetPodIp(), cfg.GetAppPort(), hostname); err != nil {
+		return out, err
+	}
+	if out.Labels, err = parseLabels(labels); err != nil {
+		return out, err
+	}
+	return out, nil
+}
+
+// resolveTaskIdentity applies the fallbacks typed config cannot express, for
+// every command that registers a task on an app's behalf (sidecar, adapter):
+// the task ID falls back to the hostname (after the TASK_ID and POD_NAME
+// environment defaults), and the address to podIP:appPort.
+func resolveTaskIdentity(taskID, address, podIP string, appPort int32, hostname func() (string, error)) (string, string, error) {
+	if taskID == "" {
 		h, err := hostname()
 		if err != nil || h == "" {
-			return out, errors.New("--task-id (or TASK_ID, or POD_NAME) is required: the hostname is unavailable")
+			return "", "", errors.New("--task-id (or TASK_ID, or POD_NAME) is required: the hostname is unavailable")
 		}
-		out.TaskID = h
+		taskID = h
 	}
-	if out.Address == "" {
-		port := int(cfg.GetAppPort())
-		if cfg.GetPodIp() == "" || port <= 0 {
-			return out, errors.New("--address (or ADVERTISE_ADDR) is required unless POD_IP and --app-port are both set")
+	if address == "" {
+		port := int(appPort)
+		if podIP == "" || port <= 0 {
+			return "", "", errors.New("--address (or ADVERTISE_ADDR) is required unless POD_IP and --app-port are both set")
 		}
 		if port > 65535 {
-			return out, fmt.Errorf("--app-port %d is not a port", port)
+			return "", "", fmt.Errorf("--app-port %d is not a port", port)
 		}
-		out.Address = net.JoinHostPort(cfg.GetPodIp(), strconv.Itoa(port))
+		address = net.JoinHostPort(podIP, strconv.Itoa(port))
 	}
-	if len(labels) > 0 {
-		out.Labels = make(map[string]string, len(labels))
-		for _, kv := range labels {
-			k, v, ok := strings.Cut(kv, "=")
-			if !ok || k == "" {
-				return out, fmt.Errorf("--label %q: want key=value", kv)
-			}
-			out.Labels[k] = v
+	return taskID, address, nil
+}
+
+// parseLabels parses repeated --label key=value flags; nil for none.
+func parseLabels(labels []string) (map[string]string, error) {
+	if len(labels) == 0 {
+		return nil, nil
+	}
+	out := make(map[string]string, len(labels))
+	for _, kv := range labels {
+		k, v, ok := strings.Cut(kv, "=")
+		if !ok || k == "" {
+			return nil, fmt.Errorf("--label %q: want key=value", kv)
 		}
+		out[k] = v
 	}
 	return out, nil
 }

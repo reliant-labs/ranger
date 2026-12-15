@@ -148,6 +148,15 @@ kubectl apply --server-side -f charts/ranger/crds/
 
 `scripts/test-operator-k3d.sh` (`RANGER_E2E_K3D=1 go test -tags e2e ./e2e/kubernetes/...`) tests all of this on a disposable k3d cluster.
 
+## Apps in other languages: the adapter sidecar
+
+An application that is not written in Go runs `ranger adapter` as a second
+container in its pod. The adapter serves Ranger's router and rangelet over a
+unix socket on a shared `emptyDir`, and takes its key from a `RangerJob`
+credential Secret through `envFrom`. The full pod spec, with its probes,
+drain timing and socket permissions, is in
+[adapter.md](adapter.md#kubernetes).
+
 ## Availability and upgrades
 
 Two control-plane replicas are the default. They share Postgres, and one holds the assignment lease for each job. Readiness gates traffic; rolling updates keep available pods serving, and a disruption budget allows at most one voluntary eviction at a time. Kubernetes tries to spread replicas across nodes, but a single-node cluster does not test node-level availability. Postgres availability remains your responsibility. Ranger tracks application tasks by heartbeat by default; [Kubernetes membership](#kubernetes-membership) is an opt-in alternative that watches a Service's EndpointSlices instead.

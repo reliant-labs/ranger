@@ -657,8 +657,163 @@ operatorConfigEnvMap = lambda c: OperatorConfig, config_secrets: [str] -> {str: 
     } | {_k: _sensitive[_k] for _k in _sensitive if _k in config_secrets}
 }
 
+# forge:section schema AdapterConfig
+# forge:hash=580b1bec706794bf6c77c4eeeeb518f70f028b678bcc21893719463c63127479
+schema AdapterConfig:
+    # router: serve RouterService (route keys). rangelet: also make the app a task of the job and serve RangeletService (ownership, handles, load, drain).
+    mode: str
+    # Base URL of the Ranger control plane.
+    ranger_url: str
+    # API key for the control plane, scoped to the job: dataplane for --mode rangelet; routing for --mode router (proxy with --report-load). Environment only, by design.
+    api_key: ConfigSecretRef = ConfigSecretRef { name = "ranger-secrets", key = "ranger_api_key" }
+    # Namespace of the job.
+    namespace: str = "default"
+    # Name of the job.
+    job: str
+    # Unix socket the API is served on (gRPC, gRPC-Web and Connect). Whoever can open it can use the adapter: keep it in a directory only the app's containers share. Empty serves no socket (then --listen-tcp is required).
+    socket: str = "/run/ranger/adapter.sock"
+    # File mode of the socket (octal): owner and group may connect.
+    socket_mode: str = "0660"
+    # Also serve the API on this TCP address, e.g. 127.0.0.1:9006. Loopback only unless listen_tcp_allow_remote: the API has no authentication of its own.
+    listen_tcp: str = ""
+    # Allow a non-loopback --listen-tcp address. Anyone who can reach it can route, read ownership, record load and drain the task; restrict it with a NetworkPolicy.
+    listen_tcp_allow_remote: bool = False
+    # Address of the HTTP admin listener: /healthz, /readyz (the adapter can serve its role) and /metrics. Empty disables it.
+    admin_addr: str = ":9005"
+    # How Route chooses among a range's replicas: rendezvous (a key keeps to one replica; clients routing locally pick the same) or random.
+    picker: str = "rendezvous"
+    # Router mode: report the load recorded with RouterService.RecordLoad to the job's router load source. Needs a proxy-role key.
+    report_load: bool = False
+    # Router mode with --report-load: this process's name among the job's load reporters. Defaults to the hostname.
+    reporter_id: str = ""
+    # Rangelet mode: stable task ID within the job, e.g. a pod name. Defaults to TASK_ID, then POD_NAME, then the hostname.
+    task_id: str = ""
+    # Rangelet mode: host:port clients reach the APP at (not the adapter). Defaults to pod_ip:app_port.
+    address: str = ""
+    # This pod's IP, used with app_port to build the advertised address when address is unset.
+    pod_ip: str = ""
+    # The app's port, used with pod_ip when address is unset.
+    app_port: int = 0
+    # Rangelet mode: relative capacity of this task (0 means 1).
+    capacity: float = 0
+    # Rangelet mode: failure domain of this task, e.g. us-east-1a.
+    zone: str = ""
+    # Rangelet mode: register the task at once instead of waiting for the app's RangeletService.Start. Use it only when the app serves as soon as the pod runs.
+    auto_start: bool = False
+    # Rangelet mode: on SIGTERM (or Drain), wait at most this long for the ranges to move away.
+    drain_timeout: str = "30s"
+    # Rangelet mode: keep the registration this long after the ranges moved away, so routers still on the old generation finish.
+    linger: str = "2s"
+    # Rangelet mode: how long an unreleased handle is kept. A forgotten handle is never continuous.
+    handle_ttl: str = "10m"
+    # Rangelet mode: most live handles; at the limit the oldest is forgotten.
+    max_handles: int = 65536
+    # Most concurrent WatchAssignment (and, separately, WatchOwnership) streams.
+    max_watchers: int = 64
+    # Log level (debug, info, warn, error).
+    log_level: str = "info"
+    # OTLP endpoint for traces and metrics; empty exports nothing (the admin listener's /metrics still serves).
+    otlp_endpoint: str = ""
+
+    check:
+        namespace != "", "namespace = \"\" cannot reach the process: an empty RANGER_NAMESPACE counts as unset, so it would load the default \"default\" — set a value, or pass --namespace= in the workload's args to make it empty"
+        socket != "", "socket = \"\" cannot reach the process: an empty RANGER_ADAPTER_SOCKET counts as unset, so it would load the default \"/run/ranger/adapter.sock\" — set a value, or pass --socket= in the workload's args to make it empty"
+        socket_mode != "", "socket_mode = \"\" cannot reach the process: an empty RANGER_ADAPTER_SOCKET_MODE counts as unset, so it would load the default \"0660\" — set a value, or pass --socket-mode= in the workload's args to make it empty"
+        admin_addr != "", "admin_addr = \"\" cannot reach the process: an empty RANGER_ADAPTER_ADMIN_ADDR counts as unset, so it would load the default \":9005\" — set a value, or pass --admin-addr= in the workload's args to make it empty"
+        picker != "", "picker = \"\" cannot reach the process: an empty RANGER_ADAPTER_PICKER counts as unset, so it would load the default \"rendezvous\" — set a value, or pass --picker= in the workload's args to make it empty"
+        drain_timeout != "", "drain_timeout = \"\" cannot reach the process: an empty RANGER_DRAIN_TIMEOUT counts as unset, so it would load the default \"30s\" — set a value"
+        linger != "", "linger = \"\" cannot reach the process: an empty RANGER_LINGER counts as unset, so it would load the default \"2s\" — set a value"
+        handle_ttl != "", "handle_ttl = \"\" cannot reach the process: an empty RANGER_ADAPTER_HANDLE_TTL counts as unset, so it would load the default \"10m\" — set a value"
+        log_level != "", "log_level = \"\" cannot reach the process: an empty RANGER_ADAPTER_LOG_LEVEL counts as unset, so it would load the default \"info\" — set a value, or pass --log-level= in the workload's args to make it empty"
+
+# forge:section env-map adapterConfigEnvMap
+# forge:hash=79ef8ef05d95cd32bbd6fbe84643f2f9f855f50df4f815f78721b8c2f3136281
+# Every ENV_VAR AdapterConfig declares `sensitive: true` for. Used by forge's
+# host-mode config probe, which resolves the whole config for `forge env up`
+# and the parity report. A WORKLOAD must not use it: naming every
+# credential is the broadcast that put one feature's secretKeyRef on
+# every pod. Declare what a workload reads in its `config_secrets` instead.
+ADAPTER_CONFIG_SENSITIVE_ENV: [str] = [
+    # forge:section ADAPTER_CONFIG_SENSITIVE_ENV (root)
+    # forge:hash=4d7efb47e2b13d43dd3b4d7720ed945a22a2388c576e13b8a8be3614c8ebd853
+    "RANGER_API_KEY"
+
+    # forge:section ADAPTER_CONFIG_SENSITIVE_ENV (end)
+    # forge:hash=6c2fdf83c42184e79465d963acaaa253a9e064604431a40e1a12ec8aaef2e8b5
+]
+
+# Every ENV_VAR AdapterConfig declares BOTH `sensitive: true` and
+# `optional: true` for. The secret pre-flight skips these: a declared
+# secret with no value is an error by default, and this is the author
+# stating that THIS one's absence is intended (a tier's off-switch, a
+# credential only some environments own).
+ADAPTER_CONFIG_OPTIONAL_SECRET_ENV: [str] = [
+    # forge:section ADAPTER_CONFIG_OPTIONAL_SECRET_ENV (end)
+    # forge:hash=679eb8d2e3cb59a927c3cb19634197b72e399b556977f81f3a9eeab65a791cc5
+]
+
+# adapterConfigEnvMap projects a typed AdapterConfig into a workload's env MAP (fw.Workload.env):
+# one entry per field that declares an env_var, keyed by ENV_VAR name — a
+# string for an ordinary field, a forge.SecretRef for a sensitive one.
+#
+# Non-sensitive fields are projected for EVERY caller: they are inline
+# values, so they carry no credential and no start-time dependency.
+# Sensitive fields are projected ONLY when `config_secrets` NAMES them, so a
+# workload's manifest carries the secretKeyRefs it declared and no others.
+# A pod whose secretKeyRef names a missing key does not start — it stalls
+# in CreateContainerConfigError with no application log — so a credential
+# broadcast to workloads that never read it turns one feature's missing
+# secret into a whole namespace outage.
+#
+#     env = adapterConfigEnvMap(cfg, config_secrets) | {EXTRA = "value"}
+adapterConfigEnvMap = lambda c: AdapterConfig, config_secrets: [str] -> {str: str | forge.SecretRef} {
+    _sensitive: {str: forge.SecretRef} = {
+        # forge:section adapterConfigEnvMap secrets (root)
+        # forge:hash=037e59cd67e9975549657748865e2d9a2e13abcae0c390fb712fc4d79abf2286
+        "RANGER_API_KEY" = forge.SecretRef {name = c.api_key.name, key = c.api_key.key, store_key = "RANGER_API_KEY"}
+
+        # forge:section adapterConfigEnvMap secrets (end)
+        # forge:hash=f0dac32a5205e46377e6cfa288cabc67f318652e1758d7aeb81a005bfc26fa32
+    }
+    assert all _n in config_secrets { _n in _sensitive }, \
+        "adapterConfigEnvMap: config_secrets names ${[_n for _n in config_secrets if _n not in _sensitive]}, which is not a `sensitive` field of AdapterConfig. Sensitive fields: ${sorted([_k for _k in _sensitive])}. Add `sensitive: true` to the field's (forge.v1.config) annotation in its config proto, or drop the name from this workload's config_secrets."
+    {
+        # forge:section adapterConfigEnvMap values (root)
+        # forge:hash=f480f19f29966c3b56ca0487ba99a8487cbc5a55283f61e835b25ce3263dd638
+        "RANGER_ADAPTER_MODE" = c.mode
+        "RANGER_URL" = c.ranger_url
+        "RANGER_NAMESPACE" = c.namespace
+        "RANGER_JOB" = c.job
+        "RANGER_ADAPTER_SOCKET" = c.socket
+        "RANGER_ADAPTER_SOCKET_MODE" = c.socket_mode
+        "RANGER_ADAPTER_LISTEN_TCP" = c.listen_tcp
+        "RANGER_ADAPTER_LISTEN_TCP_ALLOW_REMOTE" = "true" if c.listen_tcp_allow_remote else "false"
+        "RANGER_ADAPTER_ADMIN_ADDR" = c.admin_addr
+        "RANGER_ADAPTER_PICKER" = c.picker
+        "RANGER_ADAPTER_REPORT_LOAD" = "true" if c.report_load else "false"
+        "RANGER_ADAPTER_REPORTER_ID" = c.reporter_id
+        "TASK_ID" = c.task_id
+        "ADVERTISE_ADDR" = c.address
+        "POD_IP" = c.pod_ip
+        "RANGER_APP_PORT" = str(c.app_port)
+        "RANGER_CAPACITY" = str(c.capacity)
+        "RANGER_ZONE" = c.zone
+        "RANGER_ADAPTER_AUTO_START" = "true" if c.auto_start else "false"
+        "RANGER_DRAIN_TIMEOUT" = c.drain_timeout
+        "RANGER_LINGER" = c.linger
+        "RANGER_ADAPTER_HANDLE_TTL" = c.handle_ttl
+        "RANGER_ADAPTER_MAX_HANDLES" = str(c.max_handles)
+        "RANGER_ADAPTER_MAX_WATCHERS" = str(c.max_watchers)
+        "RANGER_ADAPTER_LOG_LEVEL" = c.log_level
+        "RANGER_ADAPTER_OTLP_ENDPOINT" = c.otlp_endpoint
+
+        # forge:section adapterConfigEnvMap values (end)
+        # forge:hash=f4eabee1f7e528e6e5f7aac093196a492844b3643ad35d253fe3a4a019a4a2d3
+    } | {_k: _sensitive[_k] for _k in _sensitive if _k in config_secrets}
+}
+
 # forge:section process-selector RangerProcess
-# forge:hash=bd7341f9dc72c17ad38f9a538107fa3753923131595cafd1f97a37414a32dec8
+# forge:hash=efc9abb460335e73a90e126e43005317b5e6f455eb866c9484d0afa96490d30e
 # The `ranger` binary binds a config per subcommand, so a workload's env is the
 # binary's root config PLUS the config of the subcommand its process runs.
 # RangerProcess carries the instances (config.k declares one); rangerProcessEnvMap
@@ -670,6 +825,8 @@ schema RangerProcess:
     sidecar_config?: SidecarConfig
     # `ranger operator`
     operator_config?: OperatorConfig
+    # `ranger adapter`
+    adapter_config?: AdapterConfig
 
 # rangerProcessEnvMap projects ONE `ranger` process's config into a workload's env
 # map: the root config, plus the config of the subcommand argv runs.
@@ -695,18 +852,19 @@ rangerProcessEnvMap = lambda p: RangerProcess, argv: [str], config_secrets: [str
     _rest = argv[_at[0] + 1:] if _at else argv
     _flags = [_i for _i, _a in _rest if _a.startswith("-")]
     _path = _rest[:_flags[0]] if _flags else _rest
-    _cmd = "extproc_config" if _path[:1] == ["extproc"] else "sidecar_config" if _path[:1] == ["sidecar"] else "operator_config" if _path[:1] == ["operator"] else ""
+    _cmd = "extproc_config" if _path[:1] == ["extproc"] else "sidecar_config" if _path[:1] == ["sidecar"] else "operator_config" if _path[:1] == ["operator"] else "adapter_config" if _path[:1] == ["adapter"] else ""
     _root_sensitive: [str] = []
     _sub_sensitive: [str] = []
-    _cmd_sensitive: [str] = EXTPROC_CONFIG_SENSITIVE_ENV if _cmd == "extproc_config" else SIDECAR_CONFIG_SENSITIVE_ENV if _cmd == "sidecar_config" else OPERATOR_CONFIG_SENSITIVE_ENV if _cmd == "operator_config" else []
+    _cmd_sensitive: [str] = EXTPROC_CONFIG_SENSITIVE_ENV if _cmd == "extproc_config" else SIDECAR_CONFIG_SENSITIVE_ENV if _cmd == "sidecar_config" else OPERATOR_CONFIG_SENSITIVE_ENV if _cmd == "operator_config" else ADAPTER_CONFIG_SENSITIVE_ENV if _cmd == "adapter_config" else []
     assert all _n in config_secrets { _n in _root_sensitive or _n in _sub_sensitive or _n in _cmd_sensitive }, \
         "rangerProcessEnvMap: config_secrets names ${[_n for _n in config_secrets if _n not in _root_sensitive and _n not in _sub_sensitive and _n not in _cmd_sensitive]}, which is not a `sensitive` field of the config(s) a `ranger` process running ${_path} loads. Sensitive fields: ${sorted(_root_sensitive + _sub_sensitive + _cmd_sensitive)}."
     assert _cmd != "extproc_config" or p.extproc_config not in [None, Undefined], "rangerProcessEnvMap: this workload runs `ranger extproc`, which loads ExtprocConfig — set `extproc_config` on the RangerProcess."
     assert _cmd != "sidecar_config" or p.sidecar_config not in [None, Undefined], "rangerProcessEnvMap: this workload runs `ranger sidecar`, which loads SidecarConfig — set `sidecar_config` on the RangerProcess."
     assert _cmd != "operator_config" or p.operator_config not in [None, Undefined], "rangerProcessEnvMap: this workload runs `ranger operator`, which loads OperatorConfig — set `operator_config` on the RangerProcess."
+    assert _cmd != "adapter_config" or p.adapter_config not in [None, Undefined], "rangerProcessEnvMap: this workload runs `ranger adapter`, which loads AdapterConfig — set `adapter_config` on the RangerProcess."
     _root_env = {}
     _sub_env = {}
-    _cmd_env = extprocConfigEnvMap(p.extproc_config, [_n for _n in config_secrets if _n in _cmd_sensitive]) if _cmd == "extproc_config" else sidecarConfigEnvMap(p.sidecar_config, [_n for _n in config_secrets if _n in _cmd_sensitive]) if _cmd == "sidecar_config" else operatorConfigEnvMap(p.operator_config, [_n for _n in config_secrets if _n in _cmd_sensitive]) if _cmd == "operator_config" else {}
+    _cmd_env = extprocConfigEnvMap(p.extproc_config, [_n for _n in config_secrets if _n in _cmd_sensitive]) if _cmd == "extproc_config" else sidecarConfigEnvMap(p.sidecar_config, [_n for _n in config_secrets if _n in _cmd_sensitive]) if _cmd == "sidecar_config" else operatorConfigEnvMap(p.operator_config, [_n for _n in config_secrets if _n in _cmd_sensitive]) if _cmd == "operator_config" else adapterConfigEnvMap(p.adapter_config, [_n for _n in config_secrets if _n in _cmd_sensitive]) if _cmd == "adapter_config" else {}
     _root_env | _sub_env | _cmd_env
 }
 

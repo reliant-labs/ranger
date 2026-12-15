@@ -1,5 +1,5 @@
-// Ranger's commands besides the server roots: apikey, sim, extproc and
-// sidecar. root.go registers what userCommands returns.
+// Ranger's commands besides the server roots: apikey, job, sim, extproc,
+// sidecar, operator and adapter. root.go registers what userCommands returns.
 package cmd
 
 import (
@@ -24,7 +24,7 @@ import (
 // userCommands returns the top-level subcommands besides the server roots
 // (roots_gen.go); cmd/ranger/cmd/root.go registers them.
 func userCommands(deps Deps) []*cobra.Command {
-	return []*cobra.Command{newAPIKeyCmd(deps), newJobCmd(deps), newSimCmd(deps), newExtprocCmd(deps), newSidecarCmd(deps), newOperatorCmd(deps)}
+	return []*cobra.Command{newAPIKeyCmd(deps), newJobCmd(deps), newSimCmd(deps), newExtprocCmd(deps), newSidecarCmd(deps), newOperatorCmd(deps), newAdapterCmd(deps)}
 }
 
 // newAPIKeyCmd builds `ranger apikey`: the bootstrap path for credentials.
