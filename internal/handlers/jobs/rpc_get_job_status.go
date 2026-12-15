@@ -163,6 +163,7 @@ func jobToWire(j store.Job) *pb.Job {
 		Name:        j.Name,
 		Description: j.Description,
 		Spec:        j.Spec,
+		Labels:      j.Labels,
 	}
 	if !j.CreatedAt.IsZero() {
 		m.CreatedAt = timestamppb.New(j.CreatedAt)

@@ -130,7 +130,9 @@
             "InputGoImportPath": "github.com/reliant-labs/ranger/gen/services/apikeys/v1",
             "OutputGoImportPath": "github.com/reliant-labs/ranger/gen/services/apikeys/v1",
             "Activity": {
-              "Mutating": true
+              "Mutating": true,
+              "Declared": true,
+              "None": "the key row itself is the record: created_at and created_by (the minting credential), shown by ListAPIKeys and `ranger apikey list`, plus an audit log line"
             },
             "Description": "CreateAPIKey mints a dataplane, routing or proxy key, optionally scoped\nto one job, and returns its secret once. The admin role is refused."
           },
@@ -154,7 +156,7 @@
             "Activity": {
               "Mutating": false
             },
-            "Description": "ListAPIKeys lists keys, oldest first, never their secrets."
+            "Description": "ListAPIKeys lists keys, oldest first, never their secrets. At most\n10,000 keys: a longer result is ResourceExhausted rather than silently\ntruncated (narrow it with name_prefix)."
           },
           {
             "Name": "RevokeAPIKey",
@@ -173,7 +175,9 @@
             "InputGoImportPath": "github.com/reliant-labs/ranger/gen/services/apikeys/v1",
             "OutputGoImportPath": "github.com/reliant-labs/ranger/gen/services/apikeys/v1",
             "Activity": {
-              "Mutating": true
+              "Mutating": true,
+              "Declared": true,
+              "None": "the key row itself is the record: revoked_at, shown by ListAPIKeys and `ranger apikey list`, plus an audit log line naming who revoked it"
             },
             "Description": "RevokeAPIKey revokes the key with the given lookup prefix, effective\nimmediately. Revoking a revoked key succeeds; an unknown prefix is\nNotFound."
           }
@@ -2600,6 +2604,19 @@
     }
   ],
   "bindings": [
+    {
+      "consumer": "APIKeys",
+      "field": "Store",
+      "interface": "github.com/reliant-labs/ranger/internal/handlers/api_keys.KeyStore",
+      "methods": [],
+      "candidates": [
+        "Store"
+      ],
+      "providers": [
+        "Store"
+      ],
+      "resolution": "composition_expression"
+    },
     {
       "consumer": "Assigner",
       "field": "Kubernetes",

@@ -27,10 +27,15 @@ service APIKeysService {
   // to one job, and returns its secret once. The admin role is refused.
   // forge:custom
   rpc CreateAPIKey(CreateAPIKeyRequest) returns (CreateAPIKeyResponse) {
-    option (forge.v1.method) = {auth_required: true};
+    option (forge.v1.method) = {
+      auth_required: true
+      activity: {none: "the key row itself is the record: created_at and created_by (the minting credential), shown by ListAPIKeys and `ranger apikey list`, plus an audit log line"}
+    };
   }
 
-  // ListAPIKeys lists keys, oldest first, never their secrets.
+  // ListAPIKeys lists keys, oldest first, never their secrets. At most
+  // 10,000 keys: a longer result is ResourceExhausted rather than silently
+  // truncated (narrow it with name_prefix).
   // forge:custom
   rpc ListAPIKeys(ListAPIKeysRequest) returns (ListAPIKeysResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
@@ -43,7 +48,10 @@ service APIKeysService {
   // forge:custom
   rpc RevokeAPIKey(RevokeAPIKeyRequest) returns (RevokeAPIKeyResponse) {
     option idempotency_level = IDEMPOTENT;
-    option (forge.v1.method) = {auth_required: true};
+    option (forge.v1.method) = {
+      auth_required: true
+      activity: {none: "the key row itself is the record: revoked_at, shown by ListAPIKeys and `ranger apikey list`, plus an audit log line naming who revoked it"}
+    };
   }
 }
 

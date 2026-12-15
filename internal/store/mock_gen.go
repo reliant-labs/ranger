@@ -20,7 +20,7 @@ import (
 )
 
 // forge:section MockService
-// forge:hash=5cbc97ae5c221f1582db60b24b057fff2e2075f6b9a1a49f0b532d8fcf217ff8
+// forge:hash=ecc3ff8087569a901a2feafed1d54b97216a7daf7391a237373c97968ba8ccee
 
 // MockService is a test mock for the Service interface.
 //
@@ -35,7 +35,7 @@ type MockService struct {
 	ValidateAPIKeyFunc          func(context.Context, string) (Principal, error)
 	RevokeAPIKeyFunc            func(context.Context, string) error
 	TouchAPIKeyFunc             func(context.Context, string) error
-	ListAPIKeysFunc             func(context.Context) ([]APIKey, error)
+	ListAPIKeysFunc             func(context.Context, ListAPIKeysFilter) ([]APIKey, error)
 	LatestAssignmentFunc        func(context.Context, string) (*sharedv1.Assignment, AssignmentMeta, error)
 	GetAssignmentFunc           func(context.Context, string, uint64) (*sharedv1.Assignment, AssignmentMeta, error)
 	LatestGenerationFunc        func(context.Context, string) (uint64, error)
@@ -105,10 +105,10 @@ func (m *MockService) TouchAPIKey(ctx context.Context, prefix string) error {
 }
 
 // ListAPIKeys records the call and delegates to ListAPIKeysFunc when set.
-func (m *MockService) ListAPIKeys(ctx context.Context) ([]APIKey, error) {
-	m.Recorder.Record("ListAPIKeys", ctx)
+func (m *MockService) ListAPIKeys(ctx context.Context, f ListAPIKeysFilter) ([]APIKey, error) {
+	m.Recorder.Record("ListAPIKeys", ctx, f)
 	if m.ListAPIKeysFunc != nil {
-		return m.ListAPIKeysFunc(ctx)
+		return m.ListAPIKeysFunc(ctx, f)
 	}
 	return nil, contractkit.MockNotSet("MockService", "ListAPIKeys")
 }
@@ -467,6 +467,7 @@ func (m *MockService) TouchAPIKeyCalls() []MockServiceTouchAPIKeyCall {
 // field per parameter.
 type MockServiceListAPIKeysCall struct {
 	Ctx context.Context
+	F   ListAPIKeysFilter
 }
 
 // ListAPIKeysCalls returns every recorded ListAPIKeys call, oldest first, with
@@ -476,6 +477,7 @@ func (m *MockService) ListAPIKeysCalls() []MockServiceListAPIKeysCall {
 	for _, c := range m.Recorder.Calls("ListAPIKeys") {
 		var r MockServiceListAPIKeysCall
 		r.Ctx, _ = c.Args[0].(context.Context)
+		r.F, _ = c.Args[1].(ListAPIKeysFilter)
 		out = append(out, r)
 	}
 	return out

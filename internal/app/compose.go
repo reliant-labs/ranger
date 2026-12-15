@@ -243,5 +243,6 @@ func (g *Graph) newAPIKeys() (*api_keys.Service, error) {
 	return api_keys.New(api_keys.Deps{
 		Logger: g.Log,
 		Config: g.Cfg,
+		Store:  g.Store(),
 	})
 }

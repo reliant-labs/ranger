@@ -1,6 +1,7 @@
 package api_keys
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -10,6 +11,7 @@ import (
 	pb "github.com/reliant-labs/ranger/gen/services/apikeys/v1"
 	apikeysv1connect "github.com/reliant-labs/ranger/gen/services/apikeys/v1/apikeysv1connect"
 	"github.com/reliant-labs/ranger/internal/config"
+	"github.com/reliant-labs/ranger/internal/store"
 )
 
 // Deps holds dependencies for the api_keys service. Composition
@@ -19,9 +21,17 @@ import (
 type Deps struct {
 	Logger *slog.Logger
 	Config *config.Config
-	// Add your dependencies here (e.g. Repo Repository). Required ones get
-	// a validateDeps() check below. Tag intentionally-optional fields with
-	// the `forge:optional-dep` directive directly above the field.
+	// Store mints, lists and revokes the keys and resolves the job a key is
+	// scoped to.
+	Store KeyStore
+}
+
+// KeyStore is the part of store.Service this service uses.
+type KeyStore interface {
+	ResolveJob(ctx context.Context, namespace, name string) (store.Job, error)
+	CreateAPIKey(ctx context.Context, in store.CreateAPIKeyInput) (store.CreatedAPIKey, error)
+	ListAPIKeys(ctx context.Context, f store.ListAPIKeysFilter) ([]store.APIKey, error)
+	RevokeAPIKey(ctx context.Context, prefix string) error
 }
 
 // validateDeps returns an error if any required Deps field is nil. The
@@ -33,8 +43,9 @@ func (d Deps) validateDeps() error {
 	if d.Config == nil {
 		return fmt.Errorf("api_keys: Deps.Config is required")
 	}
-	// Add checks for your required Deps fields here. Example:
-	//   if d.Repo == nil { return fmt.Errorf("api_keys: Deps.Repo is required") }
+	if d.Store == nil {
+		return fmt.Errorf("api_keys: Deps.Store is required")
+	}
 	return nil
 }
 

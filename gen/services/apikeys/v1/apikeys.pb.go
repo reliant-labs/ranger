@@ -565,11 +565,11 @@ const file_services_apikeys_v1_apikeys_proto_rawDesc = "" +
 	"\x12API_KEY_ROLE_ADMIN\x10\x01\x12\x1a\n" +
 	"\x16API_KEY_ROLE_DATAPLANE\x10\x02\x12\x18\n" +
 	"\x14API_KEY_ROLE_ROUTING\x10\x03\x12\x16\n" +
-	"\x12API_KEY_ROLE_PROXY\x10\x042\x9e\x03\n" +
-	"\x0eAPIKeysService\x12k\n" +
-	"\fCreateAPIKey\x12(.services.apikeys.v1.CreateAPIKeyRequest\x1a).services.apikeys.v1.CreateAPIKeyResponse\"\x06\xa2\xbb\x18\x02\b\x01\x12k\n" +
-	"\vListAPIKeys\x12'.services.apikeys.v1.ListAPIKeysRequest\x1a(.services.apikeys.v1.ListAPIKeysResponse\"\t\xa2\xbb\x18\x02\b\x01\x90\x02\x01\x12n\n" +
-	"\fRevokeAPIKey\x12(.services.apikeys.v1.RevokeAPIKeyRequest\x1a).services.apikeys.v1.RevokeAPIKeyResponse\"\t\xa2\xbb\x18\x02\b\x01\x90\x02\x02\x1aB\x82\xb5\x18>\n" +
+	"\x12API_KEY_ROLE_PROXY\x10\x042\xd4\x05\n" +
+	"\x0eAPIKeysService\x12\x8e\x02\n" +
+	"\fCreateAPIKey\x12(.services.apikeys.v1.CreateAPIKeyRequest\x1a).services.apikeys.v1.CreateAPIKeyResponse\"\xa8\x01\xa2\xbb\x18\xa3\x01\b\x01:\x9e\x01:\x9b\x01the key row itself is the record: created_at and created_by (the minting credential), shown by ListAPIKeys and `ranger apikey list`, plus an audit log line\x12k\n" +
+	"\vListAPIKeys\x12'.services.apikeys.v1.ListAPIKeysRequest\x1a(.services.apikeys.v1.ListAPIKeysResponse\"\t\xa2\xbb\x18\x02\b\x01\x90\x02\x01\x12\xff\x01\n" +
+	"\fRevokeAPIKey\x12(.services.apikeys.v1.RevokeAPIKeyRequest\x1a).services.apikeys.v1.RevokeAPIKeyResponse\"\x99\x01\xa2\xbb\x18\x91\x01\b\x01:\x8c\x01:\x89\x01the key row itself is the record: revoked_at, shown by ListAPIKeys and `ranger apikey list`, plus an audit log line naming who revoked it\x90\x02\x02\x1aB\x82\xb5\x18>\n" +
 	"\x0eAPIKeysService\x12\x051.0.0\x1a%Mint, list and revoke scoped API keysBBZ@github.com/reliant-labs/ranger/gen/services/apikeys/v1;apikeysv1b\x06proto3"
 
 var (

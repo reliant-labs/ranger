@@ -45,7 +45,9 @@ type Job struct {
 	Description string
 	// Spec is the job's configuration; never nil (an empty spec when none is
 	// stored). Unknown fields in the stored JSON are ignored.
-	Spec      *jobsv1.JobSpec
+	Spec *jobsv1.JobSpec
+	// Labels are the job's automation metadata (Job.labels); nil when none.
+	Labels    map[string]string
 	CreatedAt time.Time
 	UpdatedAt time.Time
 }
@@ -301,7 +303,7 @@ func (r Role) valid() bool {
 
 // Principal is who a validated API key (or admin token) is.
 type Principal struct {
-	// Name is the key's label (the user id for a token principal).
+	// Name is the key's label (the token subject for a token principal).
 	Name string
 	Role Role
 	// JobID scopes a dataplane, routing or proxy key to one job (jobs.id); empty
@@ -309,6 +311,16 @@ type Principal struct {
 	JobID string
 	// KeyPrefix is the key's lookup prefix; empty for a token principal.
 	KeyPrefix string
+}
+
+// CreatedBy is the value a key this principal mints records in created_by:
+// "apikey:<name>/<prefix>" for an API key, "jwt:<subject>" for a token. It
+// names a credential the holder can revoke, never its secret.
+func (p Principal) CreatedBy() string {
+	if p.KeyPrefix != "" {
+		return "apikey:" + p.Name + "/" + p.KeyPrefix
+	}
+	return "jwt:" + p.Name
 }
 
 // CanAccessJob reports whether p may READ the job with the given id: its
@@ -372,6 +384,10 @@ type APIKey struct {
 	// LastUsedAt is when the key last authenticated a request, to within
 	// about a minute (recorded best-effort); zero when never.
 	LastUsedAt time.Time
+	// CreatedBy is who minted the key: "cli" for `ranger apikey create`,
+	// "apikey:<name>/<prefix>" or "jwt:<subject>" for APIKeysService.CreateAPIKey.
+	// Empty for keys minted before it was recorded.
+	CreatedBy string
 }
 
 // CreateAPIKeyInput is the input to Service.CreateAPIKey.
@@ -383,7 +399,25 @@ type CreateAPIKeyInput struct {
 	JobID string
 	// ExpiresAt is zero for a key that never expires.
 	ExpiresAt time.Time
+	// CreatedBy records who minted the key (see APIKey.CreatedBy); Principal.CreatedBy
+	// builds it for an API caller.
+	CreatedBy string
 }
+
+// ListAPIKeysFilter narrows Service.ListAPIKeys. The zero value lists the
+// keys that have not been revoked.
+type ListAPIKeysFilter struct {
+	// NamePrefix keeps only keys whose name starts with it. It is matched
+	// literally: "%" and "_" are ordinary characters.
+	NamePrefix string
+	// IncludeRevoked also returns revoked keys.
+	IncludeRevoked bool
+}
+
+// MaxListedAPIKeys bounds what ListAPIKeys returns. A list that would be
+// longer fails with ErrResourceExhausted instead of silently dropping the
+// newest keys, which a caller sweeping for keys to revoke would never see.
+const MaxListedAPIKeys = 10000
 
 // CreatedAPIKey is a new key. Key is the plaintext, available only now.
 type CreatedAPIKey struct {

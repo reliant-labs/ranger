@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/reliant-labs/forge/pkg/apikey"
@@ -49,12 +50,12 @@ func (s *service) CreateAPIKey(ctx context.Context, in CreateAPIKeyInput) (Creat
 		// No foreign key guards job_id (a key outlives its job), so the
 		// INSERT itself requires the job to exist: no row means no job.
 		row := s.deps.DB.QueryRow(ctx, `WITH k AS (
-				INSERT INTO api_keys (prefix, key_hash, name, role, job_id, expires_at)
-				SELECT $1, $2, $3, $4, $5::text, $6::timestamptz
+				INSERT INTO api_keys (prefix, key_hash, name, role, job_id, expires_at, created_by)
+				SELECT $1, $2, $3, $4, $5::text, $6::timestamptz, $7
 				WHERE $5::text IS NULL OR EXISTS (SELECT 1 FROM jobs WHERE id = $5::text)
 				RETURNING *)
 			SELECT `+apiKeyColumns+` FROM k LEFT JOIN jobs j ON j.id = k.job_id`,
-			prefix, apikey.Hash(key), in.Name, persistedRole(in.Role), jobID, expires)
+			prefix, apikey.Hash(key), in.Name, persistedRole(in.Role), jobID, expires, in.CreatedBy)
 		created, err := scanAPIKey(row)
 		switch {
 		case err == nil:
@@ -112,11 +113,29 @@ func touchAPIKey(ctx context.Context, exec func(ctx context.Context, q string, a
 	return nil
 }
 
-// ListAPIKeys returns every key, live or not, oldest first. Secrets are never
-// readable.
-func (s *service) ListAPIKeys(ctx context.Context) ([]APIKey, error) {
-	rows, err := s.deps.DB.Query(ctx, `SELECT `+apiKeyColumns+` FROM api_keys k
-		LEFT JOIN jobs j ON j.id = k.job_id ORDER BY k.created_at, k.prefix`)
+// ListAPIKeys returns the keys matching f, oldest first. Secrets are never
+// readable. The zero filter lists every key that has not been revoked;
+// ListAPIKeysFilter.IncludeRevoked lists them all, as `ranger apikey list`
+// does. A result of more than MaxListedAPIKeys rows is ErrResourceExhausted:
+// narrow it with NamePrefix.
+func (s *service) ListAPIKeys(ctx context.Context, f ListAPIKeysFilter) ([]APIKey, error) {
+	// The prefix is bound as a parameter (never concatenated) and its LIKE
+	// metacharacters escaped (backslash is LIKE's default escape), so it
+	// matches literally. `name LIKE $n || '%'` over the text_pattern_ops index
+	// on name is a range scan on the prefix; the clause is left out entirely
+	// for an empty prefix so the planner never sees a catch-all `$n = ''`.
+	q := `SELECT ` + apiKeyColumns + ` FROM api_keys k LEFT JOIN jobs j ON j.id = k.job_id WHERE true`
+	args := []any{}
+	if f.NamePrefix != "" {
+		args = append(args, escapeLikePrefix(f.NamePrefix))
+		q += fmt.Sprintf(` AND k.name LIKE $%d || '%%'`, len(args))
+	}
+	if !f.IncludeRevoked {
+		q += ` AND k.revoked_at IS NULL`
+	}
+	args = append(args, MaxListedAPIKeys+1)
+	q += fmt.Sprintf(` ORDER BY k.created_at, k.prefix LIMIT $%d`, len(args))
+	rows, err := s.deps.DB.Query(ctx, q, args...)
 	if err != nil {
 		return nil, fmt.Errorf("store: list API keys: %w", err)
 	}
@@ -132,11 +151,20 @@ func (s *service) ListAPIKeys(ctx context.Context) ([]APIKey, error) {
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("store: list API keys: %w", err)
 	}
+	if len(out) > MaxListedAPIKeys {
+		return nil, fmt.Errorf("%w: more than %d API keys match; narrow the list with a name prefix", ErrResourceExhausted, MaxListedAPIKeys)
+	}
 	return out, nil
 }
 
+// escapeLikePrefix escapes the LIKE metacharacters so a caller-chosen prefix
+// matches literally (backslash is LIKE's default escape character).
+func escapeLikePrefix(s string) string {
+	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(s)
+}
+
 const apiKeyColumns = `k.prefix, k.name, k.role, COALESCE(k.job_id, ''), COALESCE(j.namespace, ''), COALESCE(j.name, ''),
-	k.created_at, k.expires_at, k.revoked_at, k.last_used_at`
+	k.created_at, k.expires_at, k.revoked_at, k.last_used_at, k.created_by`
 
 func scanAPIKey(r rowScanner) (APIKey, error) {
 	var (
@@ -145,7 +173,7 @@ func scanAPIKey(r rowScanner) (APIKey, error) {
 		expires, revokedAt sql.NullTime
 		lastUsed           sql.NullTime
 	)
-	if err := r.Scan(&k.Prefix, &k.Name, &role, &k.JobID, &k.JobNamespace, &k.JobName, &k.CreatedAt, &expires, &revokedAt, &lastUsed); err != nil {
+	if err := r.Scan(&k.Prefix, &k.Name, &role, &k.JobID, &k.JobNamespace, &k.JobName, &k.CreatedAt, &expires, &revokedAt, &lastUsed, &k.CreatedBy); err != nil {
 		return APIKey{}, err
 	}
 	k.Role = publicRole(role)

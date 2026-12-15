@@ -185,8 +185,8 @@ func TestRenderAPIKeys(t *testing.T) {
 	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	created := now.Add(-48 * time.Hour)
 	keys := []store.APIKey{
-		{Prefix: "aaaaaaaa", Name: "admin", Role: store.RoleAdmin, CreatedAt: created},
-		{Prefix: "bbbbbbbb", Name: "tasks", Role: store.RoleDataplane, JobID: "j1", JobNamespace: "prod", JobName: "kv", CreatedAt: created, LastUsedAt: now.Add(-time.Minute)},
+		{Prefix: "aaaaaaaa", Name: "admin", Role: store.RoleAdmin, CreatedAt: created, CreatedBy: "cli"},
+		{Prefix: "bbbbbbbb", Name: "tasks", Role: store.RoleDataplane, JobID: "j1", JobNamespace: "prod", JobName: "kv", CreatedAt: created, LastUsedAt: now.Add(-time.Minute), CreatedBy: "apikey:operator/abcd1234"},
 		{Prefix: "cccccccc", Name: "orphan", Role: store.RoleRouter, JobID: "j-gone", CreatedAt: created},
 		{Prefix: "dddddddd", Name: "old", Role: store.RoleRouter, CreatedAt: created, ExpiresAt: now.Add(-time.Hour)},
 		{Prefix: "eeeeeeee", Name: "gone", Role: store.RoleRouter, CreatedAt: created, RevokedAt: now},
@@ -203,11 +203,14 @@ func TestRenderAPIKeys(t *testing.T) {
 	tests := []struct {
 		prefix, want string
 	}{
-		{"aaaaaaaa", "admin admin * " + created.Format(time.RFC3339) + " never never active"},
-		{"bbbbbbbb", "tasks dataplane prod/kv " + created.Format(time.RFC3339) + " never " + now.Add(-time.Minute).Format(time.RFC3339) + " active"},
-		{"cccccccc", "orphan routing j-gone (deleted) " + created.Format(time.RFC3339) + " never never active"},
-		{"dddddddd", "old routing * " + created.Format(time.RFC3339) + " " + now.Add(-time.Hour).Format(time.RFC3339) + " never expired"},
-		{"eeeeeeee", "gone routing * " + created.Format(time.RFC3339) + " never never revoked"},
+		{"aaaaaaaa", "admin admin * " + created.Format(time.RFC3339) + " cli never never active"},
+		{"bbbbbbbb", "tasks dataplane prod/kv " + created.Format(time.RFC3339) + " apikey:operator/abcd1234 never " + now.Add(-time.Minute).Format(time.RFC3339) + " active"},
+		{"cccccccc", "orphan routing j-gone (deleted) " + created.Format(time.RFC3339) + " - never never active"},
+		{"dddddddd", "old routing * " + created.Format(time.RFC3339) + " - " + now.Add(-time.Hour).Format(time.RFC3339) + " never expired"},
+		{"eeeeeeee", "gone routing * " + created.Format(time.RFC3339) + " - never never revoked"},
+	}
+	if !strings.Contains(strings.Split(buf.String(), "\n")[0], "CREATED BY") {
+		t.Errorf("header lacks CREATED BY: %q", strings.Split(buf.String(), "\n")[0])
 	}
 	if !strings.Contains(strings.Split(buf.String(), "\n")[0], "LAST USED") {
 		t.Errorf("header lacks LAST USED: %q", strings.Split(buf.String(), "\n")[0])

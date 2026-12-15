@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -12,7 +13,7 @@ import (
 	jobsv1 "github.com/reliant-labs/ranger/gen/services/jobs/v1"
 )
 
-const jobColumns = `id, namespace, name, description, spec, created_at, updated_at`
+const jobColumns = `id, namespace, name, description, spec, labels, created_at, updated_at`
 
 // ResolveJob returns the job named namespace/name. An empty namespace means
 // DefaultNamespace; a job stored under ” or 'default' is the default
@@ -64,10 +65,10 @@ type rowScanner interface{ Scan(dest ...any) error }
 
 func scanJob(r rowScanner, what string) (Job, error) {
 	var (
-		j    Job
-		spec []byte
+		j            Job
+		spec, labels []byte
 	)
-	err := r.Scan(&j.ID, &j.Namespace, &j.Name, &j.Description, &spec, &j.CreatedAt, &j.UpdatedAt)
+	err := r.Scan(&j.ID, &j.Namespace, &j.Name, &j.Description, &spec, &labels, &j.CreatedAt, &j.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Job{}, fmt.Errorf("%w: job %s", ErrNotFound, what)
 	}
@@ -79,6 +80,11 @@ func scanJob(r rowScanner, what string) (Job, error) {
 	if len(spec) > 0 && string(spec) != "null" {
 		if err := (protojson.UnmarshalOptions{DiscardUnknown: true}).Unmarshal(spec, j.Spec); err != nil {
 			return Job{}, fmt.Errorf("store: job %s/%s has an unreadable spec: %w", j.Namespace, j.Name, err)
+		}
+	}
+	if len(labels) > 0 && string(labels) != "null" && string(labels) != "{}" {
+		if err := json.Unmarshal(labels, &j.Labels); err != nil {
+			return Job{}, fmt.Errorf("store: job %s/%s has unreadable labels: %w", j.Namespace, j.Name, err)
 		}
 	}
 	return j, nil

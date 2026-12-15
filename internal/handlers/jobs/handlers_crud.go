@@ -107,16 +107,22 @@ func touchesSpec(paths []string) bool {
 	return len(paths) == 0 || slices.Contains(paths, "*") || slices.Contains(paths, "spec")
 }
 
-// refuseNestedSpecPaths rejects an update mask that names a field inside the
-// spec ("spec.task_ttl"). crud.Update matches mask paths against whole
-// columns, so it would refuse these too; doing it here keeps spec validation
-// from depending on that, and says what to send instead. The spec is one JSON
-// column: update it whole.
-func refuseNestedSpecPaths(paths []string) error {
+// nestedColumns are the columns that hold a structure stored whole: the spec
+// and the labels are each one JSON column, written entirely or not at all.
+var nestedColumns = []string{"spec", "labels"}
+
+// refuseNestedPaths rejects an update mask that names a field inside the
+// spec ("spec.task_ttl") or a single label ("labels.team"). crud.Update
+// matches mask paths against whole columns, so it would refuse these too;
+// doing it here keeps spec validation from depending on that, and says what
+// to send instead: the column, whole.
+func refuseNestedPaths(paths []string) error {
 	for _, p := range paths {
-		if strings.HasPrefix(p, "spec.") {
-			return svcerr.Wrap(svcerr.InvalidArgument(fmt.Sprintf(
-				"update_mask path %q is not supported: the spec is one column, so name %q and send the whole spec", p, "spec")))
+		for _, col := range nestedColumns {
+			if strings.HasPrefix(p, col+".") {
+				return svcerr.Wrap(svcerr.InvalidArgument(fmt.Sprintf(
+					"update_mask path %q is not supported: %s is one column, so name %q and send the whole %s", p, col, col, col)))
+			}
 		}
 	}
 	return nil
@@ -162,6 +168,8 @@ func (s *Service) GetJob(
 // UpdateJob delegates CRUD update to pkg/crud.
 // Auth: admin only. AIP-134: req.UpdateMask is honored (empty or "*" = full replace); op.ReadOnly columns are refused in it and kept on a full replace.
 // The namespace is normalized and, when the spec is written, validated first.
+// The mask path "labels" replaces the whole label map (an empty map clears
+// it); a path inside it ("labels.team") is refused, like one inside the spec.
 func (s *Service) UpdateJob(
 	ctx context.Context,
 	req *pb.UpdateJobRequest,
@@ -171,7 +179,7 @@ func (s *Service) UpdateJob(
 	}
 	if req.Job != nil {
 		req.Job.Namespace = store.NormalizeNamespace(req.Job.Namespace)
-		if err := refuseNestedSpecPaths(req.GetUpdateMask().GetPaths()); err != nil {
+		if err := refuseNestedPaths(req.GetUpdateMask().GetPaths()); err != nil {
 			return nil, err
 		}
 		if touchesSpec(req.GetUpdateMask().GetPaths()) {

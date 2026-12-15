@@ -66,7 +66,9 @@ type APIKeysServiceClient interface {
 	// to one job, and returns its secret once. The admin role is refused.
 	// forge:custom
 	CreateAPIKey(context.Context, *v1.CreateAPIKeyRequest) (*v1.CreateAPIKeyResponse, error)
-	// ListAPIKeys lists keys, oldest first, never their secrets.
+	// ListAPIKeys lists keys, oldest first, never their secrets. At most
+	// 10,000 keys: a longer result is ResourceExhausted rather than silently
+	// truncated (narrow it with name_prefix).
 	// forge:custom
 	ListAPIKeys(context.Context, *v1.ListAPIKeysRequest) (*v1.ListAPIKeysResponse, error)
 	// RevokeAPIKey revokes the key with the given lookup prefix, effective
@@ -88,7 +90,9 @@ type APIKeysServiceHandler interface {
 	// to one job, and returns its secret once. The admin role is refused.
 	// forge:custom
 	CreateAPIKey(context.Context, *v1.CreateAPIKeyRequest) (*v1.CreateAPIKeyResponse, error)
-	// ListAPIKeys lists keys, oldest first, never their secrets.
+	// ListAPIKeys lists keys, oldest first, never their secrets. At most
+	// 10,000 keys: a longer result is ResourceExhausted rather than silently
+	// truncated (narrow it with name_prefix).
 	// forge:custom
 	ListAPIKeys(context.Context, *v1.ListAPIKeysRequest) (*v1.ListAPIKeysResponse, error)
 	// RevokeAPIKey revokes the key with the given lookup prefix, effective
