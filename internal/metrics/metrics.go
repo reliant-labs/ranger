@@ -135,8 +135,8 @@ var (
 	componentPanics = metrics.Default().Int64Counter(metrics.Spec{
 		Name:        "ranger_component_panics",
 		Unit:        "{panic}",
-		Description: "Panics recovered in a job's balancer, its result check or its load source. The job's step is skipped and the previous assignment stands; the process keeps running.",
-		Attributes:  []metrics.Attribute{{Key: "component", Values: []string{"balancer", "check_result", "load_source"}}},
+		Description: "Panics recovered in a job's balancer, its result check or its load source (the job's step is skipped and the previous assignment stands), or in one RangerJob reconcile of ranger operator (retried with backoff). The process keeps running.",
+		Attributes:  []metrics.Attribute{{Key: "component", Values: []string{"balancer", "check_result", "load_source", "operator"}}},
 		Since:       "v0.1.0",
 	})
 	assignmentsOversize = metrics.Default().Int64Counter(metrics.Spec{

@@ -113,6 +113,10 @@ jobs:
         env:
           RANGER_TEST_IMAGE: ${{ steps.image.outputs.name }}@${{ steps.push.outputs.digest }}
         run: scripts/test-k8s-membership-k3d.sh
+      - name: Test the operator of the published digest in k3d
+        env:
+          RANGER_TEST_IMAGE: ${{ steps.image.outputs.name }}@${{ steps.push.outputs.digest }}
+        run: scripts/test-operator-k3d.sh
       - name: Install project-pinned Forge for vulnerability scanning
         run: |
           set -euo pipefail

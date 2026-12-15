@@ -112,3 +112,61 @@ extproc:
     requests:
       cpu: 100m
       memory: 64Mi
+
+# `ranger operator`: reconciles RangerJob resources (docs/design/operator.md).
+# A RangerJob declares a Ranger job next to the application; the operator
+# creates it, keeps it equal to the spec, and writes job-scoped API keys to
+# Secrets. Off by default. It talks to Ranger over the public API with an admin
+# key and to Kubernetes with its own ServiceAccount, and needs no database. The
+# RangerJob CRD ships in this chart's crds/ directory: Helm installs it with the
+# first release and never upgrades or deletes it (see docs/kubernetes.md).
+operator:
+  enabled: false
+  # Two replicas for availability: one holds a Lease and works, the other
+  # stands by. More than one replica requires leaderElect.
+  replicaCount: 2
+  # Secret (in the release namespace) holding an ADMIN-role key
+  # (`ranger apikey create --role admin`). The operator uses it to create jobs
+  # and mint job-scoped keys; it never mints an admin key itself.
+  apiKey:
+    existingSecret: "" # Required when operator.enabled.
+    secretKey: RANGER_API_KEY
+  # Control plane URL the operator calls; empty means this release's own
+  # server Service.
+  rangerURL: ""
+  # URL written into credential Secrets as RANGER_URL, for applications that
+  # reach Ranger by a different name than the operator does; empty means
+  # rangerURL.
+  advertiseURL: ""
+  # Namespaces whose RangerJobs are reconciled: a Role and RoleBinding in each
+  # (read-write on RangerJobs, Secrets and Events). Empty means the release
+  # namespace. Each must exist when the chart is installed.
+  namespaces: []
+  # A ClusterRole and ClusterRoleBinding instead, watching every namespace.
+  # Grants Secret write access cluster-wide; cannot be combined with namespaces.
+  clusterWide: false
+  # Take a coordination.k8s.io Lease in the release namespace before working.
+  leaderElect: true
+  # The Lease's name; empty means "<release>-ranger-operator", unique per release.
+  leaseName: ""
+  # How often each RangerJob is compared with its Ranger job: the bound on how
+  # long an out-of-band change to the job lasts. At least 5s.
+  resyncInterval: 30s
+  # Concurrent reconciles (1 to 64); one RangerJob is never reconciled twice at once.
+  workers: 4
+  # Honor spec.jobNamespace, letting a RangerJob manage a Ranger job outside
+  # the Ranger namespace named like its Kubernetes namespace. Leave off unless
+  # one team runs the whole cluster.
+  allowJobNamespaceOverride: false
+  logLevel: info
+  # OTLP endpoint for traces and metrics; empty exports nothing (/metrics on
+  # the admin port still serves).
+  otlpEndpoint: ""
+  podDisruptionBudget:
+    enabled: true # Created only with two or more replicas.
+  # Additional environment variables (standard Kubernetes EnvVar objects).
+  extraEnv: []
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
