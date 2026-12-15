@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	extprocfilterv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/ext_proc/v3"
 	extprocv3 "github.com/envoyproxy/go-control-plane/envoy/service/ext_proc/v3"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -380,7 +381,8 @@ func (s *Server) Register(g *grpc.Server) {
 // each, in order. Only request_headers carries a decision; any other phase
 // Envoy is configured to send (a body for a later key source, response
 // headers) is acknowledged unchanged, so a broader processing_mode never
-// stalls requests. After an immediate response the stream is over.
+// stalls requests; a FULL_DUPLEX_STREAMED body is echoed (bodyResponse).
+// After an immediate response the stream is over.
 func (s *Server) Process(stream extprocv3.ExternalProcessor_ProcessServer) error {
 	ctx := stream.Context()
 	metrics.AddExtprocStreams(ctx, 1)
@@ -391,7 +393,11 @@ func (s *Server) Process(stream extprocv3.ExternalProcessor_ProcessServer) error
 			routeName = v[0]
 		}
 	}
-	for {
+	// Body send modes, from the protocol_config Envoy puts on the stream's
+	// first message (absent from older Envoys, which then use no
+	// streamed mode we must echo).
+	var streamedRequestBody, streamedResponseBody bool
+	for first := true; ; first = false {
 		req, err := stream.Recv()
 		if errors.Is(err, io.EOF) || status.Code(err) == codes.Canceled {
 			return nil
@@ -399,18 +405,23 @@ func (s *Server) Process(stream extprocv3.ExternalProcessor_ProcessServer) error
 		if err != nil {
 			return err
 		}
+		if first {
+			pc := req.GetProtocolConfig()
+			streamedRequestBody = pc.GetRequestBodyMode() == extprocfilterv3.ProcessingMode_FULL_DUPLEX_STREAMED
+			streamedResponseBody = pc.GetResponseBodyMode() == extprocfilterv3.ProcessingMode_FULL_DUPLEX_STREAMED
+		}
 		var resp *extprocv3.ProcessingResponse
 		switch r := req.GetRequest().(type) {
 		case *extprocv3.ProcessingRequest_RequestHeaders:
 			resp = s.proc.handleHeaders(ctx, routeName, r.RequestHeaders, req.GetMetadataContext())
 		case *extprocv3.ProcessingRequest_RequestBody:
-			resp = &extprocv3.ProcessingResponse{Response: &extprocv3.ProcessingResponse_RequestBody{RequestBody: &extprocv3.BodyResponse{}}}
+			resp = &extprocv3.ProcessingResponse{Response: &extprocv3.ProcessingResponse_RequestBody{RequestBody: bodyResponse(r.RequestBody, streamedRequestBody)}}
 		case *extprocv3.ProcessingRequest_RequestTrailers:
 			resp = &extprocv3.ProcessingResponse{Response: &extprocv3.ProcessingResponse_RequestTrailers{RequestTrailers: &extprocv3.TrailersResponse{}}}
 		case *extprocv3.ProcessingRequest_ResponseHeaders:
 			resp = &extprocv3.ProcessingResponse{Response: &extprocv3.ProcessingResponse_ResponseHeaders{ResponseHeaders: &extprocv3.HeadersResponse{}}}
 		case *extprocv3.ProcessingRequest_ResponseBody:
-			resp = &extprocv3.ProcessingResponse{Response: &extprocv3.ProcessingResponse_ResponseBody{ResponseBody: &extprocv3.BodyResponse{}}}
+			resp = &extprocv3.ProcessingResponse{Response: &extprocv3.ProcessingResponse_ResponseBody{ResponseBody: bodyResponse(r.ResponseBody, streamedResponseBody)}}
 		case *extprocv3.ProcessingRequest_ResponseTrailers:
 			resp = &extprocv3.ProcessingResponse{Response: &extprocv3.ProcessingResponse_ResponseTrailers{ResponseTrailers: &extprocv3.TrailersResponse{}}}
 		default:
@@ -426,6 +437,24 @@ func (s *Server) Process(stream extprocv3.ExternalProcessor_ProcessServer) error
 			return nil
 		}
 	}
+}
+
+// bodyResponse acknowledges a body chunk unchanged. In FULL_DUPLEX_STREAMED
+// mode Envoy forwards only what the processor streams back, and treats an
+// empty BodyResponse as a spurious message (a local 500, whatever
+// failure_mode_allow says), so the chunk is echoed as a streamed_response
+// with its end_of_stream. Istio's InferencePool programs this mode for the
+// request and response bodies; in every other mode an empty response means
+// "continue unchanged". The chunk is echoed as it arrives, never buffered.
+func bodyResponse(b *extprocv3.HttpBody, streamed bool) *extprocv3.BodyResponse {
+	if !streamed {
+		return &extprocv3.BodyResponse{}
+	}
+	return &extprocv3.BodyResponse{Response: &extprocv3.CommonResponse{
+		BodyMutation: &extprocv3.BodyMutation{Mutation: &extprocv3.BodyMutation_StreamedResponse{
+			StreamedResponse: &extprocv3.StreamedBodyResponse{Body: b.GetBody(), EndOfStream: b.GetEndOfStream()},
+		}},
+	}}
 }
 
 // Listeners are where Run serves.

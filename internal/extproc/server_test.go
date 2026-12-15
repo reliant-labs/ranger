@@ -16,6 +16,7 @@ import (
 	"time"
 
 	corev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
+	extprocfilterv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/ext_proc/v3"
 	extprocv3 "github.com/envoyproxy/go-control-plane/envoy/service/ext_proc/v3"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
@@ -283,6 +284,96 @@ func TestProcessStream(t *testing.T) {
 	if resp, err := st.Recv(); err != nil || destOf(resp) != "10.0.0.7:80" {
 		t.Fatalf("with the control plane down: %v, %v; want the last assignment's owner", resp, err)
 	}
+}
+
+// TestProcessFullDuplexStreamedBody drives a stream the way Istio's
+// InferencePool configures Envoy: request and response bodies in
+// FULL_DUPLEX_STREAMED mode, announced in the first message's
+// protocol_config. Envoy forwards only the body chunks the processor streams
+// back, so each chunk must come back intact with its end_of_stream; an empty
+// BodyResponse is a protocol error there (a 500 at the proxy).
+func TestProcessFullDuplexStreamedBody(t *testing.T) {
+	h := newHarness(t)
+	h.fake.Publish(ipAssignment(1, "10.0.0.1:80"))
+	h.waitReady(t)
+	ctx := testCtx(t)
+
+	st, err := h.client.Process(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := headersReq(":path", "/kv/k1", ":method", "POST")
+	first.GetRequestHeaders().EndOfStream = false
+	first.ProtocolConfig = &extprocv3.ProtocolConfiguration{
+		RequestBodyMode:  extprocfilterv3.ProcessingMode_FULL_DUPLEX_STREAMED,
+		ResponseBodyMode: extprocfilterv3.ProcessingMode_FULL_DUPLEX_STREAMED,
+	}
+	if err := st.Send(first); err != nil {
+		t.Fatal(err)
+	}
+	resp, err := st.Recv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := destOf(resp); d != "10.0.0.1:80" {
+		t.Fatalf("destination = %q, want 10.0.0.1:80", d)
+	}
+	streamed := func(resp *extprocv3.ProcessingResponse) *extprocv3.StreamedBodyResponse {
+		b := resp.GetRequestBody()
+		if b == nil {
+			b = resp.GetResponseBody()
+		}
+		return b.GetResponse().GetBodyMutation().GetStreamedResponse()
+	}
+	for _, step := range []struct {
+		req  *extprocv3.ProcessingRequest
+		body string
+		eos  bool
+	}{
+		{&extprocv3.ProcessingRequest{Request: &extprocv3.ProcessingRequest_RequestBody{RequestBody: &extprocv3.HttpBody{Body: []byte(`{"prompt":`)}}}, `{"prompt":`, false},
+		{&extprocv3.ProcessingRequest{Request: &extprocv3.ProcessingRequest_RequestBody{RequestBody: &extprocv3.HttpBody{Body: []byte(`"hi"}`), EndOfStream: true}}}, `"hi"}`, true},
+		{&extprocv3.ProcessingRequest{Request: &extprocv3.ProcessingRequest_ResponseHeaders{ResponseHeaders: &extprocv3.HttpHeaders{}}}, "", false},
+		{&extprocv3.ProcessingRequest{Request: &extprocv3.ProcessingRequest_ResponseBody{ResponseBody: &extprocv3.HttpBody{Body: []byte("out"), EndOfStream: true}}}, "out", true},
+	} {
+		if err := st.Send(step.req); err != nil {
+			t.Fatal(err)
+		}
+		resp, err := st.Recv()
+		if err != nil {
+			t.Fatalf("%T: %v", step.req.GetRequest(), err)
+		}
+		if _, isHeaders := step.req.GetRequest().(*extprocv3.ProcessingRequest_ResponseHeaders); isHeaders {
+			if resp.GetResponseHeaders() == nil {
+				t.Fatalf("response headers answered with %v", resp)
+			}
+			continue
+		}
+		sr := streamed(resp)
+		if sr == nil || string(sr.GetBody()) != step.body || sr.GetEndOfStream() != step.eos {
+			t.Fatalf("%T answered with %v, want the chunk %q (end_of_stream %v) streamed back", step.req.GetRequest(), resp, step.body, step.eos)
+		}
+	}
+	_ = st.CloseSend()
+
+	// Without protocol_config (an older Envoy, or a buffered mode) a body is
+	// acknowledged with an empty response: "continue unchanged".
+	st, err = h.client.Process(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Send(headersReq(":path", "/kv/k1")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Recv(); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Send(&extprocv3.ProcessingRequest{Request: &extprocv3.ProcessingRequest_RequestBody{RequestBody: &extprocv3.HttpBody{Body: []byte("x"), EndOfStream: true}}}); err != nil {
+		t.Fatal(err)
+	}
+	if resp, err := st.Recv(); err != nil || resp.GetRequestBody() == nil || resp.GetRequestBody().GetResponse() != nil {
+		t.Fatalf("buffered body answered with %v, %v; want an empty BodyResponse", resp, err)
+	}
+	_ = st.CloseSend()
 }
 
 func TestAdminHandler(t *testing.T) {
