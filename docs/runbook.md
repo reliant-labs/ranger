@@ -115,6 +115,17 @@ team knows.
 - **Diagnose:** `forge obs metrics query <env> tls.cert.expiry_seconds
 --group-by check` shows the days left per check.
 
+### RangerJob not Synced, or stuck Terminating (`ranger operator`)
+
+`kubectl get rangerjob -A` shows `Synced`/`Ready`; `kubectl describe rangerjob <name>` shows the condition's reason and message and the operator's events ([design](design/operator.md), [user guide](kubernetes.md#the-operator-rangerjob)).
+
+- `RangerUnavailable`: the operator cannot reach Ranger (check `operator.rangerURL` and the server); it retries with backoff and deletes nothing meanwhile. `Unauthorized`: Ranger refused the operator's admin key (revoked, or not an admin key); replace the Secret named by `operator.apiKey.existingSecret` and restart the operator.
+- `AdoptionRefused` / `OwnedElsewhere`: a job of that name exists and this resource does not own it. Adopt it deliberately (annotation `ranger.reliantlabs.io/adopt: "true"`), or rename with `spec.jobName`. Never remove another resource's `ranger.reliantlabs.io/owner-uid` label to force it.
+- `FixedFieldConflict`: the job's `consistency`, `hash` or `leaseDuration` differs from the spec and cannot be changed in place; delete the job (or the resource, with `deletionPolicy: Delete`) to recreate it.
+- `CredentialConflict`: a Secret of that name exists and was not created by this resource; the operator never overwrites it.
+- `ranger_operator_drift_reverted` rising: something keeps changing jobs through the API; `ranger apikey list` and the server's audit log name the credential.
+- **Stuck `Terminating`**: the finalizer waits until Ranger has deleted (or released) the job and revoked its keys. If the control plane is gone for good, remove the finalizer by hand (`kubectl patch rangerjob <name> --type=merge -p '{"metadata":{"finalizers":null}}'`), then revoke the resource's keys when Ranger is back: `ranger apikey list` shows them named `rangerjob/<resource uid>/<secretName>`.
+
 ## Tuning
 
 Every built-in alert is tuned or disabled per env by its id, in one map:

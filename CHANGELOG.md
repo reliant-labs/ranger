@@ -7,6 +7,53 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Kubernetes operator: `ranger operator` and the `RangerJob` custom
+  resource (`ranger.reliantlabs.io/v1alpha1`).** A platform team declares a
+  job next to the app, in its Helm chart or GitOps repository, and gets its
+  credentials as Secrets: no `ranger` CLI, no hand-copied keys. The spec
+  mirrors `JobSpec` (Kubernetes conventions: camelCase, durations as strings);
+  the Ranger job is the resource's namespace and name by default, and a
+  `kubernetes` membership source always watches a Service in the resource's
+  own namespace. `credentials` lists `{role: dataplane|routing|proxy,
+secretName}`: the operator mints a key scoped to the job for each and writes
+  `RANGER_API_KEY`, `RANGER_URL`, `RANGER_NAMESPACE` and `RANGER_JOB` to the
+  Secret, so a container takes it with `envFrom`. A deleted Secret or a key
+  revoked outside is re-minted; bumping the `ranger.reliantlabs.io/rotate`
+  annotation rotates every key (`credentialRotationGrace` keeps the old one
+  valid for a restart window). The resource is the source of truth: a change
+  made to the job through the API is reverted at the next resync (default
+  30s) with a `DriftReverted` event. Fields Ranger fixes at creation
+  (`consistency`, `leaseDuration`, `hash`) and the job identity are immutable
+  (CEL validation). Jobs it creates are labelled with the resource's UID; an
+  existing job is adopted only with the `ranger.reliantlabs.io/adopt: "true"`
+  annotation, and one owned by another resource is never touched. Deleting the
+  resource deletes the job (`deletionPolicy: Delete`, the default) or releases
+  it (`Retain`), and revokes its keys either way. Status reports `Ready` and
+  `Synced` conditions, the job id, its generation, live tasks and imbalance.
+  The operator calls the public API with an admin key (never the database),
+  elects a leader with a Lease, and is built on client-go's dynamic client
+  without controller-runtime. See [docs/kubernetes.md](docs/kubernetes.md#the-operator-rangerjob)
+  and the [design](docs/design/operator.md).
+  - Helm: `operator.enabled` deploys it with namespace-scoped RBAC
+    (`operator.namespaces`, or `operator.clusterWide`); the CRD ships in
+    `charts/ranger/crds/`, which Helm installs but **never upgrades**: after a
+    chart upgrade that changes it, run
+    `kubectl apply --server-side -f charts/ranger/crds/`.
+- **`APIKeysService`** (`CreateAPIKey`, `ListAPIKeys`, `RevokeAPIKey`): mint,
+  list and revoke `dataplane`, `routing` and `proxy` keys over the API, admin
+  only. The `admin` role is refused: admin keys are still minted only with
+  `ranger apikey create`, which needs database access. Keys record who minted
+  them (`created_by`; `ranger apikey list` shows it in a new `CREATED BY`
+  column). `ListAPIKeys` filters by name prefix and returns at most 10,000
+  keys (`ResourceExhausted` beyond).
+- **`Job.labels`**: key/value metadata on jobs (Kubernetes label syntax, at
+  most 32), written by `CreateJob` and by `UpdateJob` with the update-mask
+  path `labels` (a nested path such as `labels.team` is refused), and
+  returned by every read, `GetJobStatus` included. Migration `20261215000000_ranger_operator` adds
+  `jobs.labels` and `api_keys.created_by`.
+
 ## [0.4.0] - 2026-12-02
 
 ### Added

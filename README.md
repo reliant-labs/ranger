@@ -175,7 +175,7 @@ protobuf payloads are unchanged.
 - Helm option (`extproc.enabled`), a docker compose demo
   ([examples/envoy](examples/envoy/)) and an e2e test against a real Envoy
 
-**Unreleased — Kubernetes membership** ([concepts](docs/concepts.md#membership-sources), [design](docs/design/kubernetes-membership.md)):
+**v0.4 — Kubernetes membership** ([concepts](docs/concepts.md#membership-sources), [design](docs/design/kubernetes-membership.md)):
 
 - `membership_source: kubernetes`: a job's tasks are the pods behind a
   Service, read from its EndpointSlices; no Rangelet or sidecar in the pod
@@ -189,10 +189,26 @@ protobuf payloads are unchanged.
 - Helm option (`kubernetesMembership.enabled`) with RBAC to read EndpointSlices
   and nothing else; EVENTUAL jobs only (LEASED is refused)
 
+**Unreleased — a Kubernetes operator** ([docs/kubernetes.md](docs/kubernetes.md#the-operator-rangerjob), [design](docs/design/operator.md)):
+
+- `RangerJob` (`ranger.reliantlabs.io/v1alpha1`): declare a job next to the
+  app, in its Helm chart or GitOps repository; `ranger operator` creates it
+  and keeps it equal to the spec (changes made through the API are reverted)
+- Job-scoped `dataplane`, `routing` and `proxy` keys minted per workload and
+  delivered as Secrets an app takes with `envFrom`: no CLI, no copied keys;
+  re-minted when deleted or revoked, rotated by an annotation
+- Deleting the resource deletes the job (or keeps it, `deletionPolicy:
+Retain`) and revokes its keys; an existing job is never taken over without
+  an explicit annotation
+- A client of the public API (an admin key, no database access), with
+  namespace-scoped RBAC, leader election, and no controller-runtime: about
+  3 MB on the binary; Helm option `operator.enabled`
+- `APIKeysService`: mint, list and revoke scoped keys over the API (admin
+  only; admin keys are never minted through it), and `Job.labels`
+
 **Roadmap:**
 
 - Asymmetric replication tuning: more replicas for hot ranges
-- An operator with a `RangerJob` CRD
 - Envoy: key extraction from JSON request bodies; a WASM/native router once a second hash implementation exists
 - Routing and Rangelet SDKs in other languages (the hash is specified with test vectors; see [concepts](docs/concepts.md#how-keys-become-positions))
 - Delta-encoded watch streams and hierarchical distributors for very large fan-out
@@ -229,9 +245,9 @@ See [CONTRIBUTING.md](CONTRIBUTING.md).
 - [Concepts](docs/concepts.md): jobs, ranges, hashing spec, generations, balancing
 - [Go SDK](docs/sdk-go.md): routing, rangelet, rangertest
 - [Ranger behind Envoy](docs/envoy.md): `ranger extproc`, `ranger sidecar`, the endpoint-picker protocol
-- [Install on Kubernetes](docs/kubernetes.md): the Helm chart, Kubernetes membership
+- [Install on Kubernetes](docs/kubernetes.md): the Helm chart, Kubernetes membership, the `RangerJob` operator
 - [Simulation](docs/simulation.md): rounds to equilibrium under any load skew, the scenario matrix, tuning
-- [Architecture](docs/design/architecture.md): the design and its rejected alternatives ([Envoy design](docs/design/envoy.md))
+- [Architecture](docs/design/architecture.md): the design and its rejected alternatives ([Envoy design](docs/design/envoy.md), [operator design](docs/design/operator.md))
 - [The Slicer paper, digested](docs/research/slicer-paper.md)
 
 ## License

@@ -102,28 +102,28 @@ storage-version migration, as usual.
 The spec mirrors `JobSpec` field by field, with Kubernetes conventions
 (camelCase, durations as strings, enums as words):
 
-| Field                      | JobSpec                                   | Notes                                                                                                                                                               |
-| -------------------------- | ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `jobName`                  | `Job.name`                                | Default `metadata.name`. Immutable. Needed when the CR's name is not a valid Ranger name (dots, longer than 63).                                                    |
-| `jobNamespace`             | `Job.namespace`                           | Default `metadata.namespace`. Immutable. Honored only when the operator runs with `--allow-job-namespace-override` (Decision 3).                                    |
-| `description`              | `Job.description`                         |                                                                                                                                                                     |
-| `balancer`                 | `balancer`                                |                                                                                                                                                                     |
-| `balancerParams`           | `balancer_params`                         | Free-form object.                                                                                                                                                   |
-| `hash`                     | `hash`                                    | `XXH64_63` or `PREHASHED`. Immutable: changing it re-homes every key.                                                                                               |
-| `minReplicas`              | `min_replicas`                            | 1–255.                                                                                                                                                              |
-| `maxReplicas`              | `max_replicas`                            | 1–255.                                                                                                                                                              |
-| `rebalanceInterval`        | `rebalance_interval`                      | Duration (`30s`).                                                                                                                                                   |
-| `taskTTL`                  | `task_ttl`                                | Duration.                                                                                                                                                           |
-| `membershipSource`         | `membership_source`                       | `heartbeat` or `kubernetes`.                                                                                                                                        |
-| `membershipSourceParams`   | `membership_source_params`                | Typed: `service` (default `metadata.name`), `port`, `addressType`, `managedBy`. **No `namespace`**: it is always the CR's namespace (Decision 3).                  |
-| `loadSource`               | `load_source`                             |                                                                                                                                                                     |
-| `loadSourceParams`         | `load_source_params`                      | Free-form object.                                                                                                                                                   |
-| `consistency`              | `consistency`                             | `EVENTUAL` or `LEASED`. Immutable.                                                                                                                                  |
-| `leaseDuration`            | `lease_duration`                          | Duration. Immutable.                                                                                                                                                |
-| `historyLimit`             | `history_limit`                           |                                                                                                                                                                     |
-| `deletionPolicy`           | —                                         | `Delete` (default) or `Retain` (Decision 4).                                                                                                                        |
-| `credentials`              | —                                         | Up to 8 of `{role: dataplane\|routing\|proxy, secretName}`, unique by `secretName` (Decision 5).                                                                   |
-| `credentialRotationGrace`  | —                                         | Duration, default `0s`: how long a replaced key stays valid (Decision 5).                                                                                           |
+| Field                     | JobSpec                    | Notes                                                                                                                                             |
+| ------------------------- | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `jobName`                 | `Job.name`                 | Default `metadata.name`. Immutable. Needed when the CR's name is not a valid Ranger name (dots, longer than 63).                                  |
+| `jobNamespace`            | `Job.namespace`            | Default `metadata.namespace`. Immutable. Honored only when the operator runs with `--allow-job-namespace-override` (Decision 3).                  |
+| `description`             | `Job.description`          |                                                                                                                                                   |
+| `balancer`                | `balancer`                 |                                                                                                                                                   |
+| `balancerParams`          | `balancer_params`          | Free-form object.                                                                                                                                 |
+| `hash`                    | `hash`                     | `XXH64_63` or `PREHASHED`. Immutable: changing it re-homes every key.                                                                             |
+| `minReplicas`             | `min_replicas`             | 1–255.                                                                                                                                            |
+| `maxReplicas`             | `max_replicas`             | 1–255.                                                                                                                                            |
+| `rebalanceInterval`       | `rebalance_interval`       | Duration (`30s`).                                                                                                                                 |
+| `taskTTL`                 | `task_ttl`                 | Duration.                                                                                                                                         |
+| `membershipSource`        | `membership_source`        | `heartbeat` or `kubernetes`.                                                                                                                      |
+| `membershipSourceParams`  | `membership_source_params` | Typed: `service` (default `metadata.name`), `port`, `addressType`, `managedBy`. **No `namespace`**: it is always the CR's namespace (Decision 3). |
+| `loadSource`              | `load_source`              |                                                                                                                                                   |
+| `loadSourceParams`        | `load_source_params`       | Free-form object.                                                                                                                                 |
+| `consistency`             | `consistency`              | `EVENTUAL` or `LEASED`. Immutable.                                                                                                                |
+| `leaseDuration`           | `lease_duration`           | Duration. Immutable.                                                                                                                              |
+| `historyLimit`            | `history_limit`            |                                                                                                                                                   |
+| `deletionPolicy`          | —                          | `Delete` (default) or `Retain` (Decision 4).                                                                                                      |
+| `credentials`             | —                          | Up to 8 of `{role: dataplane\|routing\|proxy, secretName}`, unique by `secretName` (Decision 5).                                                  |
+| `credentialRotationGrace` | —                          | Duration, default `0s`: how long a replaced key stays valid (Decision 5).                                                                         |
 
 Unset fields stay unset in the `JobSpec`, so the server's defaults apply
 exactly as for a job created through the API. Free-form parameters stay
@@ -168,16 +168,21 @@ the field.
 status:
   observedGeneration: 3
   conditions:
-    - {type: Ready, status: "True", reason: Live}
-    - {type: Synced, status: "True", reason: Synced}
-  job: {id: 01J..., namespace: shop, name: cart}
+    - { type: Ready, status: "True", reason: Live }
+    - { type: Synced, status: "True", reason: Synced }
+  job: { id: 01J..., namespace: shop, name: cart }
   generation: 42 # Ranger's current assignment generation
   leader: ranger-7d9c-x2 # the server replica holding the job's lease
   tasks: 3
   liveTasks: 3
   imbalance: 1.04
   credentials:
-    - {role: proxy, secretName: cart-ranger-proxy, keyPrefix: AbC12xYz, mintedAt: ...}
+    - {
+        role: proxy,
+        secretName: cart-ranger-proxy,
+        keyPrefix: AbC12xYz,
+        mintedAt: ...,
+      }
   retiringKeys: [] # replaced keys still valid until revokeAfter
   observedRotation: "2026-12-01"
   lastError: ""
@@ -257,12 +262,12 @@ UID**. UIDs are unique across clusters and across delete/recreate, so two
 clusters sharing one Ranger, or a CR deleted with `Retain` and recreated, are
 told apart.
 
-| The Ranger job…                              | The operator…                                                                                     |
-| -------------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| does not exist                               | creates it, labelled.                                                                             |
-| carries this CR's UID                        | manages it.                                                                                       |
-| carries no owner label                       | refuses (`AdoptionRefused`) unless the CR is annotated `ranger.reliantlabs.io/adopt: "true"`; then labels it and takes it over. |
-| carries another UID                          | refuses (`OwnedElsewhere`), even with the annotation; the other owner must release it first.     |
+| The Ranger job…        | The operator…                                                                                                                   |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| does not exist         | creates it, labelled.                                                                                                           |
+| carries this CR's UID  | manages it.                                                                                                                     |
+| carries no owner label | refuses (`AdoptionRefused`) unless the CR is annotated `ranger.reliantlabs.io/adopt: "true"`; then labels it and takes it over. |
+| carries another UID    | refuses (`OwnedElsewhere`), even with the annotation; the other owner must release it first.                                    |
 
 No silent takeover: a job created with the CLI, possibly serving production,
 is never rewritten because a CR of the same name appeared. The adoption
@@ -343,7 +348,15 @@ metadata:
     ranger.reliantlabs.io/rangerjob: cart
   annotations:
     ranger.reliantlabs.io/key-prefix: AbC12xYz
-  ownerReferences: [{kind: RangerJob, name: cart, controller: true, blockOwnerDeletion: true}]
+  ownerReferences:
+    [
+      {
+        kind: RangerJob,
+        name: cart,
+        controller: true,
+        blockOwnerDeletion: true,
+      },
+    ]
 data:
   RANGER_API_KEY: ... # the key
   RANGER_URL: ... # the control plane URL apps should use (--advertise-url)
@@ -370,7 +383,7 @@ live, not in CR status that can be lost or stale. Status (`credentials`,
 Per credential, each reconcile:
 
 1. **Secret missing** (never created, or deleted by someone): mint, create the
-   Secret. A previous key for that Secret becomes *retiring* (below).
+   Secret. A previous key for that Secret becomes _retiring_ (below).
 2. **Secret exists but is not this CR's** (no controller owner reference with
    this CR's UID): `CredentialConflict`. The operator never overwrites a
    Secret it did not create.
@@ -475,14 +488,14 @@ requeues at once.
 
 Namespace-scoped by default, like `kubernetesMembership`:
 
-| Resource                                     | Verbs                                     | Where                                   |
-| -------------------------------------------- | ----------------------------------------- | --------------------------------------- |
-| `rangerjobs.ranger.reliantlabs.io`           | get, list, watch, update, patch           | each watched namespace                  |
-| `rangerjobs/status`                          | get, update, patch                        | each watched namespace                  |
-| `rangerjobs/finalizers`                      | update                                    | each watched namespace (owner refs with `blockOwnerDeletion`) |
-| `secrets`                                    | get, list, watch, create, update, delete  | each watched namespace                  |
-| `events`                                     | create, patch                             | each watched namespace                  |
-| `leases.coordination.k8s.io`                 | get, create, update                       | the operator's own namespace            |
+| Resource                           | Verbs                                    | Where                                                         |
+| ---------------------------------- | ---------------------------------------- | ------------------------------------------------------------- |
+| `rangerjobs.ranger.reliantlabs.io` | get, list, watch, update, patch          | each watched namespace                                        |
+| `rangerjobs/status`                | get, update, patch                       | each watched namespace                                        |
+| `rangerjobs/finalizers`            | update                                   | each watched namespace (owner refs with `blockOwnerDeletion`) |
+| `secrets`                          | get, list, watch, create, update, delete | each watched namespace                                        |
+| `events`                           | create, patch                            | each watched namespace                                        |
+| `leases.coordination.k8s.io`       | get, create, update                      | the operator's own namespace                                  |
 
 `operator.namespaces` (default: the release namespace) creates a Role and
 RoleBinding per namespace; `operator.clusterWide: true` a ClusterRole and
@@ -536,20 +549,20 @@ in the build) for no gain over decoding unstructured objects.
 
 ## Configuration (`ranger operator`)
 
-| Flag / env                                                 | Default             | Meaning                                                                                                         |
-| ---------------------------------------------------------- | ------------------- | --------------------------------------------------------------------------------------------------------------- |
-| `--ranger` / `RANGER_URL`                                  | required            | Control plane URL the operator calls.                                                                           |
-| `RANGER_API_KEY`                                           | required            | Admin key. Environment only.                                                                                    |
-| `--advertise-url` / `RANGER_OPERATOR_ADVERTISE_URL`        | `--ranger`          | URL written into Secrets as `RANGER_URL` (apps may reach Ranger through a different name than the operator).   |
-| `--namespaces` / `RANGER_OPERATOR_NAMESPACES`              | own namespace       | Comma-separated namespaces to watch, or `*`.                                                                    |
-| `--leader-elect` / `RANGER_OPERATOR_LEADER_ELECT`          | `true`              | Take a Lease before working.                                                                                    |
-| `--lease-name` / `RANGER_OPERATOR_LEASE_NAME`              | `ranger-operator`   | The Lease's name.                                                                                               |
-| `--lease-namespace` / `POD_NAMESPACE`                      | required            | The operator's own namespace (the Lease; the default watch).                                                    |
-| `--resync-interval` / `RANGER_OPERATOR_RESYNC_INTERVAL`    | `30s`               | How often each CR is compared with Ranger.                                                                      |
-| `--workers` / `RANGER_OPERATOR_WORKERS`                    | `4`                 | Concurrent reconciles (never two for one CR).                                                                   |
-| `--allow-job-namespace-override`                           | `false`             | Honor `spec.jobNamespace` (Decision 3).                                                                         |
-| `--admin-addr` / `RANGER_OPERATOR_ADMIN_ADDR`              | `:9004`             | `/healthz`, `/readyz` (informers synced, leading or standing by), `/metrics`.                                   |
-| `--kubeconfig` / `RANGER_KUBECONFIG`                       | in-cluster          | Development only; `$KUBECONFIG` is ignored, as for the server.                                                  |
+| Flag / env                                              | Default           | Meaning                                                                                                      |
+| ------------------------------------------------------- | ----------------- | ------------------------------------------------------------------------------------------------------------ |
+| `--ranger` / `RANGER_URL`                               | required          | Control plane URL the operator calls.                                                                        |
+| `RANGER_API_KEY`                                        | required          | Admin key. Environment only.                                                                                 |
+| `--advertise-url` / `RANGER_OPERATOR_ADVERTISE_URL`     | `--ranger`        | URL written into Secrets as `RANGER_URL` (apps may reach Ranger through a different name than the operator). |
+| `--namespaces` / `RANGER_OPERATOR_NAMESPACES`           | own namespace     | Comma-separated namespaces to watch, or `*`.                                                                 |
+| `--leader-elect` / `RANGER_OPERATOR_LEADER_ELECT`       | `true`            | Take a Lease before working.                                                                                 |
+| `--lease-name` / `RANGER_OPERATOR_LEASE_NAME`           | `ranger-operator` | The Lease's name.                                                                                            |
+| `--lease-namespace` / `POD_NAMESPACE`                   | required          | The operator's own namespace (the Lease; the default watch).                                                 |
+| `--resync-interval` / `RANGER_OPERATOR_RESYNC_INTERVAL` | `30s`             | How often each CR is compared with Ranger.                                                                   |
+| `--workers` / `RANGER_OPERATOR_WORKERS`                 | `4`               | Concurrent reconciles (never two for one CR).                                                                |
+| `--allow-job-namespace-override`                        | `false`           | Honor `spec.jobNamespace` (Decision 3).                                                                      |
+| `--admin-addr` / `RANGER_OPERATOR_ADMIN_ADDR`           | `:9005`           | `/healthz`, `/readyz` (informers synced, leading or standing by), `/metrics`.                                |
+| `--kubeconfig` / `RANGER_KUBECONFIG`                    | in-cluster        | Development only; `$KUBECONFIG` is ignored, as for the server.                                               |
 
 ## Testing
 
@@ -577,9 +590,45 @@ in the build) for no gain over decoding unstructured objects.
   `e2e/kubernetes`, `RANGER_E2E_K3D=1`; CI in `build-images.yml` beside the
   membership test): the chart with `operator.enabled` and
   `kubernetesMembership.enabled`; a `RangerJob` with `membershipSource:
-  kubernetes` over the `examples/envoy` backend and credentials for `routing`
+kubernetes` over the `examples/envoy` backend and credentials for `routing`
   and `proxy`; asserts the job exists with the spec, the Secrets exist and
   their keys authenticate (`GetAssignment`), status goes Ready with live tasks,
   an out-of-band `UpdateJob` is reverted, a spec edit propagates, an immutable
   field edit is refused at admission, rotation re-mints, and deleting the CR
   deletes the job and revokes the keys (the old key is rejected).
+
+## Implementation notes
+
+Decisions refined while building it; each is reflected in the code and its
+tests.
+
+- **Refusals while deleting are retried.** A refusal (for example a server
+  error classified `InvalidArgument`) during finalization keeps the finalizer
+  and backs off: a deleted `RangerJob` has no spec edit to wait for.
+- **Conflicts retry at once.** A stale `resourceVersion`, an object that
+  vanished mid-reconcile, or a `CreateJob` that finds the job created
+  concurrently (`AlreadyExists`, then re-read and judged by the ownership
+  rules) requeue after 200 ms without backoff.
+- **Rotation is recorded once every credential was examined.** A credential
+  that is refused (a foreign Secret) does not make the others re-mint on every
+  resync; while any credential is refused, the orphan sweep and the cleanup of
+  removed credentials are skipped, since they would judge keys by Secrets that
+  reconcile could not fully read.
+- **A Secret missing from the cache is read from the API server before
+  minting**, so the informer's lag behind the operator's own writes never costs
+  a key.
+- **Lost status degrades safely.** Status is a report, not the ledger. If it
+  is lost (an etcd restore, a hand edit), retiring keys lose their grace and
+  are revoked by the orphan sweep, and a set rotate annotation rotates once
+  more: both err toward fewer valid keys.
+- **Leadership loss exits the process** (`ranger operator` returns an error
+  and Kubernetes restarts it as a follower); a graceful stop releases the
+  Lease so the other replica takes over at once. The chart refuses more than
+  one replica without leader election.
+- **`GetJobStatus` returns `Job.labels`.** It reads the job through the
+  store, not the generated CRUD path, and dropped them at first; the k3d
+  end-to-end test caught it (the second reconcile saw an unowned job).
+- **Measured weight** (release flags, `-trimpath -ldflags='-s -w'`):
+  55.1 MB → 58.0 MB, +2.9 MB (+5.3%) for the operator, its dynamic client,
+  informers, work queue and leader election, against +19.5 MB for forge's
+  controller-runtime scaffold before any CRD.

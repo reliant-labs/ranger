@@ -61,6 +61,89 @@ A job then names the Service to watch:
 
 **Security.** A watched namespace's EndpointSlices decide which addresses a job routes to, so whoever may create EndpointSlices there is inside the trust boundary. Ranger reads only slices labelled `endpointslice.kubernetes.io/managed-by=endpointslice-controller.k8s.io` (Kubernetes' own controller, as kube-proxy does), so a slice that merely names the Service is ignored. Kubernetes' default roles grant `create` on `endpointslices` to no ordinary user; keep it that way in watched namespaces. If another controller (a mesh, a multi-cluster importer) produces the Service's slices, name it in `membership_source_params.managed_by`, or set `"*"` to read slices whatever manages them.
 
+## The operator (`RangerJob`)
+
+Instead of creating jobs and keys with the API, a platform team can declare a job next to the application, in its Helm chart or GitOps repository, as a `RangerJob` resource. `ranger operator` creates the Ranger job, keeps it equal to the resource (a change made through the API is reverted at the next resync), and writes job-scoped API keys to Secrets the application takes with `envFrom`. The design, with the alternatives it rejected, is in [Kubernetes operator](design/operator.md).
+
+**Install.** The operator authenticates to Ranger with an **admin** key, minted once with database access (it can mint only scoped `dataplane`, `routing` and `proxy` keys itself, never an admin key):
+
+```sh
+kubectl -n ranger create secret generic ranger-operator-key \
+  --from-literal=RANGER_API_KEY="$(kubectl -n ranger exec deploy/ranger-ranger -- \
+    /app/ranger apikey create --name operator --role admin)"
+
+helm upgrade --install ranger ./charts/ranger -n ranger --reuse-values \
+  --set kubernetesMembership.enabled=true --set 'kubernetesMembership.namespaces={shop}' \
+  --set operator.enabled=true --set operator.apiKey.existingSecret=ranger-operator-key \
+  --set 'operator.namespaces={shop}'
+```
+
+The chart installs the `RangerJob` CRD from `charts/ranger/crds/` and runs two operator replicas, one of which holds a Lease and works. `operator.namespaces` (default: the release namespace) are the namespaces whose `RangerJob`s are reconciled; `operator.clusterWide=true` watches every namespace instead. Other values: `operator.rangerURL` (default: this release's Service), `operator.advertiseURL` (the URL written into Secrets, when applications reach Ranger by another name), `operator.resyncInterval` (default `30s`), `operator.workers`, `operator.allowJobNamespaceOverride`, `operator.leaderElect`.
+
+**Declare a job.** A complete example, routed by Envoy and `ranger extproc` with no code in the application:
+
+```yaml
+apiVersion: ranger.reliantlabs.io/v1alpha1
+kind: RangerJob
+metadata:
+  name: cart
+  namespace: shop
+spec:
+  membershipSource: kubernetes # the ready Pods of Service shop/cart are the tasks
+  membershipSourceParams:
+    port: http
+  loadSource: router # load measured by ranger extproc
+  rebalanceInterval: 30s
+  credentials:
+    - role: proxy # for ranger extproc: read assignments, report load
+      secretName: cart-ranger-proxy
+  # deletionPolicy: Delete (default) deletes the Ranger job with this resource
+```
+
+```sh
+kubectl -n shop get rangerjob cart
+# NAME   JOB    READY   SYNCED   GENERATION   LIVE   IMBALANCE   AGE
+# cart   cart   True    True     4            3      1.02        2m
+```
+
+The Ranger job is `shop/cart` (the resource's namespace and name; `spec.jobName` overrides the name). The `kubernetes` membership source always watches a Service in the resource's own namespace, named by `membershipSourceParams.service` (default: the resource's name). Every other field mirrors the job spec in camelCase, with durations as strings (`taskTTL: 15s`); unset fields take the server's defaults. `consistency`, `leaseDuration` and `hash` are fixed when the job is created and cannot be changed on the resource.
+
+Each credential's Secret holds `RANGER_API_KEY`, `RANGER_URL`, `RANGER_NAMESPACE` and `RANGER_JOB`, so the extproc container needs only:
+
+```yaml
+containers:
+  - name: extproc
+    image: ghcr.io/reliant-labs/ranger:v0.4.0
+    args: [extproc, --routes, /etc/ranger/routes.yaml]
+    envFrom:
+      - secretRef:
+          name: cart-ranger-proxy
+```
+
+[examples/kubernetes](../examples/kubernetes) has the full manifests (route table, extproc Deployment and Service, Envoy).
+
+**Credentials.** Roles are `dataplane` (servers that heartbeat: a Rangelet or `ranger sidecar`), `routing` (read-only routers) and `proxy` (routers that report load). Each key is scoped to the job and named `rangerjob/<resource uid>/<secretName>` in `ranger apikey list`. A deleted Secret, or a key revoked with `ranger apikey revoke`, is re-minted within seconds; a Secret that exists and was not created by this resource is never overwritten (`CredentialConflict`). To rotate every key, change an annotation:
+
+```sh
+kubectl -n shop annotate rangerjob cart ranger.reliantlabs.io/rotate="$(date +%s)" --overwrite
+```
+
+The old keys are revoked at once, or after `spec.credentialRotationGrace` (for example `10m`, long enough for `kubectl rollout restart`, since Pods read `envFrom` only when they start).
+
+**Ownership and deletion.** Jobs the operator creates carry the label `ranger.reliantlabs.io/owner-uid` (the resource's UID). A job of the same name that already exists and is not owned is refused (`AdoptionRefused`) unless the resource is annotated `ranger.reliantlabs.io/adopt: "true"`; a job another resource owns is never touched (`OwnedElsewhere`). Deleting the resource deletes the job (`deletionPolicy: Delete`; its tasks rejoin a recreated job at once, and routers keep their last assignment meanwhile) or releases it, unlabelled and still running (`Retain`), and revokes its keys either way; the Secrets are garbage-collected with the resource. While Ranger is unreachable a deleted resource waits in `Terminating`. If the control plane is gone for good, remove the finalizer (`kubectl patch rangerjob cart --type=merge -p '{"metadata":{"finalizers":null}}'`) and revoke its keys by hand.
+
+**Status.** `Synced` says whether the job and every credential match the spec; when it is `False` its reason says why: `RangerUnavailable`, `Unauthorized` (the operator's key was refused), `InvalidSpec`, `Rejected` (the server refused the spec), `FixedFieldConflict`, `AdoptionRefused`, `OwnedElsewhere`, `CredentialConflict`. `Ready` is `True` once the job is synced, has an assignment and has live tasks. Out-of-band changes reverted are reported as `DriftReverted` events. The operator's admin port (9005) serves `/healthz`, `/readyz` and `/metrics` (`ranger_operator_*`).
+
+**Upgrading the CRD.** Helm installs `crds/` on the first install and **never upgrades or deletes it**: deleting the CRD would delete every `RangerJob` and, with the default policy, every job. When a release notes a CRD change, apply it before upgrading the chart:
+
+```sh
+kubectl apply --server-side -f charts/ranger/crds/
+```
+
+**RBAC.** In each watched namespace: `rangerjobs` get, list, watch, update, patch (and `rangerjobs/status`, `rangerjobs/finalizers`), `secrets` get, list, watch, create, update, delete, and `events` create, patch; a Lease in the release namespace. Kubernetes cannot narrow Secret access by label, so the operator can read every Secret in the namespaces it watches; anyone who may create `RangerJob`s there may obtain keys for that namespace's jobs. See [SECURITY.md](../SECURITY.md#kubernetes-operator-ranger-operator).
+
+`scripts/test-operator-k3d.sh` (`RANGER_E2E_K3D=1 go test -tags e2e ./e2e/kubernetes/...`) tests all of this on a disposable k3d cluster.
+
 ## Availability and upgrades
 
 Two control-plane replicas are the default. They share Postgres, and one holds the assignment lease for each job. Readiness gates traffic; rolling updates keep available pods serving, and a disruption budget allows at most one voluntary eviction at a time. Kubernetes tries to spread replicas across nodes, but a single-node cluster does not test node-level availability. Postgres availability remains your responsibility. Ranger tracks application tasks by heartbeat by default; [Kubernetes membership](#kubernetes-membership) is an opt-in alternative that watches a Service's EndpointSlices instead.
