@@ -88,6 +88,10 @@ spec:
                     (!has(self.jobName) || self.jobName == oldSelf.jobName)
                   message: jobName is immutable
                 - rule: >-
+                    has(self.operatorInstance) == has(oldSelf.operatorInstance) &&
+                    (!has(self.operatorInstance) || self.operatorInstance == oldSelf.operatorInstance)
+                  message: operatorInstance is immutable
+                - rule: >-
                     has(self.jobNamespace) == has(oldSelf.jobNamespace) &&
                     (!has(self.jobNamespace) || self.jobNamespace == oldSelf.jobNamespace)
                   message: jobNamespace is immutable
@@ -116,6 +120,16 @@ spec:
                     (has(self.consistency) && self.consistency == 'LEASED')
                   message: leaseDuration needs consistency LEASED
               properties:
+                operatorInstance:
+                  type: string
+                  description: >-
+                    The operator instance (ranger operator --instance) that
+                    reconciles this RangerJob. Unset: the first instance that
+                    allows claiming unassigned RangerJobs claims it.
+                    Immutable.
+                  minLength: 1
+                  maxLength: 40
+                  pattern: "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
                 jobName:
                   type: string
                   description: >-

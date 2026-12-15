@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -61,6 +62,10 @@ func (r *Reconciler) reconcile(ctx context.Context, namespace, name string) (Res
 		r.d.Logger.ErrorContext(ctx, "RangerJob cannot be decoded", "namespace", namespace, "name", name, "error", err)
 		return Result{}, metrics.OperatorRefused, nil
 	}
+	adm := r.admit(rj)
+	if adm == admitIgnore {
+		return Result{}, outcomeIgnored, nil
+	}
 	run := &run{
 		r:      r,
 		log:    r.d.Logger.With("namespace", namespace, "name", name),
@@ -70,26 +75,113 @@ func (r *Reconciler) reconcile(ctx context.Context, namespace, name string) (Res
 		orig:   copyStatus(rj.Status),
 		status: copyStatus(rj.Status),
 	}
+	if adm == admitClaim {
+		if err := run.claim(ctx); err != nil {
+			// Nothing is reported on a RangerJob this instance does not hold
+			// yet: if another instance wins the claim, the status is theirs.
+			var tr *transientError
+			if errors.As(err, &tr) && tr.conflict {
+				return Result{RequeueAfter: conflictRequeue}, outcomeIgnored, nil
+			}
+			return Result{}, metrics.OperatorError, err
+		}
+	}
 	if rj.DeletionTimestamp != nil {
 		return run.conclude(ctx, asTransient(run.finalize(ctx)), true)
 	}
 	return run.conclude(ctx, run.sync(ctx), false)
 }
 
-// sync is the main flow of Decision 6: validate, finalizer, job, drift,
-// credentials, status.
+// outcomeIgnored is the outcome of a reconcile of a RangerJob that another
+// operator instance owns: not counted, since this instance did no work.
+const outcomeIgnored = ""
+
+// admission is what this operator instance does with a RangerJob (M4).
+type admission int
+
+const (
+	// admitIgnore: the RangerJob is another instance's, or unassigned and
+	// this instance does not claim. Nothing is read from Ranger or written to
+	// Kubernetes, not even status.
+	admitIgnore admission = iota
+	// admitOwned: this instance's finalizer is on it.
+	admitOwned
+	// admitClaim: unclaimed and this instance may claim it.
+	admitClaim
+)
+
+// admit decides whether this instance reconciles rj. The finalizer is the
+// claim: `ranger.reliantlabs.io/finalizer.<instance>`, added with a write
+// conditional on the resourceVersion, so of two instances racing for one
+// RangerJob exactly one wins (docs/design/operator.md, M4). A RangerJob that
+// carries another instance's finalizer is theirs whatever its spec says, and
+// one being deleted without ours has nothing for us to clean up.
+func (r *Reconciler) admit(rj *v1alpha1.RangerJob) admission {
+	if slices.Contains(rj.Finalizers, v1alpha1.Finalizer(r.d.Instance)) {
+		return admitOwned
+	}
+	for _, f := range rj.Finalizers {
+		if strings.HasPrefix(f, v1alpha1.FinalizerPrefix) {
+			return admitIgnore
+		}
+	}
+	if rj.DeletionTimestamp != nil {
+		return admitIgnore
+	}
+	switch rj.Spec.OperatorInstance {
+	case r.d.Instance:
+		return admitClaim
+	case "":
+		if r.d.ClaimUnassigned {
+			return admitClaim
+		}
+	}
+	return admitIgnore
+}
+
+// claim adds this instance's finalizer and records the instance in an
+// annotation, in one write conditional on the resourceVersion read. It runs
+// before the spec is validated: an invalid RangerJob nobody claimed would
+// otherwise have its status rewritten by every instance in turn. And it runs
+// before anything is created in Ranger, so a RangerJob deleted at any point
+// after this still gets its job and keys cleaned up.
+func (run *run) claim(ctx context.Context) error {
+	obj := run.cur.DeepCopy()
+	obj.SetFinalizers(append(obj.GetFinalizers(), v1alpha1.Finalizer(run.instance())))
+	ann := obj.GetAnnotations()
+	if ann == nil {
+		ann = map[string]string{}
+	}
+	ann[v1alpha1.AnnotationOperatorInstance] = run.instance()
+	obj.SetAnnotations(ann)
+	ctx, cancel := context.WithTimeout(ctx, kubeCallTimeout)
+	defer cancel()
+	updated, err := run.crs().Update(ctx, obj, metav1.UpdateOptions{})
+	if err != nil {
+		return kubeFailure("claim the RangerJob", err)
+	}
+	run.cur = updated
+	rj, err := v1alpha1.FromUnstructured(updated)
+	if err != nil {
+		return err
+	}
+	run.rj = rj
+	return nil
+}
+
+// sync is the main flow of Decision 6: validate, job, drift, credentials,
+// status. The finalizer is already in place (claim).
 func (run *run) sync(ctx context.Context) error {
 	d, err := run.rj.Desired(run.r.options())
 	if err != nil {
+		var pv *v1alpha1.PolicyViolationError
+		if errors.As(err, &pv) {
+			return &refusal{reason: v1alpha1.ReasonPolicyViolation, message: err.Error()}
+		}
 		return &refusal{reason: v1alpha1.ReasonInvalidSpec, message: err.Error()}
 	}
 	run.desired = d
 
-	// The finalizer goes in before anything exists in Ranger, so a RangerJob
-	// deleted at any point after this still gets its job and keys cleaned up.
-	if err := run.ensureFinalizer(ctx); err != nil {
-		return err
-	}
 	if err := run.syncJob(ctx); err != nil {
 		return err
 	}
@@ -97,8 +189,11 @@ func (run *run) sync(ctx context.Context) error {
 }
 
 func (r *Reconciler) options() v1alpha1.Options {
-	return v1alpha1.Options{AllowJobNamespaceOverride: r.d.AllowJobNamespaceOverride}
+	return v1alpha1.Options{AllowJobNamespaceOverride: r.d.AllowJobNamespaceOverride, Policy: r.d.Policy, Instance: r.d.Instance}
 }
+
+// instance is this operator's instance name (M4).
+func (run *run) instance() string { return run.r.d.Instance }
 
 func (r *Reconciler) resync() time.Duration {
 	if r.d.ResyncInterval > 0 {
@@ -182,25 +277,9 @@ func (run *run) secrets() dynamic.ResourceInterface {
 	return run.r.d.Dynamic.Resource(secretsGVR).Namespace(run.rj.Namespace)
 }
 
-func (run *run) ensureFinalizer(ctx context.Context) error {
-	if slices.Contains(run.cur.GetFinalizers(), v1alpha1.Finalizer) {
-		return nil
-	}
-	obj := run.cur.DeepCopy()
-	obj.SetFinalizers(append(obj.GetFinalizers(), v1alpha1.Finalizer))
-	ctx, cancel := context.WithTimeout(ctx, kubeCallTimeout)
-	defer cancel()
-	updated, err := run.crs().Update(ctx, obj, metav1.UpdateOptions{})
-	if err != nil {
-		return kubeFailure("add finalizer", err)
-	}
-	run.cur = updated
-	return nil
-}
-
 func (run *run) removeFinalizer(ctx context.Context) error {
 	obj := run.cur.DeepCopy()
-	obj.SetFinalizers(slices.DeleteFunc(slices.Clone(obj.GetFinalizers()), func(f string) bool { return f == v1alpha1.Finalizer }))
+	obj.SetFinalizers(slices.DeleteFunc(slices.Clone(obj.GetFinalizers()), func(f string) bool { return f == v1alpha1.Finalizer(run.instance()) }))
 	ctx, cancel := context.WithTimeout(ctx, kubeCallTimeout)
 	defer cancel()
 	if _, err := run.crs().Update(ctx, obj, metav1.UpdateOptions{}); err != nil && !apierrors.IsNotFound(err) {

@@ -25,7 +25,7 @@ var ownerLabelKeys = []string{
 	v1alpha1.JobLabelManagedBy,
 	v1alpha1.JobLabelOwnerUID,
 	v1alpha1.JobLabelOwnerNamespace,
-	v1alpha1.JobLabelOwnerName,
+	v1alpha1.LabelOperatorInstance,
 }
 
 // jobRef names the Ranger job. The namespace is sent as the RangerJob mapped
@@ -65,30 +65,19 @@ func (run *run) syncJob(ctx context.Context) error {
 
 	adopting := false
 	if !created {
-		owner, hasOwner := resp.GetJob().GetLabels()[v1alpha1.JobLabelOwnerUID]
-		switch {
-		case hasOwner && owner == string(run.rj.UID):
-		case hasOwner && owner != "":
-			return &refusal{reason: v1alpha1.ReasonOwnedElsewhere, message: fmt.Sprintf(
-				"Ranger job %s/%s is owned by another RangerJob (%s/%s, uid %s); it must release the job first",
-				run.desired.Namespace, run.desired.Name,
-				resp.GetJob().GetLabels()[v1alpha1.JobLabelOwnerNamespace], resp.GetJob().GetLabels()[v1alpha1.JobLabelOwnerName], owner)}
-		case run.rj.Annotations[v1alpha1.AnnotationAdopt] == "true":
-			adopting = true
-		default:
-			return &refusal{reason: v1alpha1.ReasonAdoptionRefused, message: fmt.Sprintf(
-				"Ranger job %s/%s already exists and no RangerJob owns it; annotate this RangerJob with %s=\"true\" to take it over (it is then rewritten to this spec)",
-				run.desired.Namespace, run.desired.Name, v1alpha1.AnnotationAdopt)}
+		adopting, err = run.checkOwnership(ctx, resp.GetJob())
+		if err != nil {
+			return err
 		}
 	}
 
 	if !created {
-		want, drift, err := run.drift(resp.GetJob())
+		want, drift, err := run.drift(resp.GetJob(), adopting)
 		if err != nil {
 			return err
 		}
 		if len(drift) > 0 {
-			if err := run.updateJob(ctx, resp.GetJob(), want); err != nil {
+			if err := run.updateJob(ctx, resp.GetJob(), want, run.writePrecondition(adopting)); err != nil {
 				return err
 			}
 			switch {
@@ -148,10 +137,9 @@ func (run *run) createJob(ctx context.Context) (resp *jobsv1.GetJobStatusRespons
 // updateJob writes the spec, description and labels back (update mask
 // spec, description, labels). Only those: the job's identity is never
 // changed.
-func (run *run) updateJob(ctx context.Context, stored *jobsv1.Job, want *wantedJob) error {
-	ctx, cancel := rangerCtx(ctx)
-	defer cancel()
-	_, err := run.r.d.Jobs.UpdateJob(ctx, &jobsv1.UpdateJobRequest{
+func (run *run) updateJob(ctx context.Context, stored *jobsv1.Job, want *wantedJob, expected map[string]string) error {
+	uctx, cancel := rangerCtx(ctx)
+	_, err := run.r.d.Jobs.UpdateJob(uctx, &jobsv1.UpdateJobRequest{
 		Job: &jobsv1.Job{
 			Id:          stored.GetId(),
 			Namespace:   stored.GetNamespace(),
@@ -160,12 +148,94 @@ func (run *run) updateJob(ctx context.Context, stored *jobsv1.Job, want *wantedJ
 			Spec:        want.spec,
 			Labels:      want.labels,
 		},
-		UpdateMask: fieldMask("spec", "description", "labels"),
+		UpdateMask:     fieldMask("spec", "description", "labels"),
+		ExpectedLabels: expected,
 	})
+	cancel()
 	if err != nil {
-		return rangerFailure("updating the Ranger job", err)
+		return run.jobWriteFailure(ctx, "updating the Ranger job", err, expected)
 	}
 	return nil
+}
+
+// errOwnershipLost marks a job write that the server refused because the job's
+// labels no longer say it is ours (M2a).
+var errOwnershipLost = errors.New("the Ranger job's ownership changed since it was read")
+
+// writePrecondition is the expected_labels of a job write: the job must still
+// be this RangerJob's (owner-uid). An adoption instead needs the job to be
+// unowned and still consenting to this RangerJob (M1).
+func (run *run) writePrecondition(adopting bool) map[string]string {
+	if adopting {
+		return map[string]string{v1alpha1.JobLabelOwnerUID: "", v1alpha1.JobLabelAdoptableBy: string(run.rj.UID)}
+	}
+	return map[string]string{v1alpha1.JobLabelOwnerUID: string(run.rj.UID)}
+}
+
+// jobWriteFailure classifies a failed UpdateJob or DeleteJob. FailedPrecondition
+// is ambiguous: the labels changed (ownership lost) or the server refused the
+// content. The job is read again to tell them apart, rather than guessing from
+// the message: a lost precondition is a conflict (re-read at once), a refused
+// spec is a refusal.
+func (run *run) jobWriteFailure(ctx context.Context, op string, err error, expected map[string]string) error {
+	if !isCode(err, connect.CodeFailedPrecondition) {
+		return rangerFailure(op, err)
+	}
+	resp, gerr := run.getJobStatus(ctx)
+	if gerr != nil {
+		return gerr
+	}
+	if resp == nil || !labelsMatch(resp.GetJob().GetLabels(), expected) {
+		return &transientError{reason: reasonReconcileError, op: op, err: errOwnershipLost, conflict: true}
+	}
+	return rangerFailure(op, err)
+}
+
+// labelsMatch reports whether labels satisfy a precondition: each expected
+// label has the given value, "" meaning absent.
+func labelsMatch(labels, expected map[string]string) bool {
+	for k, v := range expected {
+		have, ok := labels[k]
+		if (v == "" && ok) || (v != "" && (!ok || have != v)) {
+			return false
+		}
+	}
+	return true
+}
+
+// checkOwnership applies the ownership rules of Decision 3 and M1 to an
+// existing job: ours, or adoptable (the RangerJob asks by annotation and the
+// job consents by label), or refused. A refusal also revokes the keys this
+// RangerJob holds for that job: a key must not outlive the ownership it was
+// minted under (M2a).
+func (run *run) checkOwnership(ctx context.Context, job *jobsv1.Job) (adopting bool, err error) {
+	uid := string(run.rj.UID)
+	owner := job.GetLabels()[v1alpha1.JobLabelOwnerUID]
+	switch {
+	case owner == uid:
+		return false, nil
+	case owner != "":
+		if err := run.revokeKeysOfJob(ctx, job.GetId()); err != nil {
+			return false, err
+		}
+		return false, &refusal{reason: v1alpha1.ReasonOwnedElsewhere, message: fmt.Sprintf(
+			"Ranger job %s/%s is owned by another RangerJob (namespace %s, uid %s); it must release the job first",
+			run.desired.Namespace, run.desired.Name, job.GetLabels()[v1alpha1.JobLabelOwnerNamespace], owner)}
+	}
+	asked := run.rj.Annotations[v1alpha1.AnnotationAdopt] == "true"
+	consented := job.GetLabels()[v1alpha1.JobLabelAdoptableBy] == uid
+	if asked && consented {
+		return true, nil
+	}
+	if err := run.revokeKeysOfJob(ctx, job.GetId()); err != nil {
+		return false, err
+	}
+	// Both sides are named whichever is missing, so one message says how to
+	// finish the job.
+	return false, &refusal{reason: v1alpha1.ReasonAdoptionRefused, message: fmt.Sprintf(
+		"Ranger job %s/%s already exists and no RangerJob owns it; adopting it (it is then rewritten to this spec) needs this RangerJob annotated %s=\"true\" (%s) and a Ranger admin to run `ranger job allow-adoption %s/%s --rangerjob-uid %s` (%s)",
+		run.desired.Namespace, run.desired.Name, v1alpha1.AnnotationAdopt, have(asked),
+		run.desired.Namespace, run.desired.Name, uid, have(consented))}
 }
 
 // wantedJob is what the stored job should become.
@@ -180,7 +250,7 @@ type wantedJob struct {
 // ("spec", "description", "labels"). It refuses (FixedFieldConflict) a
 // difference in a field Ranger fixes at creation instead of attempting a
 // write the server would refuse.
-func (run *run) drift(stored *jobsv1.Job) (*wantedJob, []string, error) {
+func (run *run) drift(stored *jobsv1.Job, adopting bool) (*wantedJob, []string, error) {
 	d := run.desired
 	want := proto.Clone(d.Spec).(*jobsv1.JobSpec)
 	have := stored.GetSpec()
@@ -210,6 +280,9 @@ func (run *run) drift(stored *jobsv1.Job) (*wantedJob, []string, error) {
 		labels = map[string]string{}
 	}
 	maps.Copy(labels, d.Labels)
+	// The consent label is spent by an adoption, and has no meaning on a job
+	// that is already ours.
+	delete(labels, v1alpha1.JobLabelAdoptableBy)
 
 	var drift []string
 	if !specsEqual(have, want) {
@@ -218,8 +291,8 @@ func (run *run) drift(stored *jobsv1.Job) (*wantedJob, []string, error) {
 	if stored.GetDescription() != d.Description {
 		drift = append(drift, "description")
 	}
-	for _, k := range ownerLabelKeys {
-		if stored.GetLabels()[k] != d.Labels[k] {
+	for _, k := range append([]string{v1alpha1.JobLabelAdoptableBy}, ownerLabelKeys...) {
+		if stored.GetLabels()[k] != labels[k] {
 			drift = append(drift, "labels")
 			break
 		}
@@ -301,3 +374,11 @@ func (run *run) ownsJob(job *jobsv1.Job) bool {
 }
 
 func fieldMask(paths ...string) *fieldmaskpb.FieldMask { return &fieldmaskpb.FieldMask{Paths: paths} }
+
+// have words a consent that is given or still missing.
+func have(ok bool) string {
+	if ok {
+		return "done"
+	}
+	return "missing"
+}

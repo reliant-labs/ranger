@@ -8,6 +8,7 @@ import (
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/validation"
 
 	sharedv1 "github.com/reliant-labs/ranger/gen/shared/v1"
 )
@@ -23,7 +24,7 @@ func base(edit func(*RangerJob)) *RangerJob {
 }
 
 func TestDesiredDefaultsAndIdentity(t *testing.T) {
-	d, err := base(nil).Desired(Options{})
+	d, err := base(nil).Desired(Options{Instance: "default"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -35,9 +36,9 @@ func TestDesiredDefaultsAndIdentity(t *testing.T) {
 		t.Errorf("unset fields must stay unset: %v", d.Spec)
 	}
 	want := map[string]string{
-		JobLabelManagedBy: ManagedBy, JobLabelOwnerUID: "uid-1", JobLabelOwnerNamespace: "shop", JobLabelOwnerName: "cart",
+		JobLabelManagedBy: ManagedBy, JobLabelOwnerUID: "uid-1", JobLabelOwnerNamespace: "shop", LabelOperatorInstance: "default",
 	}
-	if len(d.Labels) != 4 {
+	if _, ok := d.Labels["ranger.reliantlabs.io/owner-name"]; ok || len(d.Labels) != 4 {
 		t.Errorf("labels = %v", d.Labels)
 	}
 	for k, v := range want {
@@ -158,7 +159,7 @@ func TestDesiredJobIdentityOverrides(t *testing.T) {
 		t.Error("a dotted metadata.name was accepted without jobName")
 	}
 	d, err = base(func(rj *RangerJob) { rj.Name = "cart.v2"; rj.Spec.JobName = "cart-v2" }).Desired(Options{})
-	if err != nil || d.Name != "cart-v2" || d.Labels[JobLabelOwnerName] != "cart.v2" {
+	if err != nil || d.Name != "cart-v2" || d.Labels[JobLabelOwnerUID] != "uid-1" {
 		t.Errorf("jobName rescue: %+v, %v", d, err)
 	}
 }
@@ -212,9 +213,6 @@ func TestDesiredValidation(t *testing.T) {
 				rj.Spec.Credentials = append(rj.Spec.Credentials, Credential{Role: "proxy", SecretName: "s" + string(rune('a'+i))})
 			}
 		}, Options{}, "at most 8"},
-		{"key name too long", func(rj *RangerJob) {
-			rj.Spec.Credentials = []Credential{{Role: "proxy", SecretName: strings.Repeat("a", 240)}}
-		}, Options{}, "too long"},
 		{"description too long", func(rj *RangerJob) { rj.Spec.Description = strings.Repeat("x", 1025) }, Options{}, "description"},
 		{"param value structpb cannot hold", func(rj *RangerJob) { rj.Spec.BalancerParams = map[string]any{"x": math.Inf(1)} }, Options{}, "balancerParams"},
 		{"param value of an unsupported type", func(rj *RangerJob) { rj.Spec.LoadSourceParams = map[string]any{"x": make(chan int)} }, Options{}, "loadSourceParams"},
@@ -268,7 +266,7 @@ func TestHelpers(t *testing.T) {
 	if s.GracePeriod() != 90*time.Second || s.EffectiveDeletionPolicy() != DeletionRetain {
 		t.Error("explicit values")
 	}
-	if KeyName("u", "s") != "rangerjob/u/s" || KeyNamePrefix("u") != "rangerjob/u/" {
+	if KeyName("i", "u", "s") != "rangerjob/i/u/s" || KeyNamePrefix("i", "u") != "rangerjob/i/u/" {
 		t.Error("key names")
 	}
 }
@@ -305,5 +303,91 @@ func TestUnstructuredRoundTrip(t *testing.T) {
 	bad.Object["spec"] = map[string]any{"minReplicas": "two"}
 	if _, err := FromUnstructured(bad); err == nil {
 		t.Error("a mistyped field decoded")
+	}
+}
+
+func TestKeyNamesFitTheAPILimit(t *testing.T) {
+	// The longest key name: a 40-character instance, a UUID and a 253-character
+	// Secret name. It must fit CreateAPIKeyRequest.name, so no spec can be
+	// refused for the length of its key name.
+	name := KeyName(strings.Repeat("i", MaxInstanceLen), "123e4567-e89b-12d3-a456-426614174000", strings.Repeat("s", 253))
+	if len(name) > MaxKeyNameLen {
+		t.Errorf("key name is %d characters, over %d", len(name), MaxKeyNameLen)
+	}
+}
+
+func TestOwnerLabelsAreValidKubernetesLabelsForAnyName(t *testing.T) {
+	rj := base(func(rj *RangerJob) { rj.Name = strings.Repeat("a", 253) })
+	rj.UID = "123e4567-e89b-12d3-a456-426614174000"
+	labels := OwnerLabels(rj, strings.Repeat("i", MaxInstanceLen))
+	if len(labels) != 4 {
+		t.Fatalf("labels = %v", labels)
+	}
+	for k, v := range labels {
+		if errs := validation.IsQualifiedName(k); len(errs) > 0 {
+			t.Errorf("key %q: %v", k, errs)
+		}
+		if errs := validation.IsValidLabelValue(v); len(errs) > 0 {
+			t.Errorf("%s=%q: %v", k, v, errs)
+		}
+	}
+}
+
+func TestDesiredPolicy(t *testing.T) {
+	policy := Policy{LoadSources: []string{"rangelet", "router", "none"}, MaxReplicas: 4, MinRebalanceInterval: 10 * time.Second, MinTaskTTL: 5 * time.Second}
+	for _, tc := range []struct {
+		name   string
+		edit   func(*RangerJob)
+		policy Policy
+		want   string // "" allowed
+	}{
+		{"defaults pass", nil, policy, ""},
+		{"zero policy allows anything", func(rj *RangerJob) { rj.Spec.LoadSource = "prometheus" }, Policy{}, ""},
+		{"prometheus refused", func(rj *RangerJob) { rj.Spec.LoadSource = "prometheus" }, policy, "spec.loadSource"},
+		{"unset loadSource is rangelet", nil, Policy{LoadSources: []string{"router"}}, "rangelet"},
+		{"unset loadSource passes when rangelet is listed", nil, Policy{LoadSources: []string{"rangelet"}}, ""},
+		{"at the replica limit", func(rj *RangerJob) { rj.Spec.MaxReplicas = ptr(int32(4)) }, policy, ""},
+		{"above the replica limit", func(rj *RangerJob) { rj.Spec.MaxReplicas = ptr(int32(5)) }, policy, "spec.maxReplicas"},
+		{"rebalance at the minimum", func(rj *RangerJob) { rj.Spec.RebalanceInterval = "10s" }, policy, ""},
+		{"rebalance below the minimum", func(rj *RangerJob) { rj.Spec.RebalanceInterval = "9s" }, policy, "spec.rebalanceInterval"},
+		{"task ttl below the minimum", func(rj *RangerJob) { rj.Spec.TaskTTL = "4s" }, policy, "spec.taskTTL"},
+		{"every violation is listed", func(rj *RangerJob) { rj.Spec.LoadSource, rj.Spec.TaskTTL = "prometheus", "1s" }, policy, "spec.taskTTL"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := base(tc.edit).Desired(Options{Policy: tc.policy})
+			if tc.want == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			var pv *PolicyViolationError
+			if !errors.As(err, &pv) {
+				t.Fatalf("err = %v, want *PolicyViolationError", err)
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("err = %q, want %q named", err, tc.want)
+			}
+		})
+	}
+	// An invalid spec is InvalidSpec even under a policy: the two are distinct.
+	_, err := base(func(rj *RangerJob) { rj.Spec.TaskTTL = "soon" }).Desired(Options{Policy: policy})
+	var inv *InvalidSpecError
+	if !errors.As(err, &inv) {
+		t.Errorf("err = %v, want *InvalidSpecError", err)
+	}
+}
+
+func TestDesiredOperatorInstance(t *testing.T) {
+	if _, err := base(func(rj *RangerJob) { rj.Spec.OperatorInstance = "blue-1" }).Desired(Options{}); err != nil {
+		t.Errorf("a DNS label: %v", err)
+	}
+	for _, bad := range []string{"Blue", "a_b", "-x", strings.Repeat("i", MaxInstanceLen+1)} {
+		if _, err := base(func(rj *RangerJob) { rj.Spec.OperatorInstance = bad }).Desired(Options{}); err == nil {
+			t.Errorf("operatorInstance %q accepted", bad)
+		}
+	}
+	if (Options{}).InstanceName() != DefaultInstance || (Options{Instance: "x"}).InstanceName() != "x" {
+		t.Error("InstanceName")
 	}
 }

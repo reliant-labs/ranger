@@ -94,7 +94,7 @@ func TestFinalizeLeavesAJobOwnedElsewhereAlone(t *testing.T) {
 	other := map[string]string{v1alpha1.JobLabelOwnerUID: "someone-else", v1alpha1.JobLabelManagedBy: "ranger-operator"}
 	job := e.ranger.seedJob(testNS, testName, nil, other)
 	rj := cartJob(nil)
-	rj.Finalizers = []string{v1alpha1.Finalizer}
+	rj.Finalizers = []string{v1alpha1.Finalizer(testInstance)}
 	e.addRJ(rj)
 	// Keys this CR minted earlier stay revocable by name.
 	prefix := e.ranger.addKey(testKeyName, apikeysv1.APIKeyRole_API_KEY_ROLE_PROXY, job.Id, e.clock.Now().Add(-time.Hour))

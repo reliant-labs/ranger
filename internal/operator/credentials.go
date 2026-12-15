@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/reliant-labs/forge/pkg/apikey"
+	"google.golang.org/protobuf/types/known/timestamppb"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -20,7 +21,6 @@ import (
 	connect "connectrpc.com/connect/v2"
 
 	apikeysv1 "github.com/reliant-labs/ranger/gen/services/apikeys/v1"
-	sharedv1 "github.com/reliant-labs/ranger/gen/shared/v1"
 	"github.com/reliant-labs/ranger/internal/metrics"
 	"github.com/reliant-labs/ranger/internal/operator/v1alpha1"
 )
@@ -28,8 +28,13 @@ import (
 // orphanGrace is how old a key must be before the orphan sweep may revoke it:
 // minting and writing the Secret are two steps, and a concurrent reconcile
 // (or a lagging replica) must never have its key revoked between them
-// (docs/design/operator.md, Decision 5).
+// (docs/design/operator.md, Decision 5). The sweep also abandons itself when
+// more than half of it has passed since it read the Secrets (M2b).
 const orphanGrace = 2 * time.Minute
+
+// keyPageSize is how many keys one ListAPIKeys call asks for: the API's
+// maximum. There is no cap on the total (H1): every page is walked.
+const keyPageSize = 1000
 
 // credState is what one reconcile knows about the CR's keys. Ranger's key list
 // is the ledger (Decision 5); this is its working copy for one reconcile.
@@ -37,118 +42,189 @@ type credState struct {
 	// keys are the CR's unrevoked keys by lookup prefix, as listed and then
 	// updated by this reconcile's mints and revocations.
 	keys map[string]*apikeysv1.APIKey
-	// held are the prefixes some Secret of this CR holds (or held at the start
-	// of this reconcile, or was just given): never orphans.
-	held map[string]bool
 	// jobID is the id of the Ranger job the keys must be scoped to.
 	jobID string
-	// rotating: the rotate annotation differs from status.observedRotation, so
-	// every credential is re-minted this reconcile.
-	rotating bool
-	grace    time.Duration
+	grace time.Duration
 	// seen are the credential statuses found or written this reconcile.
 	seen map[string]v1alpha1.CredentialStatus
 }
 
-// listKeys lists the CR's unrevoked keys: one call, found by name prefix.
-func (run *run) listKeys(ctx context.Context) ([]*apikeysv1.APIKey, error) {
-	prefix := v1alpha1.KeyNamePrefix(string(run.rj.UID))
-	ctx, cancel := rangerCtx(ctx)
-	defer cancel()
-	resp, err := run.r.d.APIKeys.ListAPIKeys(ctx, &apikeysv1.ListAPIKeysRequest{NamePrefix: &prefix})
-	if err != nil {
-		return nil, rangerFailure("listing the API keys", err)
-	}
-	var keys []*apikeysv1.APIKey
-	for _, k := range resp.GetApiKeys() {
-		// The server filters by name; checked again because everything we do
-		// with these keys is a revocation.
-		if k.GetRevokedAt() == nil && strings.HasPrefix(k.GetName(), prefix) {
-			keys = append(keys, k)
+// listKeyPages walks every page of the CR's keys (name prefix; unrevoked),
+// calling fn on each page. The pages are in keyset order, so what fn revokes
+// between pages cannot make a later page skip a key. fn may stop the walk by
+// returning an error.
+func (run *run) listKeyPages(ctx context.Context, fn func(page []*apikeysv1.APIKey) error) error {
+	prefix := v1alpha1.KeyNamePrefix(run.instance(), string(run.rj.UID))
+	token := ""
+	for {
+		lctx, cancel := rangerCtx(ctx)
+		resp, err := run.r.d.APIKeys.ListAPIKeys(lctx, &apikeysv1.ListAPIKeysRequest{NamePrefix: &prefix, PageSize: keyPageSize, PageToken: token})
+		cancel()
+		if err != nil {
+			return rangerFailure("listing the API keys", err)
+		}
+		var page []*apikeysv1.APIKey
+		for _, k := range resp.GetApiKeys() {
+			// The server filters by name; checked again because everything we do
+			// with these keys is a revocation.
+			if k.GetRevokedAt() == nil && strings.HasPrefix(k.GetName(), prefix) {
+				page = append(page, k)
+			}
+		}
+		if err := fn(page); err != nil {
+			return err
+		}
+		if token = resp.GetNextPageToken(); token == "" {
+			return nil
 		}
 	}
-	return keys, nil
 }
 
-// revoke revokes one key. A key that is already gone counts as revoked.
+// listKeys lists all of the CR's unrevoked keys, every page.
+func (run *run) listKeys(ctx context.Context) ([]*apikeysv1.APIKey, error) {
+	var keys []*apikeysv1.APIKey
+	err := run.listKeyPages(ctx, func(page []*apikeysv1.APIKey) error {
+		keys = append(keys, page...)
+		return nil
+	})
+	return keys, err
+}
+
+// revoke revokes one key now. A key that is already gone counts as revoked.
 func (run *run) revoke(ctx context.Context, cs *credState, prefix, reason string) error {
+	return run.revokeAt(ctx, cs, prefix, reason, nil)
+}
+
+// revokeAt revokes a key at a future time (L2): Ranger makes the key's expiry
+// the earlier of its own and at, so the key dies server-side whatever happens
+// to the operator. at nil revokes now.
+func (run *run) revokeAt(ctx context.Context, cs *credState, prefix, reason string, at *time.Time) error {
+	req := &apikeysv1.RevokeAPIKeyRequest{Prefix: prefix}
+	if at != nil {
+		req.At = timestamppb.New(*at)
+	}
 	rctx, cancel := rangerCtx(ctx)
 	defer cancel()
-	_, err := run.r.d.APIKeys.RevokeAPIKey(rctx, &apikeysv1.RevokeAPIKeyRequest{Prefix: prefix})
+	_, err := run.r.d.APIKeys.RevokeAPIKey(rctx, req)
 	if err != nil && !isCode(err, connect.CodeNotFound) {
 		return rangerFailure("revoking an API key", err)
 	}
 	if cs != nil {
-		delete(cs.keys, prefix)
+		if k := cs.keys[prefix]; k != nil && at != nil {
+			k.ExpiresAt = req.At
+		} else if at == nil {
+			delete(cs.keys, prefix)
+		}
 	}
-	metrics.RecordOperatorKeyRevoked(ctx, reason)
-	run.log.InfoContext(ctx, "API key revoked", "prefix", prefix, "reason", reason)
+	if at == nil {
+		metrics.RecordOperatorKeyRevoked(ctx, reason)
+	}
+	run.log.InfoContext(ctx, "API key revoked", "prefix", prefix, "reason", reason, "at", at)
 	return nil
 }
 
+// revokeKeysOfJob revokes every key of this RangerJob scoped to a job it does
+// not own (any more): a key must not outlive the ownership it was minted
+// under (M2a).
+func (run *run) revokeKeysOfJob(ctx context.Context, jobID string) error {
+	if jobID == "" {
+		return nil
+	}
+	return run.listKeyPages(ctx, func(page []*apikeysv1.APIKey) error {
+		for _, k := range page {
+			if k.GetJobId() == jobID {
+				if err := run.revoke(ctx, nil, k.GetPrefix(), metrics.RevokeRemoved); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
+}
+
 // syncCredentials is Decision 5: per credential, find or mint a valid key and
-// keep its Secret in step; then retire, remove and sweep.
-func (run *run) syncCredentials(ctx context.Context) error {
+// keep its Secret in step; then remove and sweep.
+func (run *run) syncCredentials(ctx context.Context) (err error) {
 	rj := run.rj
 	keys, err := run.listKeys(ctx)
 	if err != nil {
 		return err
 	}
 	cs := &credState{
-		keys:     make(map[string]*apikeysv1.APIKey, len(keys)),
-		held:     map[string]bool{},
-		jobID:    run.job.GetJob().GetId(),
-		rotating: rj.Annotations[v1alpha1.AnnotationRotate] != rj.Status.ObservedRotation,
-		grace:    rj.Spec.GracePeriod(),
-		seen:     map[string]v1alpha1.CredentialStatus{},
+		keys:  make(map[string]*apikeysv1.APIKey, len(keys)),
+		jobID: run.job.GetJob().GetId(),
+		grace: rj.Spec.GracePeriod(),
+		seen:  map[string]v1alpha1.CredentialStatus{},
 	}
 	for _, k := range keys {
 		cs.keys[k.GetPrefix()] = k
 	}
 
+	// Whatever happens below, a reconcile that got as far as listing the keys
+	// sweeps the ones nothing holds (H1): a credential that fails or is
+	// refused must not stop the collection of the keys earlier failures left.
+	// The sweep reads the Secrets live, so a failed credential does not make
+	// its view unreliable.
+	defer func() {
+		run.keepCredentialStatus(cs)
+		run.reportRetiring(cs)
+		if serr := run.sweepOrphans(ctx, cs); serr != nil && err == nil {
+			err = serr
+		}
+	}()
+
 	var refused error
 	for _, c := range rj.Spec.Credentials {
-		err := run.ensureCredential(ctx, cs, c)
-		if err == nil {
+		cerr := run.ensureCredential(ctx, cs, c)
+		if cerr == nil {
 			continue
 		}
 		var ref *refusal
-		if !errors.As(err, &ref) {
-			run.keepCredentialStatus(cs)
-			return err
+		if !errors.As(cerr, &ref) {
+			return cerr
 		}
 		// A refusal for one credential (a foreign Secret) does not stop the
-		// others, but the sweeps below are skipped: they would otherwise
-		// judge keys by Secrets this reconcile could not fully read.
+		// others.
 		if refused == nil {
-			refused = err
+			refused = cerr
 		}
 	}
 
 	// Every credential was examined (a refusal is final for this spec), so a
-	// requested rotation is done: recording it now stops the credentials that
-	// were re-minted from being re-minted again on every resync while one
-	// credential stays refused.
+	// requested rotation is done as far as status is concerned; each Secret
+	// records the rotation it was minted for itself, which is what decides
+	// whether it is re-minted.
 	run.status.ObservedRotation = rj.Annotations[v1alpha1.AnnotationRotate]
 
 	if refused == nil {
 		if err := run.removeUnlisted(ctx, cs); err != nil {
-			run.keepCredentialStatus(cs)
 			return err
 		}
 	}
-	if err := run.processRetiring(ctx, cs); err != nil {
-		run.keepCredentialStatus(cs)
-		return err
-	}
-	if refused == nil {
-		if err := run.sweepOrphans(ctx, cs); err != nil {
-			run.keepCredentialStatus(cs)
-			return err
-		}
-	}
-	run.keepCredentialStatus(cs)
 	return refused
+}
+
+// reportRetiring derives status.retiringKeys from the listed keys: a key that
+// has an expiry still ahead is a replaced key living out its grace (L2).
+// Status is a report, so a lost status write loses nothing: the next
+// reconcile derives it again from Ranger.
+func (run *run) reportRetiring(cs *credState) {
+	uidPrefix := v1alpha1.KeyNamePrefix(run.instance(), string(run.rj.UID))
+	var out []v1alpha1.RetiringKey
+	for _, k := range sortedKeys(cs.keys) {
+		if k.GetExpiresAt() == nil || !k.GetExpiresAt().AsTime().After(run.now) {
+			continue
+		}
+		out = append(out, v1alpha1.RetiringKey{
+			KeyPrefix:   k.GetPrefix(),
+			SecretName:  strings.TrimPrefix(k.GetName(), uidPrefix),
+			RevokeAfter: metaTime(k.GetExpiresAt().AsTime()),
+		})
+		if d := k.GetExpiresAt().AsTime().Sub(run.now); run.requeue == 0 || d < run.requeue {
+			run.requeue = max(d, time.Second)
+		}
+	}
+	run.status.RetiringKeys = out
 }
 
 // keepCredentialStatus reports the credentials this reconcile saw, in spec
@@ -182,7 +258,7 @@ func (run *run) keepCredentialStatus(cs *credState) {
 
 // keyName is the Ranger key name of a credential.
 func (run *run) keyName(c v1alpha1.Credential) string {
-	return v1alpha1.KeyName(string(run.rj.UID), c.SecretName)
+	return v1alpha1.KeyName(run.instance(), string(run.rj.UID), c.SecretName)
 }
 
 func roleOf(role string) apikeysv1.APIKeyRole {
@@ -210,6 +286,9 @@ func (run *run) keyLive(cs *credState, k *apikeysv1.APIKey) bool {
 	return true
 }
 
+// rotationOf is the rotate annotation the credential's Secret was minted for.
+func rotationOf(s *corev1.Secret) string { return s.Annotations[v1alpha1.AnnotationSecretRotation] }
+
 // ensureCredential brings one credential's key and Secret to the spec.
 func (run *run) ensureCredential(ctx context.Context, cs *credState, c v1alpha1.Credential) error {
 	sec, err := run.loadSecret(ctx, c.SecretName)
@@ -223,12 +302,13 @@ func (run *run) ensureCredential(ctx context.Context, cs *credState, c v1alpha1.
 		return run.conflict(c)
 	}
 
-	oldPrefix := sec.Annotations[v1alpha1.AnnotationKeyPrefix]
-	if oldPrefix != "" {
-		cs.held[oldPrefix] = true
-	}
-	if !cs.rotating {
-		if k := run.validKey(cs, sec, c, oldPrefix); k != nil {
+	// Rotation (Decision 5): the Secret records the rotate annotation it was
+	// minted for, so a rotation is done per credential, and one whose status
+	// write was lost is not done twice.
+	rotating := rotationOf(sec) != run.rj.Annotations[v1alpha1.AnnotationRotate]
+	annotated := sec.Annotations[v1alpha1.AnnotationKeyPrefix]
+	if !rotating {
+		if k := run.validKey(cs, sec, c, annotated); k != nil {
 			if err := run.syncSecretData(ctx, sec, c, nil); err != nil {
 				return err
 			}
@@ -273,15 +353,20 @@ type mintedKey struct {
 	record *apikeysv1.APIKey
 }
 
+// mint creates a key scoped to the job id this reconcile read (M3): a job
+// deleted and recreated under its name since has another id, which the server
+// refuses (NotFound), so a key meant for the old job never reaches the new one.
 func (run *run) mint(ctx context.Context, cs *credState, c v1alpha1.Credential) (*mintedKey, error) {
-	job := run.job.GetJob()
 	mctx, cancel := rangerCtx(ctx)
 	defer cancel()
 	resp, err := run.r.d.APIKeys.CreateAPIKey(mctx, &apikeysv1.CreateAPIKeyRequest{
-		Name: run.keyName(c),
-		Role: roleOf(c.Role),
-		Job:  &sharedv1.JobRef{Namespace: job.GetNamespace(), Name: job.GetName()},
+		Name:  run.keyName(c),
+		Role:  roleOf(c.Role),
+		Scope: &apikeysv1.CreateAPIKeyRequest_JobId{JobId: cs.jobID},
 	})
+	if isCode(err, connect.CodeNotFound) {
+		return nil, &transientError{reason: reasonReconcileError, op: "minting an API key", err: errors.New("the Ranger job changed while it was being reconciled"), conflict: true}
+	}
 	if err != nil {
 		return nil, rangerFailure("minting an API key", err)
 	}
@@ -290,7 +375,6 @@ func (run *run) mint(ctx context.Context, cs *credState, c v1alpha1.Credential) 
 		return nil, &transientError{reason: v1alpha1.ReasonRangerUnavailable, op: "minting an API key", err: errors.New("ranger returned an incomplete key")}
 	}
 	cs.keys[rec.GetPrefix()] = rec
-	cs.held[rec.GetPrefix()] = true
 	metrics.RecordOperatorKeyMinted(ctx, c.Role)
 	run.log.InfoContext(ctx, "API key minted", "secret", c.SecretName, "role", c.Role, "prefix", rec.GetPrefix())
 	return &mintedKey{key: resp.GetKey(), record: rec}, nil
@@ -298,7 +382,8 @@ func (run *run) mint(ctx context.Context, cs *credState, c v1alpha1.Credential) 
 
 // installKey mints a key for the credential, stores it in the credential's
 // Secret (creating the Secret when sec is nil) and retires the keys it
-// replaces.
+// replaces. A key whose Secret cannot be written is revoked at once, best
+// effort (H1): it is held by nothing, and a retry mints another.
 func (run *run) installKey(ctx context.Context, cs *credState, c v1alpha1.Credential, sec *corev1.Secret) error {
 	mk, err := run.mint(ctx, cs, c)
 	if err != nil {
@@ -309,9 +394,10 @@ func (run *run) installKey(ctx context.Context, cs *credState, c v1alpha1.Creden
 		oldPrefix = sec.Annotations[v1alpha1.AnnotationKeyPrefix]
 		err = run.syncSecretData(ctx, sec, c, mk)
 	} else {
-		oldPrefix, err = run.storeInNewSecret(ctx, cs, c, mk)
+		oldPrefix, err = run.storeInNewSecret(ctx, c, mk)
 	}
 	if err != nil {
+		run.abandonKey(ctx, cs, mk)
 		return err
 	}
 	run.recordCredential(cs, c, mk.record)
@@ -319,12 +405,22 @@ func (run *run) installKey(ctx context.Context, cs *credState, c v1alpha1.Creden
 	return run.retireReplaced(ctx, cs, c, mk.record.GetPrefix(), oldPrefix)
 }
 
+// abandonKey revokes a key that was minted but could not be stored. Failing to
+// is not fatal: the sweep collects it once it is old enough.
+func (run *run) abandonKey(ctx context.Context, cs *credState, mk *mintedKey) {
+	// The context may be the very thing that failed (cancelled, timed out):
+	// the revocation gets its own deadline.
+	if err := run.revoke(context.WithoutCancel(ctx), cs, mk.record.GetPrefix(), metrics.RevokeOrphaned); err != nil {
+		run.log.WarnContext(ctx, "could not revoke an API key that was not stored; the sweep will", "prefix", mk.record.GetPrefix(), "error", err)
+	}
+}
+
 // storeInNewSecret creates the credential's Secret. When the create finds one
 // already there (the informer lagged, or another writer raced us) the Secret is
 // read directly: this RangerJob's own is updated in place, and anyone else's
-// is left alone and the key just minted, which no Secret holds, is revoked at
-// once. It returns the prefix of the key the Secret held before, if any.
-func (run *run) storeInNewSecret(ctx context.Context, cs *credState, c v1alpha1.Credential, mk *mintedKey) (string, error) {
+// is left alone. It returns the prefix of the key the Secret held before, if
+// any. On error the caller revokes the key it minted.
+func (run *run) storeInNewSecret(ctx context.Context, c v1alpha1.Credential, mk *mintedKey) (string, error) {
 	err := run.createSecret(ctx, c, mk)
 	if err == nil {
 		return "", nil
@@ -336,26 +432,21 @@ func (run *run) storeInNewSecret(ctx context.Context, cs *credState, c v1alpha1.
 	if err != nil {
 		return "", err
 	}
-	if got == nil || !run.ownsSecret(got) {
-		if rerr := run.revoke(ctx, cs, mk.record.GetPrefix(), metrics.RevokeOrphaned); rerr != nil {
-			return "", rerr
-		}
-		if got == nil {
-			return "", &transientError{reason: reasonReconcileError, op: "create Secret " + c.SecretName, err: errors.New("the Secret vanished while it was being created"), conflict: true}
-		}
+	if got == nil {
+		return "", &transientError{reason: reasonReconcileError, op: "create Secret " + c.SecretName, err: errors.New("the Secret vanished while it was being created"), conflict: true}
+	}
+	if !run.ownsSecret(got) {
 		return "", run.conflict(c)
 	}
-	oldPrefix := got.Annotations[v1alpha1.AnnotationKeyPrefix]
-	if oldPrefix != "" {
-		cs.held[oldPrefix] = true
-	}
-	return oldPrefix, run.syncSecretData(ctx, got, c, mk)
+	return got.Annotations[v1alpha1.AnnotationKeyPrefix], run.syncSecretData(ctx, got, c, mk)
 }
 
 // retireReplaced retires the keys a new key replaces: every other key listed
 // for the same credential, and the one the Secret held. A replaced key that
 // still works lives on for the grace period (pods read envFrom only at
-// start); one that is already dead, or a grace of 0, is revoked now.
+// start) and is told to expire then, in Ranger (L2); one that is already dead,
+// or a grace of 0, is revoked now. A key that already has an expiry is already
+// on its way out.
 func (run *run) retireReplaced(ctx context.Context, cs *credState, c v1alpha1.Credential, newPrefix, oldPrefix string) error {
 	name := run.keyName(c)
 	var old []*apikeysv1.APIKey
@@ -366,16 +457,15 @@ func (run *run) retireReplaced(ctx context.Context, cs *credState, c v1alpha1.Cr
 	}
 	slices.SortFunc(old, func(a, b *apikeysv1.APIKey) int { return strings.Compare(a.GetPrefix(), b.GetPrefix()) })
 	for _, k := range old {
-		if slices.ContainsFunc(run.status.RetiringKeys, func(r v1alpha1.RetiringKey) bool { return r.KeyPrefix == k.GetPrefix() }) {
-			continue
-		}
 		if cs.grace > 0 && run.keyLive(cs, k) {
-			run.status.RetiringKeys = append(run.status.RetiringKeys, v1alpha1.RetiringKey{
-				KeyPrefix:   k.GetPrefix(),
-				SecretName:  c.SecretName,
-				RevokeAfter: metaTime(run.now.Add(cs.grace)),
-			})
-			run.event(corev1.EventTypeNormal, "KeyRetiring", "Key %s of Secret %s is replaced and stays valid until %s", k.GetPrefix(), c.SecretName, run.now.Add(cs.grace).UTC().Format(time.RFC3339))
+			if k.GetExpiresAt() != nil {
+				continue
+			}
+			at := run.now.Add(cs.grace)
+			if err := run.revokeAt(ctx, cs, k.GetPrefix(), metrics.RevokeRotated, &at); err != nil {
+				return err
+			}
+			run.event(corev1.EventTypeNormal, "KeyRetiring", "Key %s of Secret %s is replaced and stays valid until %s", k.GetPrefix(), c.SecretName, at.UTC().Format(time.RFC3339))
 			continue
 		}
 		if err := run.revoke(ctx, cs, k.GetPrefix(), metrics.RevokeRotated); err != nil {
@@ -398,40 +488,6 @@ func (run *run) recordCredential(cs *credState, c v1alpha1.Credential, k *apikey
 	}
 }
 
-// processRetiring revokes the retiring keys whose time has come, forgets the
-// ones that are already dead, and works out when the next one is due.
-func (run *run) processRetiring(ctx context.Context, cs *credState) error {
-	var keep []v1alpha1.RetiringKey
-	for _, r := range run.status.RetiringKeys {
-		if _, listed := cs.keys[r.KeyPrefix]; !listed {
-			continue
-		}
-		if !run.now.Before(r.RevokeAfter.Time) {
-			if err := run.revoke(ctx, cs, r.KeyPrefix, metrics.RevokeRotated); err != nil {
-				run.status.RetiringKeys = slices.Concat(keep, run.pending(r, run.status.RetiringKeys))
-				return err
-			}
-			continue
-		}
-		keep = append(keep, r)
-		if d := r.RevokeAfter.Time.Sub(run.now); run.requeue == 0 || d < run.requeue {
-			run.requeue = max(d, time.Second)
-		}
-	}
-	run.status.RetiringKeys = keep
-	return nil
-}
-
-// pending returns r and every entry after it, so a failed revocation leaves
-// the entries not yet processed in status.
-func (run *run) pending(r v1alpha1.RetiringKey, all []v1alpha1.RetiringKey) []v1alpha1.RetiringKey {
-	i := slices.IndexFunc(all, func(x v1alpha1.RetiringKey) bool { return x.KeyPrefix == r.KeyPrefix })
-	if i < 0 {
-		return nil
-	}
-	return all[i:]
-}
-
 // removeUnlisted cleans up credentials that left the spec: their keys are
 // revoked at once (reason removed) and their Secrets deleted, only if this
 // CR owns them. Keys are found by name in Ranger's list; the Secrets by
@@ -446,7 +502,7 @@ func (run *run) removeUnlisted(ctx context.Context, cs *credState) error {
 	}
 	gone := map[string]bool{}
 	for _, k := range sortedKeys(cs.keys) {
-		name := strings.TrimPrefix(k.GetName(), v1alpha1.KeyNamePrefix(uid))
+		name := strings.TrimPrefix(k.GetName(), v1alpha1.KeyNamePrefix(run.instance(), uid))
 		if in[name] {
 			continue
 		}
@@ -460,11 +516,6 @@ func (run *run) removeUnlisted(ctx context.Context, cs *credState) error {
 			gone[s.SecretName] = true
 		}
 	}
-	for _, r := range run.status.RetiringKeys {
-		if !in[r.SecretName] {
-			gone[r.SecretName] = true
-		}
-	}
 	if len(gone) == 0 {
 		return nil
 	}
@@ -472,17 +523,31 @@ func (run *run) removeUnlisted(ctx context.Context, cs *credState) error {
 		return err
 	}
 	run.status.Credentials = slices.DeleteFunc(run.status.Credentials, func(s v1alpha1.CredentialStatus) bool { return !in[s.SecretName] })
-	run.status.RetiringKeys = slices.DeleteFunc(run.status.RetiringKeys, func(r v1alpha1.RetiringKey) bool { return !in[r.SecretName] })
 	return nil
+}
+
+// ownedSecretSelector selects the credential Secrets of this RangerJob (by
+// UID: a name may not fit a label value) under this operator instance.
+func (run *run) ownedSecretSelector() string {
+	return v1alpha1.LabelRangerJobUID + "=" + string(run.rj.UID) + "," + v1alpha1.LabelOperatorInstance + "=" + run.instance()
+}
+
+// listOwnedSecrets lists this RangerJob's Secrets from the API server.
+func (run *run) listOwnedSecrets(ctx context.Context) (*unstructured.UnstructuredList, error) {
+	lctx, cancel := context.WithTimeout(ctx, kubeCallTimeout)
+	defer cancel()
+	list, err := run.secrets().List(lctx, metav1.ListOptions{LabelSelector: run.ownedSecretSelector()})
+	if err != nil {
+		return nil, kubeFailure("list Secrets", err)
+	}
+	return list, nil
 }
 
 // deleteOwnedSecrets deletes this CR's Secrets that are not in keep.
 func (run *run) deleteOwnedSecrets(ctx context.Context, keep map[string]bool) error {
-	lctx, cancel := context.WithTimeout(ctx, kubeCallTimeout)
-	defer cancel()
-	list, err := run.secrets().List(lctx, metav1.ListOptions{LabelSelector: v1alpha1.LabelRangerJob + "=" + run.rj.Name})
+	list, err := run.listOwnedSecrets(ctx)
 	if err != nil {
-		return kubeFailure("list Secrets", err)
+		return err
 	}
 	for i := range list.Items {
 		u := &list.Items[i]
@@ -500,18 +565,49 @@ func (run *run) deleteOwnedSecrets(ctx context.Context, keep map[string]bool) er
 	return nil
 }
 
-// sweepOrphans revokes this CR's keys that no Secret holds and nothing is
-// retiring, once they are old enough that they are not a mint in progress.
+// sweepOrphans revokes this CR's keys that no Secret holds, once they are old
+// enough not to be a mint in progress (H1, M2b).
+//
+// What holds a key is read from the API server right now, not from the cache:
+// a cache that has not yet seen a newer leader's Secret would make that
+// leader's key look orphaned. And the sweep gives up when more than half the
+// grace has passed since it read the Secrets, checked before each revocation
+// on the injected clock, so a paused process cannot act on a view that old.
+// Keys that carry an expiry are never swept: they are a replaced key living
+// out its grace (L2), or someone's deliberate choice.
 func (run *run) sweepOrphans(ctx context.Context, cs *credState) error {
-	retiring := map[string]bool{}
-	for _, r := range run.status.RetiringKeys {
-		retiring[r.KeyPrefix] = true
+	list, err := run.listOwnedSecrets(ctx)
+	if err != nil {
+		return nil // no reliable view of the Secrets, no sweep; the next reconcile tries again
 	}
-	for _, k := range sortedKeys(cs.keys) {
-		if cs.held[k.GetPrefix()] || retiring[k.GetPrefix()] || k.GetCreatedAt() == nil {
+	listedAt := run.r.d.Clock.Now()
+	held := map[string]bool{}
+	for i := range list.Items {
+		u := &list.Items[i]
+		if p := u.GetAnnotations()[v1alpha1.AnnotationKeyPrefix]; p != "" {
+			held[p] = true
+		}
+		if s, derr := secretFromUnstructured(u); derr == nil {
+			if p, perr := apikey.LookupPrefix(string(s.Data[v1alpha1.SecretKeyAPIKey])); perr == nil {
+				held[p] = true
+			}
+		}
+	}
+	// Oldest first: the likeliest orphans go before the sweep's window closes.
+	candidates := sortedKeys(cs.keys)
+	slices.SortStableFunc(candidates, func(a, b *apikeysv1.APIKey) int {
+		return a.GetCreatedAt().AsTime().Compare(b.GetCreatedAt().AsTime())
+	})
+	for _, k := range candidates {
+		if held[k.GetPrefix()] || k.GetExpiresAt() != nil || k.GetCreatedAt() == nil {
 			continue
 		}
-		if run.now.Sub(k.GetCreatedAt().AsTime()) < orphanGrace {
+		now := run.r.d.Clock.Now()
+		if now.Sub(listedAt) > orphanGrace/2 {
+			run.log.WarnContext(ctx, "orphan sweep abandoned: the Secrets it read are too old")
+			return nil
+		}
+		if now.Sub(k.GetCreatedAt().AsTime()) < orphanGrace {
 			continue
 		}
 		if err := run.revoke(ctx, cs, k.GetPrefix(), metrics.RevokeOrphaned); err != nil {
@@ -649,7 +745,8 @@ func (run *run) applySecret(s *corev1.Secret, mk *mintedKey) {
 		s.Labels = map[string]string{}
 	}
 	s.Labels[v1alpha1.LabelManagedBy] = v1alpha1.ManagedBy
-	s.Labels[v1alpha1.LabelRangerJob] = run.rj.Name
+	s.Labels[v1alpha1.LabelRangerJobUID] = string(run.rj.UID)
+	s.Labels[v1alpha1.LabelOperatorInstance] = run.instance()
 	if s.Data == nil {
 		s.Data = map[string][]byte{}
 	}
@@ -662,6 +759,12 @@ func (run *run) applySecret(s *corev1.Secret, mk *mintedKey) {
 			s.Annotations = map[string]string{}
 		}
 		s.Annotations[v1alpha1.AnnotationKeyPrefix] = mk.record.GetPrefix()
+		// The rotation this key was minted for: a rotation is done per Secret.
+		if rot := run.rj.Annotations[v1alpha1.AnnotationRotate]; rot != "" {
+			s.Annotations[v1alpha1.AnnotationSecretRotation] = rot
+		} else {
+			delete(s.Annotations, v1alpha1.AnnotationSecretRotation)
+		}
 	}
 	if !run.ownsSecret(s) {
 		s.OwnerReferences = append(s.OwnerReferences, run.ownerRef())

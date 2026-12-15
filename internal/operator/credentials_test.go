@@ -144,13 +144,13 @@ func TestCredentialsSecretDriftIsRepairedWithoutReMint(t *testing.T) {
 	s := e.readSecret(testNS, testSecret)
 	s.Data[v1alpha1.SecretKeyURL] = []byte("https://old.example.test")
 	delete(s.Data, v1alpha1.SecretKeyJob)
-	s.Labels[v1alpha1.LabelRangerJob] = "wrong"
+	s.Labels[v1alpha1.LabelRangerJobUID] = "wrong"
 	e.putSecretReplace(s)
 	e.ranger.resetCalls()
 
 	e.settle(testNS, testName)
 	got := e.readSecret(testNS, testSecret)
-	if string(got.Data[v1alpha1.SecretKeyURL]) != testAdvertiseURL || string(got.Data[v1alpha1.SecretKeyJob]) != testName || got.Labels[v1alpha1.LabelRangerJob] != testName {
+	if string(got.Data[v1alpha1.SecretKeyURL]) != testAdvertiseURL || string(got.Data[v1alpha1.SecretKeyJob]) != testName || got.Labels[v1alpha1.LabelRangerJobUID] != testUID {
 		t.Errorf("Secret = %+v", got)
 	}
 	if got.Annotations[v1alpha1.AnnotationKeyPrefix] != prefix || e.ranger.callCount("CreateAPIKey") != 0 {
@@ -229,10 +229,12 @@ func TestCredentialsRotation(t *testing.T) {
 			t.Errorf("RequeueAfter = %v, want about 20s", res.RequeueAfter)
 		}
 
+		// Past the grace Ranger itself no longer honors the old key (it expires
+		// server-side, L2); the operator has nothing left to do for it.
 		e.clock.Step(21 * time.Second)
 		e.mustReconcile(testNS, testName)
-		if !e.revoked(old) || e.revoked(fresh) {
-			t.Errorf("old revoked = %v, fresh revoked = %v", e.revoked(old), e.revoked(fresh))
+		if containsPrefix(e.ranger.liveKeys(), old) || !containsPrefix(e.ranger.liveKeys(), fresh) {
+			t.Errorf("old key live = %v, fresh key live = %v", containsPrefix(e.ranger.liveKeys(), old), containsPrefix(e.ranger.liveKeys(), fresh))
 		}
 		if rj := e.readRJ(testNS, testName); len(rj.Status.RetiringKeys) != 0 {
 			t.Errorf("retiringKeys = %+v", rj.Status.RetiringKeys)
@@ -350,7 +352,7 @@ func TestCredentialsRemovedFromSpec(t *testing.T) {
 	// A Secret of the same label that this CR does not own must survive.
 	e.putSecret(&corev1.Secret{ObjectMeta: metav1.ObjectMeta{
 		Namespace: testNS, Name: "lookalike",
-		Labels: map[string]string{v1alpha1.LabelRangerJob: testName},
+		Labels: map[string]string{v1alpha1.LabelRangerJobUID: testUID},
 	}})
 
 	e.updateRJ(testNS, testName, func(rj *v1alpha1.RangerJob) {

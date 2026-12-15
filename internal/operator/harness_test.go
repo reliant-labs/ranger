@@ -4,9 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -18,6 +21,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/dynamic/fake"
+	clienttesting "k8s.io/client-go/testing"
 	"k8s.io/client-go/tools/record"
 	testingclock "k8s.io/utils/clock/testing"
 
@@ -61,6 +65,74 @@ type envOpt func(*Deps)
 
 func withAllowNamespaceOverride() envOpt { return func(d *Deps) { d.AllowJobNamespaceOverride = true } }
 
+func withInstance(name string) envOpt { return func(d *Deps) { d.Instance = name } }
+
+func withPolicy(p v1alpha1.Policy) envOpt { return func(d *Deps) { d.Policy = p } }
+
+// installConcurrencyControl makes the fake API server do what the real one
+// does on writes: every stored object has a resourceVersion that changes with
+// each write, and an update that carries a stale one is a Conflict. Without it
+// the fake accepts any write and the "conditional on resourceVersion" claims
+// of the operator would be untested.
+func (e *env) installConcurrencyControl() {
+	var rv atomic.Int64
+	stamp := func(a clienttesting.Action) runtime.Object {
+		if act, ok := a.(interface{ GetObject() runtime.Object }); ok {
+			return act.GetObject()
+		}
+		return nil
+	}
+	e.kube.PrependReactor("create", "*", func(a clienttesting.Action) (bool, runtime.Object, error) {
+		if u, ok := stamp(a).(*unstructured.Unstructured); ok {
+			u.SetResourceVersion(strconv.FormatInt(rv.Add(1), 10))
+		}
+		return false, nil, nil
+	})
+	e.kube.PrependReactor("update", "*", func(a clienttesting.Action) (bool, runtime.Object, error) {
+		u, ok := stamp(a).(*unstructured.Unstructured)
+		if !ok {
+			return false, nil, nil
+		}
+		if have := u.GetResourceVersion(); have != "" {
+			cur, err := e.kube.Tracker().Get(a.GetResource(), u.GetNamespace(), u.GetName())
+			if err == nil {
+				if stored, ok := cur.(*unstructured.Unstructured); ok && stored.GetResourceVersion() != have {
+					return true, nil, apierrors.NewConflict(a.GetResource().GroupResource(), u.GetName(), errors.New("the object has been modified"))
+				}
+			}
+		}
+		u.SetResourceVersion(strconv.FormatInt(rv.Add(1), 10))
+		return false, nil, nil
+	})
+}
+
+// failKube makes every verb call on resource (and subresource, "" for the
+// object) fail with err until the returned heal is called.
+func (e *env) failKube(verb, resource, subresource string, err error) (heal func()) {
+	var healed atomic.Bool
+	e.kube.PrependReactor(verb, resource, func(a clienttesting.Action) (bool, runtime.Object, error) {
+		if healed.Load() || a.GetSubresource() != subresource {
+			return false, nil, nil
+		}
+		return true, nil, err
+	})
+	return func() { healed.Store(true) }
+}
+
+// reconcilerFor builds another reconciler over the same Ranger and the same
+// cluster, as a second operator instance (or the same one after a restart with
+// other flags) would be.
+func (e *env) reconcilerFor(edit func(*Deps)) *Reconciler {
+	e.t.Helper()
+	d := e.deps
+	edit(&d)
+	r, err := NewReconciler(d)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return r
+}
+
 func newEnv(t *testing.T, opts ...envOpt) *env {
 	t.Helper()
 	clk := testingclock.NewFakeClock(time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC))
@@ -77,13 +149,14 @@ func newEnv(t *testing.T, opts ...envOpt) *env {
 		Jobs: jobs, APIKeys: keys, Dynamic: kube,
 		RangerJobs: e.get(v1alpha1.GroupVersionResource),
 		Secrets:    e.get(secretsGVR),
-		Recorder:   e.rec, AdvertiseURL: testAdvertiseURL,
+		Recorder:   e.rec, AdvertiseURL: testAdvertiseURL, ClaimUnassigned: true,
 		ResyncInterval: 30 * time.Second, Clock: clk,
 		Logger: slog.New(slog.NewTextHandler(e.logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
 	}
 	for _, o := range opts {
 		o(&e.deps)
 	}
+	e.installConcurrencyControl()
 	r, err := NewReconciler(e.deps)
 	if err != nil {
 		t.Fatal(err)
@@ -310,4 +383,9 @@ func toJSON(v any) string {
 		return err.Error()
 	}
 	return string(b)
+}
+
+// secretOf is a Secret in the test namespace that no RangerJob owns.
+func secretOf(name string, data map[string][]byte) *corev1.Secret {
+	return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: testNS, Name: name}, Data: data}
 }

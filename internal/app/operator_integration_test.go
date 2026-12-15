@@ -55,6 +55,7 @@ const (
 	opProxySecret = "cart-proxy"
 	opRouteSecret = "cart-routing"
 	opAdvertise   = "https://ranger.example.test"
+	opInstance    = "it"
 )
 
 var opSecretsGVR = schema.GroupVersionResource{Version: "v1", Resource: "secrets"}
@@ -106,6 +107,7 @@ func newOpEnv(t *testing.T) *opEnv {
 		Jobs: adminJ, APIKeys: adminK, Dynamic: e.kube,
 		RangerJobs: get(v1alpha1.GroupVersionResource), Secrets: get(opSecretsGVR),
 		Recorder: e.rec, AdvertiseURL: opAdvertise, ResyncInterval: 30 * time.Second,
+		Instance: opInstance, ClaimUnassigned: true,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -327,7 +329,7 @@ func TestOperatorEndToEnd(t *testing.T) {
 		}
 		wantLabels := map[string]string{
 			v1alpha1.JobLabelManagedBy: "ranger-operator", v1alpha1.JobLabelOwnerUID: opUID,
-			v1alpha1.JobLabelOwnerNamespace: opNS, v1alpha1.JobLabelOwnerName: "cart",
+			v1alpha1.JobLabelOwnerNamespace: opNS, v1alpha1.LabelOperatorInstance: opInstance,
 		}
 		if len(job.GetLabels()) != len(wantLabels) {
 			t.Errorf("labels = %v, want %v", job.GetLabels(), wantLabels)
@@ -338,8 +340,8 @@ func TestOperatorEndToEnd(t *testing.T) {
 			}
 		}
 		rj := e.readRJ("cart")
-		if !slices.Contains(rj.Finalizers, v1alpha1.Finalizer) {
-			t.Errorf("finalizers = %v, want %s", rj.Finalizers, v1alpha1.Finalizer)
+		if !slices.Contains(rj.Finalizers, v1alpha1.Finalizer(opInstance)) {
+			t.Errorf("finalizers = %v, want %s", rj.Finalizers, v1alpha1.Finalizer(opInstance))
 		}
 		if c := e.condition(rj, v1alpha1.ConditionSynced); c == nil || c.Status != metav1.ConditionTrue {
 			t.Errorf("Synced condition = %+v", c)
@@ -519,14 +521,38 @@ func TestOperatorEndToEnd(t *testing.T) {
 			t.Errorf("refused job was touched: %v", after)
 		}
 
+		// The annotation alone is not consent: Ranger's side must give it too.
 		e.updateRJ("legacy", func(rj *v1alpha1.RangerJob) {
 			rj.Annotations = map[string]string{v1alpha1.AnnotationAdopt: "true"}
 		})
+		e.reconcile("legacy")
+		c = e.condition(e.readRJ("legacy"), v1alpha1.ConditionSynced)
+		if c == nil || c.Status != metav1.ConditionFalse || c.Reason != v1alpha1.ReasonAdoptionRefused {
+			t.Fatalf("with the annotation alone, Synced = %+v, want False/%s", c, v1alpha1.ReasonAdoptionRefused)
+		}
+		if !strings.Contains(c.Message, "ranger job allow-adoption "+opNS+"/legacy --rangerjob-uid uid-legacy-1") {
+			t.Errorf("message = %q, want the allow-adoption command", c.Message)
+		}
+		if got := e.mustGetJob("legacy"); len(got.GetLabels()) != 0 || got.GetDescription() != "hand made" {
+			t.Errorf("the job was touched by an adoption without consent: %v", got)
+		}
+
+		// A Ranger admin consents, for this RangerJob's UID only (what
+		// `ranger job allow-adoption` writes).
+		if _, err := e.adminJ.UpdateJob(e.ctx, &jobsv1.UpdateJobRequest{
+			Job:        &jobsv1.Job{Id: before.GetId(), Namespace: opNS, Name: "legacy", Labels: map[string]string{v1alpha1.JobLabelAdoptableBy: "uid-legacy-1"}},
+			UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"labels"}},
+		}); err != nil {
+			t.Fatalf("allow-adoption: %v", err)
+		}
 		e.events()
 		e.reconcile("legacy")
 		adopted := e.mustGetJob("legacy")
 		if adopted.GetId() != before.GetId() {
 			t.Errorf("adoption changed the job id: %s -> %s", before.GetId(), adopted.GetId())
+		}
+		if _, still := adopted.GetLabels()[v1alpha1.JobLabelAdoptableBy]; still {
+			t.Errorf("the consent label survived the adoption: %v", adopted.GetLabels())
 		}
 		if got := adopted.GetLabels()[v1alpha1.JobLabelOwnerUID]; got != "uid-legacy-1" {
 			t.Errorf("adopted job owner-uid = %q, want uid-legacy-1 (labels %v)", got, adopted.GetLabels())
@@ -557,14 +583,14 @@ func TestOperatorEndToEnd(t *testing.T) {
 		}
 		e.wantUnauthenticated("proxy key after deletion", proxyKey)
 		e.wantUnauthenticated("routing key after deletion", routingKey)
-		list, err := e.adminK.ListAPIKeys(e.ctx, &apikeysv1.ListAPIKeysRequest{NamePrefix: proto.String("rangerjob/" + opUID + "/")})
+		list, err := e.adminK.ListAPIKeys(e.ctx, &apikeysv1.ListAPIKeysRequest{NamePrefix: proto.String(v1alpha1.KeyNamePrefix(opInstance, opUID))})
 		if err != nil {
 			t.Fatal(err)
 		}
 		if len(list.GetApiKeys()) != 0 {
 			t.Errorf("%d cart keys still valid after deletion: %v", len(list.GetApiKeys()), list.GetApiKeys())
 		}
-		if fs := e.readRJ("cart").Finalizers; slices.Contains(fs, v1alpha1.Finalizer) {
+		if fs := e.readRJ("cart").Finalizers; slices.Contains(fs, v1alpha1.Finalizer(opInstance)) {
 			t.Errorf("finalizer still present: %v", fs)
 		}
 		// The other RangerJob's job and the unrelated job survive.
@@ -576,3 +602,44 @@ func TestOperatorEndToEnd(t *testing.T) {
 		}
 	})
 }
+
+// TestOperatorLongNameWithJobName: a RangerJob named with the full 253
+// characters Kubernetes allows works through spec.jobName, against the real
+// server's validation of labels, key names and Secret data.
+func TestOperatorLongNameWithJobName(t *testing.T) {
+	e := newOpEnv(t)
+	name := strings.Repeat("a", 200)
+	e.addRJ(opRJ(opNS, name, "uid-long-1", func(rj *v1alpha1.RangerJob) {
+		rj.Spec.JobName = "long"
+		rj.Spec.Credentials = []v1alpha1.Credential{{Role: v1alpha1.RoleProxy, SecretName: "long-" + strings.Repeat("s", 200)}}
+	}))
+	e.reconcileNamed(name)
+
+	rj := e.readRJNamed(name)
+	if c := e.condition(rj, v1alpha1.ConditionSynced); c == nil || c.Status != metav1.ConditionTrue {
+		t.Fatalf("Synced = %+v (lastError %q)", c, rj.Status.LastError)
+	}
+	job, err := e.getJob("long")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if job.GetLabels()[v1alpha1.JobLabelOwnerUID] != "uid-long-1" {
+		t.Errorf("labels = %v", job.GetLabels())
+	}
+	keys, err := e.adminK.ListAPIKeys(e.ctx, &apikeysv1.ListAPIKeysRequest{NamePrefix: proto.String(v1alpha1.KeyNamePrefix(opInstance, "uid-long-1"))})
+	if err != nil || len(keys.GetApiKeys()) != 1 {
+		t.Fatalf("keys = %v, %v", keys.GetApiKeys(), err)
+	}
+	if keys.GetApiKeys()[0].GetJobId() != job.GetId() {
+		t.Errorf("key scoped to %q, want the job id %q", keys.GetApiKeys()[0].GetJobId(), job.GetId())
+	}
+}
+
+func (e *opEnv) reconcileNamed(name string) {
+	e.t.Helper()
+	if _, err := e.r.Reconcile(e.ctx, opNS, name); err != nil {
+		e.t.Fatalf("Reconcile(%s/%.20s…): %v", opNS, name, err)
+	}
+}
+
+func (e *opEnv) readRJNamed(name string) *v1alpha1.RangerJob { return e.readRJ(name) }

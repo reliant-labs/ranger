@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"buf.build/go/protovalidate"
 	connect "connectrpc.com/connect/v2"
 	"connectrpc.com/connect/v2/connecthttp"
 	"google.golang.org/protobuf/proto"
@@ -48,6 +49,21 @@ type fakeRanger struct {
 	failOps map[string]error
 	calls   map[string]int
 	minted  []string // every key secret ever minted, for leak checks
+	// hooks run once, before the named call is handled and without the lock:
+	// a test uses one to change the world between the operator's read and
+	// its write.
+	hooks map[string]func()
+	// pageLimit caps the keys one ListAPIKeys page returns (0: 1000, the real
+	// server's maximum), so a test can force many pages with few keys.
+	pageLimit int
+	// What the operator sent, in order, for assertions about preconditions
+	// and scopes.
+	updates []*jobsv1.UpdateJobRequest
+	deletes []*jobsv1.DeleteJobRequest
+	creates []*apikeysv1.CreateAPIKeyRequest
+	revokes []*apikeysv1.RevokeAPIKeyRequest
+
+	validator protovalidate.Validator
 
 	URL string
 }
@@ -62,8 +78,13 @@ func newFakeRanger(t *testing.T, clk clock.PassiveClock) *fakeRanger {
 	f := &fakeRanger{
 		t: t, clock: clk,
 		jobs: map[string]*jobsv1.Job{}, tasks: map[string][]*jobsv1.TaskStatus{}, gen: map[string]uint64{},
-		failOps: map[string]error{}, calls: map[string]int{},
+		failOps: map[string]error{}, calls: map[string]int{}, hooks: map[string]func(){},
 	}
+	v, err := protovalidate.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.validator = v
 	srv := connect.NewServer()
 	jobsv1connect.RegisterJobsServiceHandler(srv, (*fakeJobs)(f))
 	apikeysv1connect.RegisterAPIKeysServiceHandler(srv, (*fakeAPIKeys)(f))
@@ -81,14 +102,43 @@ func (f *fakeRanger) clients() (jobsv1connect.JobsServiceClient, apikeysv1connec
 }
 
 // enter counts a call and returns the injected failure for it, if any.
-func (f *fakeRanger) enter(op string) error {
+func (f *fakeRanger) enter(op string, req proto.Message) error {
+	f.mu.Lock()
+	hook := f.hooks[op]
+	delete(f.hooks, op)
+	f.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls[op]++
 	if f.failAll != nil {
 		return f.failAll
 	}
-	return f.failOps[op]
+	if err := f.failOps[op]; err != nil {
+		return err
+	}
+	// The real server validates every request against the proto's
+	// protovalidate rules before a handler runs.
+	if err := f.validator.Validate(req); err != nil {
+		return connect.NewError(connect.CodeInvalidArgument, err.Error())
+	}
+	return nil
+}
+
+// before runs fn once, just before the next op call is handled.
+func (f *fakeRanger) before(op string, fn func()) {
+	f.mu.Lock()
+	f.hooks[op] = fn
+	f.mu.Unlock()
+}
+
+// limitPages makes ListAPIKeys return at most n keys per page.
+func (f *fakeRanger) limitPages(n int) {
+	f.mu.Lock()
+	f.pageLimit = n
+	f.mu.Unlock()
 }
 
 func ns(n string) string {
@@ -218,6 +268,27 @@ func (f *fakeRanger) activeKeys() []*apikeysv1.APIKey {
 	return out
 }
 
+// liveKeys are the keys that authenticate right now: not revoked and not
+// expired by the fake's clock.
+func (f *fakeRanger) liveKeys() []*apikeysv1.APIKey {
+	var out []*apikeysv1.APIKey
+	for _, k := range f.activeKeys() {
+		if k.GetExpiresAt() == nil || k.GetExpiresAt().AsTime().After(f.clock.Now()) {
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
+func (f *fakeRanger) lastUpdate() *jobsv1.UpdateJobRequest {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.updates) == 0 {
+		return nil
+	}
+	return f.updates[len(f.updates)-1]
+}
+
 func (f *fakeRanger) keyByPrefix(prefix string) *apikeysv1.APIKey {
 	for _, k := range f.listedKeys() {
 		if k.GetPrefix() == prefix {
@@ -268,7 +339,7 @@ func (j *fakeJobs) f() *fakeRanger { return (*fakeRanger)(j) }
 
 func (j *fakeJobs) GetJobStatus(_ context.Context, req *jobsv1.GetJobStatusRequest) (*jobsv1.GetJobStatusResponse, error) {
 	f := j.f()
-	if err := f.enter("GetJobStatus"); err != nil {
+	if err := f.enter("GetJobStatus", req); err != nil {
 		return nil, err
 	}
 	f.mu.Lock()
@@ -290,7 +361,7 @@ func (j *fakeJobs) GetJobStatus(_ context.Context, req *jobsv1.GetJobStatusReque
 
 func (j *fakeJobs) CreateJob(_ context.Context, req *jobsv1.CreateJobRequest) (*jobsv1.CreateJobResponse, error) {
 	f := j.f()
-	if err := f.enter("CreateJob"); err != nil {
+	if err := f.enter("CreateJob", req); err != nil {
 		return nil, err
 	}
 	f.mu.Lock()
@@ -309,7 +380,7 @@ func (j *fakeJobs) CreateJob(_ context.Context, req *jobsv1.CreateJobRequest) (*
 
 func (j *fakeJobs) GetJob(_ context.Context, req *jobsv1.GetJobRequest) (*jobsv1.GetJobResponse, error) {
 	f := j.f()
-	if err := f.enter("GetJob"); err != nil {
+	if err := f.enter("GetJob", req); err != nil {
 		return nil, err
 	}
 	f.mu.Lock()
@@ -323,7 +394,7 @@ func (j *fakeJobs) GetJob(_ context.Context, req *jobsv1.GetJobRequest) (*jobsv1
 
 func (j *fakeJobs) UpdateJob(_ context.Context, req *jobsv1.UpdateJobRequest) (*jobsv1.UpdateJobResponse, error) {
 	f := j.f()
-	if err := f.enter("UpdateJob"); err != nil {
+	if err := f.enter("UpdateJob", req); err != nil {
 		return nil, err
 	}
 	f.mu.Lock()
@@ -331,6 +402,10 @@ func (j *fakeJobs) UpdateJob(_ context.Context, req *jobsv1.UpdateJobRequest) (*
 	job, ok := f.jobs[req.GetJob().GetId()]
 	if !ok {
 		return nil, connect.NewError(connect.CodeNotFound, "job not found")
+	}
+	f.updates = append(f.updates, proto.Clone(req).(*jobsv1.UpdateJobRequest))
+	if err := checkExpectedLabels(job, req.GetExpectedLabels()); err != nil {
+		return nil, err
 	}
 	for _, p := range req.GetUpdateMask().GetPaths() {
 		if !slices.Contains([]string{"spec", "description", "labels"}, p) {
@@ -357,21 +432,26 @@ func (j *fakeJobs) UpdateJob(_ context.Context, req *jobsv1.UpdateJobRequest) (*
 
 func (j *fakeJobs) DeleteJob(_ context.Context, req *jobsv1.DeleteJobRequest) (*jobsv1.DeleteJobResponse, error) {
 	f := j.f()
-	if err := f.enter("DeleteJob"); err != nil {
+	if err := f.enter("DeleteJob", req); err != nil {
 		return nil, err
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if _, ok := f.jobs[req.GetId()]; !ok {
+	job, ok := f.jobs[req.GetId()]
+	if !ok {
 		return nil, connect.NewError(connect.CodeNotFound, "job not found")
+	}
+	f.deletes = append(f.deletes, proto.Clone(req).(*jobsv1.DeleteJobRequest))
+	if err := checkExpectedLabels(job, req.GetExpectedLabels()); err != nil {
+		return nil, err
 	}
 	delete(f.jobs, req.GetId())
 	return &jobsv1.DeleteJobResponse{}, nil
 }
 
-func (j *fakeJobs) ListJobs(_ context.Context, _ *jobsv1.ListJobsRequest) (*jobsv1.ListJobsResponse, error) {
+func (j *fakeJobs) ListJobs(_ context.Context, req *jobsv1.ListJobsRequest) (*jobsv1.ListJobsResponse, error) {
 	f := j.f()
-	if err := f.enter("ListJobs"); err != nil {
+	if err := f.enter("ListJobs", req); err != nil {
 		return nil, err
 	}
 	f.mu.Lock()
@@ -392,7 +472,7 @@ func (a *fakeAPIKeys) f() *fakeRanger { return (*fakeRanger)(a) }
 
 func (a *fakeAPIKeys) CreateAPIKey(_ context.Context, req *apikeysv1.CreateAPIKeyRequest) (*apikeysv1.CreateAPIKeyResponse, error) {
 	f := a.f()
-	if err := f.enter("CreateAPIKey"); err != nil {
+	if err := f.enter("CreateAPIKey", req); err != nil {
 		return nil, err
 	}
 	if req.GetRole() == apikeysv1.APIKeyRole_API_KEY_ROLE_ADMIN || req.GetRole() == apikeysv1.APIKeyRole_API_KEY_ROLE_UNSPECIFIED {
@@ -400,6 +480,7 @@ func (a *fakeAPIKeys) CreateAPIKey(_ context.Context, req *apikeysv1.CreateAPIKe
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.creates = append(f.creates, proto.Clone(req).(*apikeysv1.CreateAPIKeyRequest))
 	jobID := ""
 	if ref := req.GetJob(); ref != nil {
 		for _, job := range f.jobs {
@@ -411,18 +492,35 @@ func (a *fakeAPIKeys) CreateAPIKey(_ context.Context, req *apikeysv1.CreateAPIKe
 			return nil, connect.NewError(connect.CodeNotFound, "job not found")
 		}
 	}
+	if id := req.GetJobId(); id != "" {
+		// An id pins one incarnation of the job: a recreated job has another.
+		if _, ok := f.jobs[id]; !ok {
+			return nil, connect.NewError(connect.CodeNotFound, "job not found")
+		}
+		jobID = id
+	}
 	k := f.newKeyLocked(req.GetName(), req.GetRole(), jobID)
 	return &apikeysv1.CreateAPIKeyResponse{ApiKey: proto.Clone(k.rec).(*apikeysv1.APIKey), Key: k.secret}, nil
 }
 
 func (a *fakeAPIKeys) ListAPIKeys(_ context.Context, req *apikeysv1.ListAPIKeysRequest) (*apikeysv1.ListAPIKeysResponse, error) {
 	f := a.f()
-	if err := f.enter("ListAPIKeys"); err != nil {
+	if err := f.enter("ListAPIKeys", req); err != nil {
 		return nil, err
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	resp := &apikeysv1.ListAPIKeysResponse{}
+	size := int(req.GetPageSize())
+	if size == 0 {
+		size = 100
+	}
+	if f.pageLimit > 0 && size > f.pageLimit {
+		size = f.pageLimit
+	}
+	// Keyset pagination in (created_at, prefix) order, as the real server:
+	// the token names the last key returned, so revoking keys between pages
+	// skips none.
+	var matching []*apikeysv1.APIKey
 	for _, k := range f.keys {
 		if req.NamePrefix != nil && !strings.HasPrefix(k.rec.Name, req.GetNamePrefix()) {
 			continue
@@ -430,22 +528,49 @@ func (a *fakeAPIKeys) ListAPIKeys(_ context.Context, req *apikeysv1.ListAPIKeysR
 		if k.rec.RevokedAt != nil && !req.GetIncludeRevoked() {
 			continue
 		}
-		resp.ApiKeys = append(resp.ApiKeys, proto.Clone(k.rec).(*apikeysv1.APIKey))
+		matching = append(matching, k.rec)
+	}
+	slices.SortFunc(matching, func(a, b *apikeysv1.APIKey) int {
+		if c := a.CreatedAt.AsTime().Compare(b.CreatedAt.AsTime()); c != 0 {
+			return c
+		}
+		return strings.Compare(a.Prefix, b.Prefix)
+	})
+	after := req.GetPageToken()
+	resp := &apikeysv1.ListAPIKeysResponse{}
+	for _, k := range matching {
+		if after != "" && keyToken(k) <= after {
+			continue
+		}
+		if len(resp.ApiKeys) == size {
+			resp.NextPageToken = keyToken(resp.ApiKeys[len(resp.ApiKeys)-1])
+			break
+		}
+		resp.ApiKeys = append(resp.ApiKeys, proto.Clone(k).(*apikeysv1.APIKey))
 	}
 	return resp, nil
 }
 
 func (a *fakeAPIKeys) RevokeAPIKey(_ context.Context, req *apikeysv1.RevokeAPIKeyRequest) (*apikeysv1.RevokeAPIKeyResponse, error) {
 	f := a.f()
-	if err := f.enter("RevokeAPIKey"); err != nil {
+	if err := f.enter("RevokeAPIKey", req); err != nil {
 		return nil, err
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.revokes = append(f.revokes, proto.Clone(req).(*apikeysv1.RevokeAPIKeyRequest))
 	for _, k := range f.keys {
 		if k.rec.Prefix == req.GetPrefix() {
-			if k.rec.RevokedAt == nil {
-				k.rec.RevokedAt = timestamppb.New(f.clock.Now())
+			switch at := req.GetAt(); {
+			case at == nil:
+				if k.rec.RevokedAt == nil {
+					k.rec.RevokedAt = timestamppb.New(f.clock.Now())
+				}
+			case !at.AsTime().After(f.clock.Now()):
+				return nil, connect.NewError(connect.CodeInvalidArgument, "at is in the past")
+			case k.rec.ExpiresAt == nil || at.AsTime().Before(k.rec.ExpiresAt.AsTime()):
+				// A key never lives longer for it.
+				k.rec.ExpiresAt = at
 			}
 			return &apikeysv1.RevokeAPIKeyResponse{}, nil
 		}
@@ -480,4 +605,32 @@ func nextSpec(cur, in *jobsv1.JobSpec) (*jobsv1.JobSpec, error) {
 		return nil, connect.NewError(connect.CodeInvalidArgument, "unknown membership_source "+m)
 	}
 	return next, nil
+}
+
+// keyToken is the keyset position of a key: sortable text for (created_at, prefix).
+func keyToken(k *apikeysv1.APIKey) string {
+	return fmt.Sprintf("%020d|%s", k.CreatedAt.AsTime().UnixNano(), k.Prefix)
+}
+
+// checkExpectedLabels is the precondition of UpdateJob and DeleteJob: each
+// listed label must have exactly the given value, "" meaning absent.
+func checkExpectedLabels(job *jobsv1.Job, want map[string]string) error {
+	for k, v := range want {
+		have, present := job.Labels[k]
+		if (v == "" && present) || (v != "" && (!present || have != v)) {
+			return connect.NewError(connect.CodeFailedPrecondition, "label "+k+" does not have the expected value")
+		}
+	}
+	return nil
+}
+
+// setKeyExpiry sets a stored key's expires_at, as a mint with an expiry would.
+func (f *fakeRanger) setKeyExpiry(prefix string, at time.Time) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, k := range f.keys {
+		if k.rec.Prefix == prefix {
+			k.rec.ExpiresAt = timestamppb.New(at)
+		}
+	}
 }

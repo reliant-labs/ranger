@@ -3,6 +3,7 @@ package v1alpha1
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -31,7 +32,18 @@ const (
 
 	// MaxKeyNameLen is the longest name Ranger accepts for an API key
 	// (CreateAPIKeyRequest.name).
-	MaxKeyNameLen = 253
+	MaxKeyNameLen = 512
+
+	// MaxInstanceLen bounds an operator instance name: it is part of every
+	// key name and a label value, and the finalizer's name carries it.
+	MaxInstanceLen = 40
+
+	// DefaultInstance is the instance of an operator that is not given one.
+	DefaultInstance = "default"
+
+	// defaultLoadSource is what an unset spec.loadSource means to the server,
+	// and so to the policy.
+	defaultLoadSource = "rangelet"
 )
 
 var (
@@ -41,16 +53,31 @@ var (
 	serviceNameRE = regexp.MustCompile(`^[a-z]([-a-z0-9]*[a-z0-9])?$`)
 	// secretNameRE is a Kubernetes Secret name (a DNS-1123 subdomain).
 	secretNameRE = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`)
+	// instanceRE is a DNS label: an instance name is a label value, a part of
+	// a finalizer name and a part of key names.
+	instanceRE = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
 )
 
 // KeyNamePrefix is the name prefix of every API key minted for the RangerJob
-// with the given UID. Ranger's key name is the operator's ledger of what it
-// minted (docs/design/operator.md, Decision 5).
-func KeyNamePrefix(uid string) string { return "rangerjob/" + uid + "/" }
+// with the given UID by the operator instance: rangerjob/<instance>/<uid>/.
+// Ranger's key name is the operator's ledger of what it minted (Decision 5).
+// The instance is part of it so two operators never list, sweep or revoke
+// each other's keys (M4).
+func KeyNamePrefix(instance, uid string) string {
+	return "rangerjob/" + instance + "/" + uid + "/"
+}
 
 // KeyName is the name of the key minted for the credential delivered in
 // secretName.
-func KeyName(uid, secretName string) string { return KeyNamePrefix(uid) + secretName }
+func KeyName(instance, uid, secretName string) string {
+	return KeyNamePrefix(instance, uid) + secretName
+}
+
+// ValidInstance reports whether name can be an operator instance: a DNS label
+// of at most MaxInstanceLen characters.
+func ValidInstance(name string) bool {
+	return len(name) > 0 && len(name) <= MaxInstanceLen && instanceRE.MatchString(name)
+}
 
 // FromUnstructured decodes a RangerJob read through the dynamic client or an
 // informer. It never registers a scheme (Decision 8).
@@ -95,6 +122,34 @@ func StatusToUnstructured(st *RangerJobStatus) (map[string]any, error) {
 type Options struct {
 	// AllowJobNamespaceOverride honors spec.jobNamespace (Decision 3).
 	AllowJobNamespaceOverride bool
+	// Policy bounds what a RangerJob may ask for (L9). The zero Policy
+	// allows everything the server allows.
+	Policy Policy
+	// Instance is this operator's instance name (M4); empty is "default". It
+	// is a label on the job and part of key names.
+	Instance string
+}
+
+// InstanceName is the instance with its default applied.
+func (o Options) InstanceName() string {
+	if o.Instance == "" {
+		return DefaultInstance
+	}
+	return o.Instance
+}
+
+// Policy is the operator's bound on RangerJob specs: what a namespace user
+// who may create RangerJobs may make Ranger do (docs/design/operator.md, L9).
+type Policy struct {
+	// LoadSources a spec may name; empty allows any. An unset loadSource is
+	// the server default (rangelet).
+	LoadSources []string
+	// MaxReplicas bounds minReplicas and maxReplicas; 0 is unbounded.
+	MaxReplicas int32
+	// MinRebalanceInterval and MinTaskTTL bound the spec's values when set;
+	// 0 is unbounded.
+	MinRebalanceInterval time.Duration
+	MinTaskTTL           time.Duration
 }
 
 // InvalidSpecError lists everything wrong with a RangerJob, so one reconcile
@@ -105,6 +160,15 @@ func (e *InvalidSpecError) Error() string {
 	return "invalid spec: " + strings.Join(e.Problems, "; ")
 }
 
+// PolicyViolationError is a spec that is valid but outside the operator's
+// policy (L9). It is reported as PolicyViolation, apart from InvalidSpec: the
+// spec is not wrong, this operator is configured not to allow it.
+type PolicyViolationError struct{ Problems []string }
+
+func (e *PolicyViolationError) Error() string {
+	return "outside the operator's policy: " + strings.Join(e.Problems, "; ")
+}
+
 // Desired is the Ranger job a RangerJob declares.
 type Desired struct {
 	// Namespace and Name identify the Ranger job.
@@ -113,7 +177,7 @@ type Desired struct {
 
 	Description string
 	Spec        *jobsv1.JobSpec
-	// Labels are the four operator labels (Decision 3) that mark the job as
+	// Labels are the operator labels (Decision 3, H2) that mark the job as
 	// owned by this RangerJob. Labels others put on the job are preserved.
 	Labels map[string]string
 }
@@ -153,13 +217,15 @@ func (s *RangerJobSpec) EffectiveDeletionPolicy() DeletionPolicy {
 }
 
 // OwnerLabels are the labels that mark a Ranger job as managed by this
-// RangerJob.
-func OwnerLabels(rj *RangerJob) map[string]string {
+// RangerJob under the operator instance. The RangerJob's name is not among
+// them: a name may be 253 characters and a label value holds 63 (H2). The UID
+// is the marker.
+func OwnerLabels(rj *RangerJob, instance string) map[string]string {
 	return map[string]string{
 		JobLabelManagedBy:      ManagedBy,
 		JobLabelOwnerUID:       string(rj.UID),
 		JobLabelOwnerNamespace: rj.Namespace,
-		JobLabelOwnerName:      rj.Name,
+		LabelOperatorInstance:  instance,
 	}
 }
 
@@ -266,17 +332,23 @@ func (rj *RangerJob) Desired(opts Options) (*Desired, error) {
 		v.addf("spec.deletionPolicy %q must be %s or %s", s.DeletionPolicy, DeletionDelete, DeletionRetain)
 	}
 	v.duration("spec.credentialRotationGrace", s.CredentialRotationGrace, true)
+	if s.OperatorInstance != "" && !ValidInstance(s.OperatorInstance) {
+		v.addf("spec.operatorInstance %q must be a DNS label of at most %d characters", s.OperatorInstance, MaxInstanceLen)
+	}
 	v.credentials(rj)
 
 	if len(v.problems) > 0 {
 		return nil, &InvalidSpecError{Problems: v.problems}
+	}
+	if problems := opts.Policy.check(s); len(problems) > 0 {
+		return nil, &PolicyViolationError{Problems: problems}
 	}
 	return &Desired{
 		Namespace:   namespace,
 		Name:        name,
 		Description: s.Description,
 		Spec:        spec,
-		Labels:      OwnerLabels(rj),
+		Labels:      OwnerLabels(rj, opts.InstanceName()),
 	}, nil
 }
 
@@ -388,6 +460,44 @@ func (v *validator) kubernetesMembership(rj *RangerJob) *structpb.Struct {
 	return st
 }
 
+// check lists what a valid spec asks for beyond the policy.
+func (p Policy) check(s *RangerJobSpec) []string {
+	var out []string
+	if len(p.LoadSources) > 0 {
+		source := s.LoadSource
+		if source == "" {
+			source = defaultLoadSource
+		}
+		if !slices.Contains(p.LoadSources, source) {
+			out = append(out, fmt.Sprintf("spec.loadSource %q is not allowed here (allowed: %s)", source, strings.Join(p.LoadSources, ", ")))
+		}
+	}
+	if p.MaxReplicas > 0 {
+		for field, n := range map[string]*int32{"spec.minReplicas": s.MinReplicas, "spec.maxReplicas": s.MaxReplicas} {
+			if n != nil && *n > p.MaxReplicas {
+				out = append(out, fmt.Sprintf("%s %d is above the operator's limit of %d", field, *n, p.MaxReplicas))
+			}
+		}
+	}
+	for _, b := range []struct {
+		field, value string
+		min          time.Duration
+	}{
+		{"spec.rebalanceInterval", s.RebalanceInterval, p.MinRebalanceInterval},
+		{"spec.taskTTL", s.TaskTTL, p.MinTaskTTL},
+	} {
+		if b.min <= 0 || b.value == "" {
+			continue
+		}
+		// The value parsed in the validation that came first.
+		if d, err := time.ParseDuration(b.value); err == nil && d < b.min {
+			out = append(out, fmt.Sprintf("%s %s is below the operator's minimum of %s", b.field, b.value, b.min))
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
 func (v *validator) credentials(rj *RangerJob) {
 	creds := rj.Spec.Credentials
 	if len(creds) > MaxCredentials {
@@ -406,10 +516,5 @@ func (v *validator) credentials(rj *RangerJob) {
 			v.addf("%s.secretName %q is used twice", field, c.SecretName)
 		}
 		seen[c.SecretName] = true
-		// The key's name embeds the UID and the Secret's name, and Ranger caps
-		// key names.
-		if rj.UID != "" && len(KeyName(string(rj.UID), c.SecretName)) > MaxKeyNameLen {
-			v.addf("%s.secretName %q is too long: the key name %q would exceed %d characters", field, c.SecretName, KeyNamePrefix(string(rj.UID))+"…", MaxKeyNameLen)
-		}
 	}
 }

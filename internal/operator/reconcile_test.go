@@ -23,7 +23,7 @@ const (
 	testName    = "cart"
 	testUID     = "uid-1"
 	testSecret  = "cart-ranger-proxy"
-	testKeyName = "rangerjob/uid-1/cart-ranger-proxy"
+	testKeyName = "rangerjob/default/uid-1/cart-ranger-proxy"
 )
 
 // cartJob is the RangerJob of the design's example: Kubernetes membership and
@@ -70,7 +70,7 @@ func TestReconcileCreatesJobCredentialsAndStatus(t *testing.T) {
 	}
 	wantLabels := map[string]string{
 		v1alpha1.JobLabelManagedBy: "ranger-operator", v1alpha1.JobLabelOwnerUID: testUID,
-		v1alpha1.JobLabelOwnerNamespace: testNS, v1alpha1.JobLabelOwnerName: testName,
+		v1alpha1.JobLabelOwnerNamespace: testNS, v1alpha1.LabelOperatorInstance: testInstance,
 	}
 	if len(job.Labels) != len(wantLabels) {
 		t.Errorf("labels = %v", job.Labels)
@@ -103,7 +103,7 @@ func TestReconcileCreatesJobCredentialsAndStatus(t *testing.T) {
 			t.Errorf("Secret %s = %q, want %q", k, got, want)
 		}
 	}
-	if sec.Labels[v1alpha1.LabelManagedBy] != v1alpha1.ManagedBy || sec.Labels[v1alpha1.LabelRangerJob] != testName {
+	if sec.Labels[v1alpha1.LabelManagedBy] != v1alpha1.ManagedBy || sec.Labels[v1alpha1.LabelRangerJobUID] != testUID {
 		t.Errorf("Secret labels = %v", sec.Labels)
 	}
 	if string(sec.Type) != "Opaque" {
@@ -120,7 +120,7 @@ func TestReconcileCreatesJobCredentialsAndStatus(t *testing.T) {
 
 	// Status: synced, no assignment yet.
 	rj := e.readRJ(testNS, testName)
-	if len(rj.Finalizers) != 1 || rj.Finalizers[0] != v1alpha1.Finalizer {
+	if len(rj.Finalizers) != 1 || rj.Finalizers[0] != v1alpha1.Finalizer(testInstance) {
 		t.Errorf("finalizers = %v", rj.Finalizers)
 	}
 	e.wantCondition(rj, v1alpha1.ConditionSynced, metav1.ConditionTrue, v1alpha1.ReasonSynced)
@@ -296,7 +296,7 @@ func TestReconcileAdoption(t *testing.T) {
 
 	t.Run("refused without the annotation", func(t *testing.T) {
 		e := newEnv(t)
-		job := e.ranger.seedJob(testNS, testName, storedSpec(), map[string]string{"team": "x"})
+		job := e.ranger.seedJob(testNS, testName, storedSpec(), map[string]string{"team": "x", v1alpha1.JobLabelAdoptableBy: testUID})
 		e.addRJ(cartJob(nil))
 		res, err := e.reconcile(testNS, testName)
 		if err != nil || res.RequeueAfter != 30*time.Second {
@@ -319,7 +319,7 @@ func TestReconcileAdoption(t *testing.T) {
 
 	t.Run("adopted with the annotation", func(t *testing.T) {
 		e := newEnv(t)
-		job := e.ranger.seedJob(testNS, testName, storedSpec(), map[string]string{"team": "x"})
+		job := e.ranger.seedJob(testNS, testName, storedSpec(), map[string]string{"team": "x", v1alpha1.JobLabelAdoptableBy: testUID})
 		e.addRJ(cartJob(func(rj *v1alpha1.RangerJob) {
 			rj.Annotations = map[string]string{v1alpha1.AnnotationAdopt: "true"}
 		}))
@@ -349,7 +349,7 @@ func TestReconcileAdoption(t *testing.T) {
 		e := newEnv(t)
 		job := e.ranger.seedJob(testNS, testName, storedSpec(), map[string]string{
 			v1alpha1.JobLabelManagedBy: "ranger-operator", v1alpha1.JobLabelOwnerUID: "someone-else",
-			v1alpha1.JobLabelOwnerNamespace: "other", v1alpha1.JobLabelOwnerName: "cart",
+			v1alpha1.JobLabelOwnerNamespace: "other", v1alpha1.LabelOperatorInstance: testInstance,
 		})
 		e.addRJ(cartJob(func(rj *v1alpha1.RangerJob) {
 			rj.Annotations = map[string]string{v1alpha1.AnnotationAdopt: "true"}
@@ -360,7 +360,7 @@ func TestReconcileAdoption(t *testing.T) {
 		}
 		rj := e.readRJ(testNS, testName)
 		e.wantCondition(rj, v1alpha1.ConditionSynced, metav1.ConditionFalse, v1alpha1.ReasonOwnedElsewhere)
-		if !strings.Contains(rj.Status.LastError, "other/cart") {
+		if !strings.Contains(rj.Status.LastError, "someone-else") {
 			t.Errorf("lastError = %q, want the other owner named", rj.Status.LastError)
 		}
 		if !proto.Equal(e.ranger.findJob(testNS, testName), job) {
@@ -407,11 +407,11 @@ func TestReconcileDrift(t *testing.T) {
 		e.addRJ(cartJob(nil))
 		e.settle(testNS, testName)
 		job := e.ranger.findJob(testNS, testName)
-		e.ranger.setJob(job.Id, func(j *jobsv1.Job) { delete(j.Labels, v1alpha1.JobLabelOwnerName) })
+		e.ranger.setJob(job.Id, func(j *jobsv1.Job) { delete(j.Labels, v1alpha1.JobLabelOwnerNamespace) })
 		// With the owner-uid label intact the job is still ours; the missing
 		// label is put back.
 		e.mustReconcile(testNS, testName)
-		if got := e.ranger.findJob(testNS, testName); got.Labels[v1alpha1.JobLabelOwnerName] != testName {
+		if got := e.ranger.findJob(testNS, testName); got.Labels[v1alpha1.JobLabelOwnerNamespace] != testNS {
 			t.Errorf("labels = %v", got.Labels)
 		}
 	})
@@ -487,7 +487,7 @@ func TestReconcileDrift(t *testing.T) {
 func TestReconcileFixedFieldConflict(t *testing.T) {
 	owned := map[string]string{
 		v1alpha1.JobLabelManagedBy: "ranger-operator", v1alpha1.JobLabelOwnerUID: testUID,
-		v1alpha1.JobLabelOwnerNamespace: testNS, v1alpha1.JobLabelOwnerName: testName,
+		v1alpha1.JobLabelOwnerNamespace: testNS, v1alpha1.LabelOperatorInstance: testInstance,
 	}
 	for _, tc := range []struct {
 		name   string

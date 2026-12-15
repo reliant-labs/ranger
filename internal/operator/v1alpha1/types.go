@@ -32,30 +32,48 @@ const APIVersion = Group + "/" + Version
 
 // Annotations, labels and the finalizer the operator reads and writes.
 const (
-	// Finalizer holds a RangerJob until its Ranger job and keys are cleaned up.
-	Finalizer = Group + "/finalizer"
+	// FinalizerPrefix + an operator instance name is the finalizer that holds
+	// a RangerJob until its Ranger job and keys are cleaned up, and marks
+	// which instance claimed it (docs/design/operator.md, M4). Use Finalizer.
+	FinalizerPrefix = Group + "/finalizer."
+	// AnnotationOperatorInstance records the instance that claimed a
+	// RangerJob (informational; the finalizer is the claim).
+	AnnotationOperatorInstance = Group + "/operator-instance"
 	// AnnotationAdopt "true" lets a RangerJob take over an existing Ranger job
 	// that no RangerJob owns (Decision 3).
 	AnnotationAdopt = Group + "/adopt"
 	// AnnotationRotate: any change re-mints every credential (Decision 5).
 	AnnotationRotate = Group + "/rotate"
+	// AnnotationSecretRotation on a credential Secret: the value of the
+	// RangerJob's rotate annotation its key was minted for, so a rotation is
+	// done once per Secret even when the status that reports it is lost.
+	AnnotationSecretRotation = Group + "/rotation"
 	// AnnotationKeyPrefix on a credential Secret: the lookup prefix of the key
 	// it holds.
 	AnnotationKeyPrefix = Group + "/key-prefix"
-	// LabelRangerJob on a credential Secret: the RangerJob's name.
-	LabelRangerJob = Group + "/rangerjob"
+	// LabelRangerJobUID on a credential Secret: the RangerJob's UID (a name
+	// may be 253 characters, longer than a label value; M2b lists by it).
+	LabelRangerJobUID = Group + "/rangerjob-uid"
+	// LabelOperatorInstance on a credential Secret and a Ranger job: the
+	// operator instance that manages it (M4).
+	LabelOperatorInstance = Group + "/operator-instance"
 	// LabelManagedBy / ManagedBy mark credential Secrets (the operator's Secret
 	// informer selects on it) and, in Ranger, the jobs the operator manages.
 	LabelManagedBy = "app.kubernetes.io/managed-by"
 	ManagedBy      = "ranger-operator"
 )
 
+// Finalizer is the finalizer of the operator instance named instance.
+func Finalizer(instance string) string { return FinalizerPrefix + instance }
+
 // Labels the operator writes on the Ranger jobs it manages (Job.labels).
 const (
 	JobLabelManagedBy      = Group + "/managed-by"
 	JobLabelOwnerUID       = Group + "/owner-uid"
 	JobLabelOwnerNamespace = Group + "/owner-namespace"
-	JobLabelOwnerName      = Group + "/owner-name"
+	// JobLabelAdoptableBy is set by a Ranger admin on an existing job to let
+	// the RangerJob with that UID adopt it (M1).
+	JobLabelAdoptableBy = Group + "/adoptable-by"
 )
 
 // Secret data keys: the environment variables ranger sidecar, ranger extproc
@@ -120,6 +138,10 @@ const MaxCredentials = 8
 type RangerJobSpec struct {
 	// JobName is the Ranger job's name; default metadata.name. Immutable.
 	JobName string `json:"jobName,omitempty"`
+	// OperatorInstance names the operator instance that reconciles this
+	// RangerJob; empty lets an instance with --claim-unassigned claim it.
+	// Immutable.
+	OperatorInstance string `json:"operatorInstance,omitempty"`
 	// JobNamespace is the Ranger job's namespace; default metadata.namespace.
 	// Immutable. Honored only with --allow-job-namespace-override.
 	JobNamespace string `json:"jobNamespace,omitempty"`
@@ -231,6 +253,9 @@ const (
 	ReasonOwnedElsewhere     = "OwnedElsewhere"
 	ReasonCredentialConflict = "CredentialConflict"
 	ReasonCredentialError    = "CredentialError"
+	// ReasonPolicyViolation: the spec is valid but outside what this
+	// operator's policy allows (L9).
+	ReasonPolicyViolation = "PolicyViolation"
 
 	ReasonLive         = "Live"
 	ReasonNotSynced    = "NotSynced"
