@@ -3,7 +3,7 @@ module github.com/reliant-labs/ranger/gen
 go 1.27.5
 
 require (
-	buf.build/gen/go/bufbuild/protovalidate/protocolbuffers/go v1.36.12-20260825204119-511051f7f437.2
+	buf.build/gen/go/bufbuild/protovalidate/protocolbuffers/go v1.36.12-20261204210525-474a40234d2e.2
 	connectrpc.com/connect/v2 v2.0.2
 	// The generated *.pb.go in this module blank-import forge's shared
 	// forgepb package (proto/forge/v1/forge.proto declares
@@ -14,6 +14,6 @@ require (
 	// module requires. (Maintainers building against unpublished forge/pkg
 	// bridge both modules with a gitignored go.work — never a committed
 	// replace.)
-	github.com/reliant-labs/forge v1.23.0
+	github.com/reliant-labs/forge v1.34.0
 	google.golang.org/protobuf v1.36.12
 )
