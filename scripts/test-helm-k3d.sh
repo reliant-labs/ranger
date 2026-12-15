@@ -110,6 +110,7 @@ helm upgrade --install "${chart[@]}"
 k rollout status deployment/smoke-ranger --timeout=120s
 # Give kubectl a dynamic local port. Reconnect explicitly after a rollout.
 forward() {
+  : > "$work/port" # exists before the background process opens it
   kubectl -n "$namespace" port-forward svc/smoke-ranger :8080 > "$work/port" 2>&1 &
   port_pid=$!
   pids+=("$port_pid")

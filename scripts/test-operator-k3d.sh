@@ -85,7 +85,13 @@ cleanup() {
     k3d cluster delete "$cluster"
     # On a loaded Docker host k3d can fail to remove its node container;
     # never leave the cluster's containers, network or volume behind.
-    docker ps -aq --filter "label=k3d.cluster=$cluster" | xargs -r docker rm -f >/dev/null 2>&1
+    # A busy daemon can take a while to kill a node ("did not receive an exit
+    # event"), so retry for a minute before giving up on the network and volume.
+    for _ in {1..12}; do
+      [[ -z $(docker ps -aq --filter "label=k3d.cluster=$cluster") ]] && break
+      docker ps -aq --filter "label=k3d.cluster=$cluster" | xargs -r docker rm -f >/dev/null 2>&1
+      sleep 5
+    done
     docker network rm "k3d-$cluster" >/dev/null 2>&1
     docker volume rm "k3d-$cluster-images" >/dev/null 2>&1
   fi
@@ -272,6 +278,7 @@ kubectl wait --for=condition=Established crd/rangerjobs.ranger.reliantlabs.io --
 
 # Create the file first: the backgrounded redirect may not have when sed reads it.
 : >"$work/port"
+: > "$work/port" # exists before the background process opens it
 kubectl -n ranger port-forward svc/$release-ranger :8080 > "$work/port" 2>&1 &
 pids+=("$!")
 port=
