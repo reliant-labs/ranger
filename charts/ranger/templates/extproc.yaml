@@ -19,6 +19,7 @@ apiVersion: v1
 kind: ConfigMap
 metadata:
   name: {{ include "ranger.extproc.fullname" . }}
+  namespace: {{ include "ranger.extproc.namespace" . }}
   labels: {{- include "ranger.extproc.selectorLabels" . | nindent 4 }}
 data:
   routes.yaml: |
@@ -28,6 +29,7 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: {{ include "ranger.extproc.fullname" . }}
+  namespace: {{ include "ranger.extproc.namespace" . }}
   labels: {{- include "ranger.extproc.selectorLabels" . | nindent 4 }}
 spec:
   replicas: {{ .Values.extproc.replicaCount }}
@@ -40,7 +42,15 @@ spec:
     matchLabels: {{- include "ranger.extproc.selectorLabels" . | nindent 6 }}
   template:
     metadata:
-      labels: {{- include "ranger.extproc.selectorLabels" . | nindent 8 }}
+      labels:
+        {{- include "ranger.extproc.selectorLabels" . | nindent 8 }}
+        {{- if and .Values.istio.enabled .Values.istio.extprocSidecar }}
+        # Istio's sidecar: mesh mTLS on the ext_proc stream (docs/istio.md).
+        sidecar.istio.io/inject: "true"
+        {{- end }}
+        {{- with .Values.extproc.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
       annotations:
         # Roll the pods when the route table changes.
         checksum/routes: {{ $routes | sha256sum }}
@@ -70,7 +80,7 @@ spec:
               containerPort: 9003
           env:
             - name: RANGER_URL
-              value: {{ default (printf "http://%s:%v" (include "ranger.fullname" .) .Values.service.port) .Values.extproc.rangerURL | quote }}
+              value: {{ default (include "ranger.extproc.defaultRangerURL" .) .Values.extproc.rangerURL | quote }}
             - name: RANGER_EXTPROC_ROUTES
               value: /etc/ranger/routes.yaml
             - name: RANGER_EXTPROC_LISTEN_ADDR
@@ -145,6 +155,7 @@ apiVersion: v1
 kind: Service
 metadata:
   name: {{ include "ranger.extproc.fullname" . }}
+  namespace: {{ include "ranger.extproc.namespace" . }}
   labels: {{- include "ranger.extproc.selectorLabels" . | nindent 4 }}
 spec:
   type: ClusterIP
@@ -160,6 +171,7 @@ apiVersion: policy/v1
 kind: PodDisruptionBudget
 metadata:
   name: {{ include "ranger.extproc.fullname" . }}
+  namespace: {{ include "ranger.extproc.namespace" . }}
 spec:
   maxUnavailable: 1
   selector:
@@ -178,6 +190,7 @@ apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
   name: {{ include "ranger.extproc.fullname" $ }}
+  namespace: {{ include "ranger.extproc.namespace" $ }}
   labels: {{- include "ranger.extproc.selectorLabels" $ | nindent 4 }}
 spec:
   podSelector:

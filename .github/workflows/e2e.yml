@@ -74,3 +74,38 @@ jobs:
           path: |
             e2e/**/*.log
             /tmp/e2e-*
+
+  # The Istio suite (scripts/test-istio-k3d.sh) on a k3d cluster, building the
+  # image from this checkout: on labelled PRs and on demand. On main it runs
+  # against the published image instead (build-images.yml).
+  istio-k3d:
+    if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'run-e2e')) }}
+    name: Istio e2e (k3d)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Install k3d
+        env:
+          K3D_VERSION: v5.9.0
+        run: |
+          set -euo pipefail
+          work=$(mktemp -d)
+          trap 'rm -rf "$work"' EXIT
+          cd "$work"
+          base="https://github.com/k3d-io/k3d/releases/download/$K3D_VERSION"
+          curl --retry 3 -fsSLO "$base/k3d-linux-amd64"
+          curl --retry 3 -fsSLO "$base/checksums.txt"
+          awk '$2 == "_dist/k3d-linux-amd64" {print $1, " k3d-linux-amd64"}' checksums.txt | sha256sum --check --strict
+          sudo install -m 0755 k3d-linux-amd64 /usr/local/bin/k3d
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.19.0
+      - uses: azure/setup-kubectl@v4
+        with:
+          version: v1.35.5
+      - name: Test Istio routing in k3d
+        run: scripts/test-istio-k3d.sh

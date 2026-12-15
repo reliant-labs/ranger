@@ -35,6 +35,31 @@ seccompProfile:
 {{- printf "%s-ranger-extproc" .Release.Name | trunc 55 | trimSuffix "-" -}}
 {{- end -}}
 
+{{/*
+The namespace ranger extproc runs in: extproc.namespace, else the release's.
+An InferencePool's endpointPickerRef names a Service in the pool's own
+namespace, so the picker may have to run there (docs/design/istio.md).
+*/}}
+{{- define "ranger.extproc.namespace" -}}
+{{- $ns := toString (default .Release.Namespace .Values.extproc.namespace) -}}
+{{- if not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" $ns) -}}
+{{- fail (printf "extproc.namespace: %q is not a valid namespace name" $ns) -}}
+{{- end -}}
+{{- $ns -}}
+{{- end -}}
+
+{{/*
+The control plane URL extproc uses by default: this release's server Service,
+qualified with its namespace when extproc runs in another one.
+*/}}
+{{- define "ranger.extproc.defaultRangerURL" -}}
+{{- if eq (include "ranger.extproc.namespace" .) .Release.Namespace -}}
+{{- printf "http://%s:%v" (include "ranger.fullname" .) .Values.service.port -}}
+{{- else -}}
+{{- printf "http://%s.%s.svc:%v" (include "ranger.fullname" .) .Release.Namespace .Values.service.port -}}
+{{- end -}}
+{{- end -}}
+
 {{- define "ranger.extproc.selectorLabels" -}}
 app.kubernetes.io/name: ranger
 app.kubernetes.io/instance: {{ .Release.Name | quote }}

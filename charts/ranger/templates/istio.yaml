@@ -1,0 +1,222 @@
+{{- /*
+Istio integration (docs/istio.md, docs/design/istio.md): per target Service,
+EnvoyFilters that put ranger extproc in front of the Service's Istio cluster
+in the mesh clients' sidecars and in the listed gateways, and an
+AuthorizationPolicy admitting only those proxies to extproc.
+
+Each EnvoyFilter has three patches:
+  1. an ext_proc HTTP filter, disabled, named after the release and target,
+     calling extproc through Istio's own (mTLS, HTTP/2) cluster for its
+     Service;
+  2. the target's virtual host enables it (x-ranger-route names the route)
+     and strips any client-sent destination header;
+  3. the target's cluster balances with OverrideHost on the envoy.lb
+     metadata only, round robin as fallback.
+*/ -}}
+{{- if .Values.istio.enabled }}
+{{- $istio := .Values.istio }}
+{{- if not .Values.extproc.enabled }}
+{{- fail "istio.enabled needs extproc.enabled: ranger extproc is the picker Istio's proxies call" }}
+{{- end }}
+{{- if and $istio.extprocSidecar .Values.extproc.tls.existingSecret }}
+{{- fail "istio.extprocSidecar and extproc.tls are mutually exclusive: Istio's mTLS secures the ext_proc stream, and TLS inside it would make Istio treat the port as opaque TLS" }}
+{{- end }}
+{{- $domain := required "istio.clusterDomain is required" $istio.clusterDomain }}
+{{- $epNs := include "ranger.extproc.namespace" . }}
+{{- $epHost := printf "%s.%s.svc.%s" (include "ranger.extproc.fullname" .) $epNs $domain }}
+{{- $epCluster := printf "outbound|%v||%s" .Values.extproc.service.port $epHost }}
+{{- $routeNames := list }}
+{{- if kindIs "map" .Values.extproc.routes }}
+{{- range .Values.extproc.routes.routes }}
+{{- $routeNames = append $routeNames (toString .name) }}
+{{- end }}
+{{- end }}
+{{- $callers := list }}
+{{- $anyPeer := false }}
+{{- range $i, $t := $istio.targets }}
+{{- $name := toString $t.name }}
+{{- if not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" $name) }}
+{{- fail (printf "istio.targets[%d].name %q must be a DNS label (lowercase letters, digits and '-')" $i $name) }}
+{{- end }}
+{{- if gt (len $name) 30 }}
+{{- fail (printf "istio.targets[%d].name %q is longer than 30 characters" $i $name) }}
+{{- end }}
+{{- if not (and $t.service $t.namespace $t.port) }}
+{{- fail (printf "istio.targets[%d] (%s) needs service, namespace and port: the app's ClusterIP Service and its HTTP port" $i $name) }}
+{{- end }}
+{{- $route := toString (default $name $t.route) }}
+{{- if and $routeNames (not (has $route $routeNames)) }}
+{{- fail (printf "istio.targets[%d] (%s) names route %q, which extproc.routes does not define" $i $name $route) }}
+{{- end }}
+{{- $svcHost := printf "%s.%s.svc.%s" $t.service $t.namespace $domain }}
+{{- $filter := printf "ranger.ext_proc.%s.%s" $.Release.Name $name }}
+{{- $resName := printf "%s-%s" (include "ranger.fullname" $) $name | trunc 63 | trimSuffix "-" }}
+{{- $common := dict "filter" $filter "cluster" $epCluster "authority" $epHost "istio" $istio "svcHost" $svcHost "port" $t.port "route" $route }}
+{{- $sidecars := $t.sidecars | default dict }}
+{{- if (hasKey $sidecars "enabled" | ternary $sidecars.enabled true) }}
+{{- range ($sidecars.namespaces | default (list $t.namespace) | uniq) }}
+{{- $callers = append $callers (toString .) }}
+{{- if eq (toString .) (toString $istio.rootNamespace) }}
+{{- $anyPeer = true }}
+{{- end }}
+---
+# Mesh clients in {{ . }}{{ if eq (toString .) (toString $istio.rootNamespace) }} (the root namespace: every sidecar in the mesh){{ end }} route {{ $svcHost }}:{{ $t.port }} by key.
+apiVersion: networking.istio.io/v1alpha3
+kind: EnvoyFilter
+metadata:
+  name: {{ $resName }}
+  namespace: {{ . }}
+  labels: {{- include "ranger.extproc.selectorLabels" $ | nindent 4 }}
+spec:
+  {{- with $sidecars.workloadSelector }}
+  workloadSelector:
+    labels: {{- toYaml . | nindent 6 }}
+  {{- end }}
+  configPatches:
+    {{- include "ranger.istio.patches" (merge (dict "context" "SIDECAR_OUTBOUND" "listenerPort" $t.port "vhosts" (list (printf "%s:%v" $svcHost $t.port))) $common) | nindent 4 }}
+{{- end }}
+{{- end }}
+{{- range $g, $gw := $t.gateways }}
+{{- if not (and $gw.namespace $gw.selector $gw.virtualHosts) }}
+{{- fail (printf "istio.targets[%d].gateways[%d] (%s) needs namespace, selector and virtualHosts (the gateway's Envoy virtual host names, \"<host>:<port>\")" $i $g $name) }}
+{{- end }}
+{{- $callers = append $callers (toString $gw.namespace) }}
+---
+# The gateway selected by {{ toJson $gw.selector }} in {{ $gw.namespace }} routes {{ $svcHost }}:{{ $t.port }} by key.
+apiVersion: networking.istio.io/v1alpha3
+kind: EnvoyFilter
+metadata:
+  name: {{ printf "%s-gw%d" ($resName | trunc 58 | trimSuffix "-") $g }}
+  namespace: {{ $gw.namespace }}
+  labels: {{- include "ranger.extproc.selectorLabels" $ | nindent 4 }}
+spec:
+  workloadSelector:
+    labels: {{- toYaml $gw.selector | nindent 6 }}
+  configPatches:
+    {{- include "ranger.istio.patches" (merge (dict "context" "GATEWAY" "listenerPort" nil "vhosts" $gw.virtualHosts) $common) | nindent 4 }}
+{{- end }}
+{{- end }}
+{{- with $istio.authorizationPolicy }}
+{{- if .enabled }}
+{{- if not $istio.extprocSidecar }}
+{{- fail "istio.authorizationPolicy needs istio.extprocSidecar: Istio enforces it in extproc's sidecar" }}
+{{- end }}
+{{- $namespaces := concat $callers (.namespaces | default list) | uniq }}
+{{- if not (or .from $namespaces $anyPeer) }}
+{{- fail "istio.authorizationPolicy admits no one: add istio.targets, istio.authorizationPolicy.namespaces (e.g. an InferencePool's Gateway namespace) or istio.authorizationPolicy.from" }}
+{{- end }}
+---
+# Only the proxies that route through extproc may open ext_proc streams. A
+# namespace or principal source requires Istio mTLS, so plaintext callers
+# from outside the mesh are refused as well.
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata:
+  name: {{ include "ranger.extproc.fullname" $ }}
+  namespace: {{ $epNs }}
+  labels: {{- include "ranger.extproc.selectorLabels" $ | nindent 4 }}
+spec:
+  selector:
+    matchLabels: {{- include "ranger.extproc.selectorLabels" $ | nindent 6 }}
+  action: ALLOW
+  rules:
+    - from:
+        {{- if .from }}
+        {{- toYaml .from | nindent 8 }}
+        {{- else if $anyPeer }}
+        - source: { principals: ["*"] }
+        {{- else }}
+        - source:
+            namespaces: {{- toYaml $namespaces | nindent 14 }}
+        {{- end }}
+      to:
+        - operation: { ports: ["9002"] }
+    - to:
+        - operation: { ports: ["9003"] }
+      {{- with .adminFrom }}
+      from: {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+
+{{- define "ranger.istio.patches" -}}
+- applyTo: HTTP_FILTER
+  match:
+    context: {{ .context }}
+    listener:
+      {{- with .listenerPort }}
+      portNumber: {{ . }}
+      {{- end }}
+      filterChain:
+        filter:
+          name: envoy.filters.network.http_connection_manager
+          subFilter: { name: envoy.filters.http.router }
+  patch:
+    operation: INSERT_BEFORE
+    value:
+      name: {{ .filter }}
+      # Off everywhere but the target's virtual host (patch 2): the route
+      # configuration is shared by every service on the port.
+      disabled: true
+      typed_config:
+        "@type": type.googleapis.com/envoy.extensions.filters.http.ext_proc.v3.ExternalProcessor
+        grpc_service:
+          envoy_grpc:
+            cluster_name: {{ .cluster | quote }}
+            authority: {{ .authority }}
+          timeout: 1s
+        failure_mode_allow: {{ .istio.failOpen }}
+        message_timeout: {{ .istio.messageTimeout }}
+        processing_mode:
+          request_header_mode: SEND
+          response_header_mode: SKIP
+          request_body_mode: NONE
+          response_body_mode: NONE
+          request_trailer_mode: SKIP
+          response_trailer_mode: SKIP
+        # Required: without it Envoy drops the destination metadata.
+        metadata_options:
+          receiving_namespaces: { untyped: [envoy.lb] }
+{{- range .vhosts }}
+- applyTo: VIRTUAL_HOST
+  match:
+    context: {{ $.context }}
+    routeConfiguration:
+      vhost: { name: {{ . | quote }} }
+  patch:
+    operation: MERGE
+    value:
+      # Strip a client's destination header before the request leaves (route
+      # header removal runs in the router, after ext_proc).
+      request_headers_to_remove: [x-gateway-destination-endpoint]
+      typed_per_filter_config:
+        {{ $.filter }}:
+          "@type": type.googleapis.com/envoy.extensions.filters.http.ext_proc.v3.ExtProcPerRoute
+          overrides:
+            grpc_initial_metadata: [{ key: x-ranger-route, value: {{ $.route | quote }} }]
+{{- end }}
+- applyTo: CLUSTER
+  match:
+    context: {{ .context }}
+    cluster: { service: {{ .svcHost }}, portNumber: {{ .port }} }
+  patch:
+    operation: MERGE
+    value:
+      # Supersedes Istio's lb_policy. Metadata ONLY: a header source would let
+      # a client pick the pod whenever ext_proc does not run.
+      load_balancing_policy:
+        policies:
+          - typed_extension_config:
+              name: envoy.load_balancing_policies.override_host
+              typed_config:
+                "@type": type.googleapis.com/envoy.extensions.load_balancing_policies.override_host.v3.OverrideHost
+                override_host_sources:
+                  - metadata: { key: envoy.lb, path: [{ key: x-gateway-destination-endpoint }] }
+                fallback_policy:
+                  policies:
+                    - typed_extension_config:
+                        name: envoy.load_balancing_policies.round_robin
+                        typed_config:
+                          "@type": type.googleapis.com/envoy.extensions.load_balancing_policies.round_robin.v3.RoundRobin
+{{- end -}}
