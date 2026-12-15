@@ -4,7 +4,7 @@
 #
 # We pin to `golang:1.27-alpine` as the base because Docker Hub's `golang:*-alpine`
 # tags can lag the latest stable Go release by days to weeks. The `go` directive
-# in `go.mod` (currently `go 1.27.4`) combined with Go's default
+# in `go.mod` (currently `go 1.27.5`) combined with Go's default
 # `GOTOOLCHAIN=auto` means the in-image toolchain will auto-download and use
 # a newer Go toolchain at build time if `go.mod` requires one. This keeps the
 # builder base stable while the effective compiler tracks `go.mod`.
