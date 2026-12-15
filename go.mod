@@ -9,7 +9,7 @@ require (
 	github.com/envoyproxy/go-control-plane/envoy v1.40.0
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/oklog/ulid/v2 v2.1.2
-	github.com/reliant-labs/forge v1.27.0
+	github.com/reliant-labs/forge v1.29.0
 	github.com/reliant-labs/ranger/gen v0.5.0
 	github.com/spf13/cobra v1.10.2
 	github.com/uptrace/bun v1.3.0
