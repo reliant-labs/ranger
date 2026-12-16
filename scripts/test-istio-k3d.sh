@@ -18,7 +18,8 @@
 #     outside the mesh is refused (STRICT PeerAuthentication), and a workload
 #     admitted by the policy but not a caller of the route is refused by
 #     extproc itself, even with a forged x-forwarded-client-cert; a stream
-#     gets one decision;
+#     gets one decision; and an extproc trusting the header but deployed
+#     without its sidecar stays unready and refuses a forged one;
 #   - deleting a pod moves its keys to their new owners;
 #   - with extproc scaled to zero, requests still succeed (fail open), and a
 #     forged destination still pins nothing.
@@ -509,7 +510,7 @@ probe() { # probe <namespace> <pod> <container> [probe flags...]
   shift 3
   kubectl -n "$ns" exec "$pod" -c "$c" -- /tmp/probe --addr k8s-ranger-extproc.shop:9002 --route cart --path /kv/user-1 "$@"
 }
-for target in "shop/$client/client" other/outsider/outsider; do
+for target in "shop/$client/client" other/outsider/outsider plain/outsider/outsider; do
   IFS=/ read -r ns pod c <<<"$target"
   kubectl -n "$ns" cp "$work/probe" "$pod:/tmp/probe" -c "$c"
 done
@@ -522,6 +523,69 @@ got=$(probe other outsider outsider)
 got=$(probe other outsider outsider --xfcc 'By=spiffe://cluster.local/ns/shop/sa/default;Hash=1;Subject="";URI=spiffe://cluster.local/ns/shop/sa/default')
 [[ $got == "error PermissionDenied" ]] || { echo "namespace other with a forged x-forwarded-client-cert: $got" >&2; exit 1; }
 echo "authorization: denied refused (403), outside the mesh refused, other refused for the cart route even with a forged XFCC, one decision per stream"
+
+# 3b. extproc trusting x-forwarded-client-cert but WITHOUT its sidecar (here:
+# in the uninjected namespace "plain", as if injection had not happened):
+# anyone can reach it and write the header, so it must identify no one. It
+# stays unready (no sidecar answers), and a forged header naming shop, sent
+# straight to its pod IP, is refused (review H1).
+kubectl -n shop get secret cart-extproc -o json |
+  jq '{apiVersion, kind, type, data, metadata: {name: .metadata.name}}' | kubectl -n plain apply -f - >/dev/null
+cat <<EOF | kubectl -n plain apply -f - >/dev/null
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: bare-extproc}
+data:
+  routes.yaml: |
+    jobs: [{name: default/cart}]
+    routes:
+      - name: cart
+        job: default/cart
+        key: [{path_segment: 1}]
+        allowed_callers: {namespaces: [shop]}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: bare-extproc, labels: {app: bare-extproc}}
+spec:
+  containers:
+    - name: extproc
+      image: $image
+      imagePullPolicy: Never
+      args: [extproc]
+      env:
+        - {name: RANGER_URL, value: "http://k8s-ranger.ranger.svc:8080"}
+        - {name: RANGER_EXTPROC_ROUTES, value: /etc/ranger/routes.yaml}
+        - {name: RANGER_EXTPROC_CALLER_IDENTITY, value: forwarded-client-cert}
+        - name: RANGER_API_KEY
+          valueFrom: {secretKeyRef: {name: cart-extproc, key: RANGER_API_KEY}}
+      volumeMounts: [{name: routes, mountPath: /etc/ranger}]
+  volumes: [{name: routes, configMap: {name: bare-extproc}}]
+EOF
+bare_ip=""
+for _ in {1..120}; do
+  bare_ip=$(kubectl -n plain get pod bare-extproc -o jsonpath='{.status.podIP}')
+  [[ -n $bare_ip ]] && break
+  sleep 1
+done
+[[ -n $bare_ip ]] || { echo "bare-extproc got no pod IP" >&2; exit 1; }
+# Unready (busybox wget shows only the status), and the log says why.
+bare_logs=""
+for _ in {1..60}; do
+  bare_logs=$(kubectl -n plain logs bare-extproc 2>/dev/null || true)
+  [[ $bare_logs == *"no Istio sidecar answers"* ]] && break
+  sleep 1
+done
+[[ $bare_logs == *"no Istio sidecar answers"* ]] || { echo "extproc without its sidecar did not report waiting for it" >&2; exit 1; }
+readyz=$(kubectl -n plain exec outsider -c outsider -- wget -q -T 2 -O - "http://$bare_ip:9003/readyz" 2>&1 || true)
+[[ $readyz == *"503"* ]] || { echo "extproc without its sidecar is ready: $readyz" >&2; exit 1; }
+got=$(kubectl -n plain exec outsider -c outsider -- /tmp/probe --addr "$bare_ip:9002" --route cart --path /kv/user-1 \
+  --xfcc 'By=spiffe://cluster.local/ns/plain/sa/default;Hash=1;Subject="";URI=spiffe://cluster.local/ns/shop/sa/default')
+[[ $got == "error PermissionDenied" ]] || { echo "extproc without a sidecar accepted a forged x-forwarded-client-cert: $got" >&2; exit 1; }
+bare_logs=$(kubectl -n plain logs bare-extproc)
+[[ $bare_logs == *"did not come through extproc's own Istio sidecar"* ]] ||
+  { echo "extproc did not log why it refused the caller's identity" >&2; exit 1; }
+echo "extproc without its sidecar: unready (no sidecar answers), forged x-forwarded-client-cert refused"
 
 # 4. Deleting a pod moves its keys.
 victim=$(owners | awk '$1 == "user-0" {print $2}')
