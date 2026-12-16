@@ -56,12 +56,100 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   picker `ranger extproc` used, now public and specified with test vectors so
   routers in other languages choose the same replica, and
   `routing.RoutableReplicas`, the Router's per-range replica filter.
+- **Istio integration: key-affinity routing for an app in an Istio mesh, with
+  no code in the app and no Ranger container in its pods.** Mesh clients (in
+  sidecar mode) and Istio gateways call `ranger extproc` from inside their own
+  Envoy proxies, which send each request to the pod that owns its key; the
+  pods behind the app's ClusterIP Service are the job's members
+  (`membership_source: kubernetes`). The Helm chart renders it: `istio.enabled`
+  and `istio.targets` (a Service, its port, the client namespaces and the
+  gateways' selectors, virtual host names and `principals`) produce, per target,
+  an `EnvoyFilter` (`networking.istio.io/v1alpha3`) with three patches (a
+  disabled ext_proc filter, enabled on the target's virtual host only, and an
+  OverrideHost load-balancing policy that replaces the Service's cluster policy
+  list, `istio.clusterPatchOperation`), plus an `AuthorizationPolicy` that admits
+  workloads in the clients' namespaces and the gateways' principals to extproc.
+  With `istio.extprocSidecar` (default) the extproc pods get an Istio sidecar, so
+  the ext_proc stream is mesh mTLS instead of `extproc.tls` (which is refused with
+  any target), and a `PeerAuthentication` makes port 9002 mTLS-only;
+  `istio.failOpen` and `istio.messageTimeout` set the proxies' failure behavior.
+  A pod's app container shares its sidecar's identity, so the policy admits
+  workloads, not just proxies: routes are bound to their callers
+  (`allowed_callers` in the route table, `--caller-identity`; the chart derives it
+  from the targets' clients and reads the identity from extproc's own sidecar,
+  configured with `SANITIZE_SET`), and extproc accepts one `request_headers` per
+  stream (protocol hygiene), and a direct caller can never steer a request;
+  `allowed_callers` is what controls who may add load to a route. A wildcard gateway virtual host (`*:80`) is refused
+  unless the route has a `match.authority`. Gateway API `InferencePool` gateways
+  use `ranger extproc` as their `endpointPickerRef` with no Ranger-specific Istio
+  configuration. **Tested only on Istio 1.32.1.** Nothing before 1.27 can work
+  (Envoy 1.35's OverrideHost); the default cluster patch needs Istio 1.32
+  (`MERGE_AND_REPLACE_LIST`; `istio.clusterPatchOperation: MERGE` for older,
+  untested releases); the `InferencePool` path needs 1.32.1 or later and
+  `ENABLE_GATEWAY_API_INFERENCE_EXTENSION`. Ambient waypoints and headless target
+  Services are not supported. A `DestinationRule` with `consistentHash` or
+  locality weights on a target makes Envoy reject its cluster, and proxies that
+  start afterwards then fail requests to it with 503 (`NC`); the guide says how to
+  detect it. See [docs/istio.md](docs/istio.md) and
+  [docs/design/istio.md](docs/design/istio.md). Tested end to end on k3d
+  (`scripts/test-istio-k3d.sh`).
+- **`allowed_callers` and `--caller-identity` for `ranger extproc`.** A route can
+  list the namespaces and SPIFFE principals that may use it; any other caller's
+  stream ends with `PermissionDenied` (metric reason `forbidden`). The caller
+  comes from `--caller-identity` (`RANGER_EXTPROC_CALLER_IDENTITY`):
+  `forwarded-client-cert` (behind an Istio sidecar of extproc's own that sanitizes
+  the header) or `tls-client-cert` (the URI SAN of a client certificate verified
+  with `--tls-client-ca`, for plain Envoy); the default `none` makes a route
+  table with `allowed_callers` fail at startup. `namespaces` matches the
+  namespace of the SPIFFE ID in any trust domain, as Istio's `source.namespaces`
+  does (list `principals` to pin it); a `tls-client-cert` certificate with more
+  than one URI SAN identifies no one. `forwarded-client-cert` trusts the header
+  only on a connection from a loopback address (Istio's `REDIRECT` interception
+  connects from `127.0.0.6`), so an extproc without its sidecar cannot be spoofed:
+  other callers have no identity and are refused on routes with `allowed_callers`,
+  counted in the new `ranger_extproc_caller_identity_refused{reason}` metric
+  (`no_header`, `invalid_header`, `non_loopback_peer`, `invalid_certificate`) and
+  logged once per reason. In that mode readiness also waits for the sidecar's
+  `127.0.0.1:15021/healthz/ready`, so a pod whose sidecar was never injected
+  stays unready and the proxies fail open; `TPROXY` interception is not
+  supported with it, and `--tls-cert` with it is refused at startup. The chart
+  derives no `allowed_callers` for an `InferencePool` route or a root-namespace
+  target: set them by hand.
+- **Helm: `extproc.namespace` and `extproc.podLabels`.** `ranger extproc` can
+  run in a namespace other than the release's (an `InferencePool`'s
+  `endpointPickerRef` names a Service in the pool's own namespace); its Secrets
+  must exist there, and it reaches the server by its namespace-qualified name.
+  The extproc objects carry no `namespace:` unless it is set, so
+  `helm template | kubectl apply -n <ns>` still works. `podLabels` adds labels to
+  the extproc pods.
 
 ### Changed
+
+- **Breaking: `ranger extproc` applies a route's `match` also when Envoy names
+  the route.** Before, `match` was consulted only when Envoy sent no `x-ranger-route`; a named
+  route ignored its own `match`. Now a request that a named route's `match` does
+  not hold for is passed through (reason `no_route`), records no load and names no
+  destination. This lets a route enabled on a shared Envoy virtual host, such as a
+  gateway's wildcard host, serve only its own authority. A route table that relied
+  on a named route ignoring its `match` must remove the `match` or make it hold.
+  extproc logs a startup warning naming the routes that carry a `match`.
+- **`ranger extproc` accepts one `request_headers` message per ext_proc stream**,
+  as Envoy sends; a second ends the stream with `InvalidArgument`. This is
+  protocol hygiene, not a load limit: `allowed_callers` controls who may add load.
 
 - `ranger sidecar` and `ranger adapter` share the drain sequence
   (`internal/drain`) and the job read (`internal/jobinfo`); the sidecar's
   behavior is unchanged.
+
+### Fixed
+
+- **`ranger extproc` answered `FULL_DUPLEX_STREAMED` body chunks with an empty
+  response, so Envoy and Istio `InferencePool` gateways returned HTTP 500 for
+  every request.** In that mode Envoy forwards only the body chunks the
+  processor sends back and treats an empty response as a spurious message,
+  whatever `failure_mode_allow` says. extproc now reads the body modes from the
+  stream's `protocol_config` and streams each chunk back unchanged, with its
+  `end_of_stream`, without buffering; other processing modes are unchanged.
 
 ## [0.5.0] - 2026-12-15
 

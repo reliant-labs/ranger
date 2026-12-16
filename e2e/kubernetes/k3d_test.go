@@ -35,6 +35,13 @@ func TestOperatorOnK3d(t *testing.T) {
 	runK3dScript(t, "test-operator-k3d.sh")
 }
 
+// TestIstioOnK3d runs scripts/test-istio-k3d.sh: Istio 1.32 with an
+// unmodified backend in the mesh, and Ranger routing by key in the clients'
+// sidecars, the ingress gateway and an InferencePool (docs/design/istio.md).
+func TestIstioOnK3d(t *testing.T) {
+	runK3dScript(t, "test-istio-k3d.sh")
+}
+
 func runK3dScript(t *testing.T, name string) {
 	t.Helper()
 	if os.Getenv("RANGER_E2E_K3D") == "" {

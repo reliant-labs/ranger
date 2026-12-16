@@ -1,0 +1,6 @@
+# False positives: one fingerprint per line (commit:file:rule:line).
+# Commit 74689b0 added the Istio e2e script's pinned CRD checksum under a name
+# gitleaks' generic-api-key rule reads as a key. The script's checksum lines
+# now carry inline `gitleaks:allow` comments, so bumping a checksum needs no
+# new entry here; this one stays because the commit is in the history CI scans.
+74689b0ab87dc3fef1b8da8a904b54dd2396df1e:scripts/test-istio-k3d.sh:generic-api-key:28

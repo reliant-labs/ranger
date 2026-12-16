@@ -283,7 +283,7 @@ appConfigEnvMap = lambda c: AppConfig, config_secrets: [str] -> {str: str | forg
 }
 
 # forge:section schema ExtprocConfig
-# forge:hash=347a42d59dd13fe4908a9f8175e933ca198e2c9d5c52020c9ee2e08c496da927
+# forge:hash=c2e333bda3f4c6435e4abfdc79121b0f6743f2f5d7498007772ffa29046f5fb5
 schema ExtprocConfig:
     # Address the ext_proc gRPC server (envoy.service.ext_proc.v3.ExternalProcessor and grpc.health.v1) listens on.
     listen_addr: str = ":9002"
@@ -313,6 +313,8 @@ schema ExtprocConfig:
     max_concurrent_streams: int = 1024
     # How long readiness waits for every job's first assignment. Past it the process is ready with the jobs it has; a job still waiting is logged as an error and reported by ranger_extproc_jobs_waiting, and its routes fall back. A job that does not exist or the key may not read fails startup instead.
     ready_timeout: str = "30s"
+    # Where the caller of each ext_proc stream is learned, so routes' allowed_callers can be enforced: none; forwarded-client-cert (the x-forwarded-client-cert header set by extproc's own Istio sidecar with forwardedClientCert SANITIZE_SET on an mTLS-only port, trusted only on connections from loopback, as the sidecar's are in Istio's REDIRECT interception; readiness also waits for the sidecar at 127.0.0.1:15021; cannot be combined with --tls-cert); or tls-client-cert (the URI SAN of the client certificate this listener verifies; needs --tls-client-ca). A route with allowed_callers is refused under none.
+    caller_identity: str = "none"
 
     check:
         listen_addr != "", "listen_addr = \"\" cannot reach the process: an empty RANGER_EXTPROC_LISTEN_ADDR counts as unset, so it would load the default \":9002\" — set a value, or pass --listen-addr= in the workload's args to make it empty"
@@ -321,6 +323,7 @@ schema ExtprocConfig:
         resolve_interval != "", "resolve_interval = \"\" cannot reach the process: an empty RANGER_EXTPROC_RESOLVE_INTERVAL counts as unset, so it would load the default \"30s\" — set a value"
         log_level != "", "log_level = \"\" cannot reach the process: an empty RANGER_EXTPROC_LOG_LEVEL counts as unset, so it would load the default \"info\" — set a value, or pass --log-level= in the workload's args to make it empty"
         ready_timeout != "", "ready_timeout = \"\" cannot reach the process: an empty RANGER_EXTPROC_READY_TIMEOUT counts as unset, so it would load the default \"30s\" — set a value"
+        caller_identity != "", "caller_identity = \"\" cannot reach the process: an empty RANGER_EXTPROC_CALLER_IDENTITY counts as unset, so it would load the default \"none\" — set a value, or pass --caller-identity= in the workload's args to make it empty"
 
 # forge:section env-map extprocConfigEnvMap
 # forge:hash=e053be985c8f360b121fdb0c57828fe8fcb1666117f3aaa883eb78c9eed29cb8
@@ -375,7 +378,7 @@ extprocConfigEnvMap = lambda c: ExtprocConfig, config_secrets: [str] -> {str: st
         "extprocConfigEnvMap: config_secrets names ${[_n for _n in config_secrets if _n not in _sensitive]}, which is not a `sensitive` field of ExtprocConfig. Sensitive fields: ${sorted([_k for _k in _sensitive])}. Add `sensitive: true` to the field's (forge.v1.config) annotation in its config proto, or drop the name from this workload's config_secrets."
     {
         # forge:section extprocConfigEnvMap values (root)
-        # forge:hash=3b910de96f0c2dceb97247e581a65d5a4853860f06881bb07e76f05a050d9523
+        # forge:hash=0c7dfc2d2af2bf887b9f01718d4c93c2ce15243fe4d26e3a9991b52b9bc876e5
         "RANGER_EXTPROC_LISTEN_ADDR" = c.listen_addr
         "RANGER_EXTPROC_ADMIN_ADDR" = c.admin_addr
         "RANGER_URL" = c.ranger_url
@@ -389,6 +392,7 @@ extprocConfigEnvMap = lambda c: ExtprocConfig, config_secrets: [str] -> {str: st
         "RANGER_EXTPROC_ADMIN_PPROF" = "true" if c.admin_pprof else "false"
         "RANGER_EXTPROC_MAX_CONCURRENT_STREAMS" = str(c.max_concurrent_streams)
         "RANGER_EXTPROC_READY_TIMEOUT" = c.ready_timeout
+        "RANGER_EXTPROC_CALLER_IDENTITY" = c.caller_identity
 
         # forge:section extprocConfigEnvMap values (end)
         # forge:hash=a86a51b7f4372008c0b301273e22732f217244dd5842d2b911a12caa5faa228c

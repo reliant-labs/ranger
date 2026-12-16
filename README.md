@@ -226,6 +226,22 @@ Retain`) and revokes its keys; an existing job is never taken over without
 - The socket's file permissions are the access control; TCP is opt-in and
   loopback-only by default
 
+**Unreleased — Istio** ([docs/istio.md](docs/istio.md), [design](docs/design/istio.md)):
+
+- Key-affinity routing for an app in an Istio mesh with no code or Ranger
+  container in its pods: the mesh clients' sidecars and Istio gateways call
+  `ranger extproc` to pick each request's pod, and the job's members are the
+  pods behind the app's Service (`membership_source: kubernetes`)
+- Helm values (`istio.enabled`, `istio.targets`) render the `EnvoyFilter`s,
+  an `AuthorizationPolicy` and a `PeerAuthentication`; mesh mTLS replaces
+  extproc's own TLS, only workloads in the clients' and gateways' namespaces may
+  call the picker, and each route is bound to its callers (`allowed_callers`)
+- Gateway API `InferencePool` gateways work with `ranger extproc` as the
+  `endpointPickerRef` (`extproc.namespace` runs it in the pool's namespace);
+  extproc now streams `FULL_DUPLEX_STREAMED` bodies back unchanged
+- Tested only on Istio 1.32.1 (nothing before 1.27 can work; the `InferencePool`
+  path needs 1.32.1 or later); ambient waypoints are not supported
+
 **Roadmap:**
 
 - Asymmetric replication tuning: more replicas for hot ranges

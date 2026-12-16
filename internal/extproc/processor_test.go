@@ -162,7 +162,10 @@ func TestDecide(t *testing.T) {
 		{name: "header key", h: hdrs(":path", "/kv/ignored", "x-key", high), outcome: outcomeRouted, dest: "10.0.0.3:80"},
 		{name: "second source", h: hdrs(":path", "/kv/"+high), outcome: outcomeRouted, dest: "10.0.0.3:80"},
 		{name: "replicated range keeps one owner", h: hdrs(":path", "/kv/"+low), outcome: outcomeRouted, dest: ownerLow},
-		{name: "route by name", route: "multi", h: hdrs(":path", "/whatever/"+low), outcome: outcomeRouted, dest: ownerLow + "," + otherLow},
+		{name: "route by name", route: "multi", h: hdrs(":path", "/multi/"+low), outcome: outcomeRouted, dest: ownerLow + "," + otherLow},
+		// A named route's match still applies: on a wildcard Envoy virtual
+		// host, requests for other hosts are not the route's.
+		{name: "named route whose match fails", route: "multi", h: hdrs(":path", "/whatever/"+low), outcome: outcomePassthrough, reason: reasonNoRoute},
 		{name: "fallback list", h: hdrs(":path", "/multi/"+low), outcome: outcomeRouted, dest: ownerLow + "," + otherLow},
 		{name: "fallback list of a single replica", h: hdrs(":path", "/multi/"+high), outcome: outcomeRouted, dest: "10.0.0.3:80"},
 		{name: "no route", h: hdrs(":path", "/other"), outcome: outcomePassthrough, reason: reasonNoRoute},
@@ -204,7 +207,7 @@ func TestDecide(t *testing.T) {
 				a = twoRanges(ad)
 			}
 			fx := newProcFixture(t, kvRoutes, a, nil)
-			d := fx.proc.decide(tc.route, tc.h, tc.md)
+			d := fx.proc.decide(tc.route, tc.h, tc.md, caller{}, false)
 			if d.outcome != tc.outcome || d.reason != tc.reason || d.dest != tc.dest {
 				t.Fatalf("decide = {outcome %d reason %s dest %q}, want {outcome %d reason %s dest %q}",
 					d.outcome, d.reason, d.dest, tc.outcome, tc.reason, tc.dest)
@@ -243,7 +246,7 @@ routes: [{name: r, job: p, key: [{header: x-k}]}]`, twoRanges(addrs), nil)
 		{"9223372036854775808", "", outcomeFallback},          // 2^63: outside the key space
 		{"not-a-number", "", outcomeFallback},
 	} {
-		d := fx.proc.decide("", hdrs("x-k", tc.v), nil)
+		d := fx.proc.decide("", hdrs("x-k", tc.v), nil, caller{}, false)
 		if d.outcome != tc.out || (tc.dest != "" && d.dest != tc.dest) {
 			t.Errorf("%s: decide = %+v, want outcome %d dest %q", tc.v, d, tc.out, tc.dest)
 		}
@@ -286,10 +289,10 @@ routes:
   - {name: counted, job: kv, match: {path_prefix: /c/}, key: [{path_segment: 1}]}
   - {name: quiet, job: kv, match: {path_prefix: /q/}, key: [{path_segment: 1}], record_load: false}`, twoRanges(addrs), nil)
 	for range 3 {
-		fx.proc.decide("", hdrs(":path", "/c/k1"), nil)
+		fx.proc.decide("", hdrs(":path", "/c/k1"), nil, caller{}, false)
 	}
-	fx.proc.decide("", hdrs(":path", "/q/k1"), nil)
-	fx.proc.decide("", hdrs(":path", "/c/"), nil) // no key: nothing to count
+	fx.proc.decide("", hdrs(":path", "/q/k1"), nil, caller{}, false)
+	fx.proc.decide("", hdrs(":path", "/c/"), nil, caller{}, false) // no key: nothing to count
 	if got := fx.router.load[keyspace.HashString("k1")]; got != 3 {
 		t.Fatalf("recorded load = %v, want 3 (record_load: false and keyless requests count nothing)", got)
 	}
@@ -300,7 +303,7 @@ func TestRespond(t *testing.T) {
 	high := keyIn(t, false)
 	ctx := context.Background()
 
-	resp := fx.proc.handleHeaders(ctx, "", &extprocv3.HttpHeaders{Headers: &corev3.HeaderMap{Headers: hdrs(":path", "/kv/"+high, DestinationHeader, "6.6.6.6:1")}}, nil)
+	resp := fx.proc.handleHeaders(ctx, "", &extprocv3.HttpHeaders{Headers: &corev3.HeaderMap{Headers: hdrs(":path", "/kv/"+high, DestinationHeader, "6.6.6.6:1")}}, nil, caller{}, false)
 	cr := resp.GetRequestHeaders().GetResponse()
 	set := cr.GetHeaderMutation().GetSetHeaders()
 	if len(set) != 1 || set[0].GetHeader().GetKey() != DestinationHeader || string(set[0].GetHeader().GetRawValue()) != "10.0.0.3:80" ||
@@ -316,7 +319,7 @@ func TestRespond(t *testing.T) {
 
 	// Fallback and passthrough strip a client-supplied destination.
 	for _, path := range []string{"/kv/", "/elsewhere"} {
-		resp = fx.proc.handleHeaders(ctx, "", &extprocv3.HttpHeaders{Headers: &corev3.HeaderMap{Headers: hdrs(":path", path, DestinationHeader, "6.6.6.6:1")}}, nil)
+		resp = fx.proc.handleHeaders(ctx, "", &extprocv3.HttpHeaders{Headers: &corev3.HeaderMap{Headers: hdrs(":path", path, DestinationHeader, "6.6.6.6:1")}}, nil, caller{}, false)
 		rm := resp.GetRequestHeaders().GetResponse().GetHeaderMutation().GetRemoveHeaders()
 		if len(rm) != 1 || rm[0] != DestinationHeader || resp.GetDynamicMetadata() != nil {
 			t.Fatalf("%s: response = %v, want the destination removed and no metadata", path, resp)
@@ -329,7 +332,7 @@ func TestRespond(t *testing.T) {
 		if grpc {
 			h = append(h, &corev3.HeaderValue{Key: "content-type", RawValue: []byte("application/grpc+proto")})
 		}
-		ir := fx.proc.handleHeaders(ctx, "", &extprocv3.HttpHeaders{Headers: &corev3.HeaderMap{Headers: h}}, nil).GetImmediateResponse()
+		ir := fx.proc.handleHeaders(ctx, "", &extprocv3.HttpHeaders{Headers: &corev3.HeaderMap{Headers: h}}, nil, caller{}, false).GetImmediateResponse()
 		if ir.GetStatus().GetCode() != typev3.StatusCode_ServiceUnavailable {
 			t.Fatalf("reject status = %v", ir.GetStatus())
 		}

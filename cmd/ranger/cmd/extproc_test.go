@@ -138,3 +138,24 @@ func TestExtprocTLS(t *testing.T) {
 		t.Fatal("a client certificate from another CA got through")
 	}
 }
+
+func TestExtprocCallerIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		value, cert, ca string
+		ok              bool
+	}{
+		{"", "", "", true},
+		{"none", "c", "", true},
+		{"forwarded-client-cert", "", "", true},
+		// Review M-a: the header is trusted only from extproc's own sidecar,
+		// which never speaks TLS to it.
+		{"forwarded-client-cert", "c", "", false},
+		{"tls-client-cert", "c", "ca", true},
+		{"tls-client-cert", "c", "", false},
+		{"bogus", "", "", false},
+	} {
+		if _, err := extprocCallerIdentity(tc.value, tc.cert, tc.ca); (err == nil) != tc.ok {
+			t.Errorf("extprocCallerIdentity(%q, cert %q, ca %q) = %v, want ok %v", tc.value, tc.cert, tc.ca, err, tc.ok)
+		}
+	}
+}

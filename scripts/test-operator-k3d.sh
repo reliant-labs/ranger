@@ -85,7 +85,13 @@ cleanup() {
     k3d cluster delete "$cluster"
     # On a loaded Docker host k3d can fail to remove its node container;
     # never leave the cluster's containers, network or volume behind.
-    docker ps -aq --filter "label=k3d.cluster=$cluster" | xargs -r docker rm -f >/dev/null 2>&1
+    # A busy daemon can take a while to kill a node ("did not receive an exit
+    # event"), so retry for a minute before giving up on the network and volume.
+    for _ in {1..12}; do
+      [[ -z $(docker ps -aq --filter "label=k3d.cluster=$cluster") ]] && break
+      docker ps -aq --filter "label=k3d.cluster=$cluster" | xargs -r docker rm -f >/dev/null 2>&1
+      sleep 5
+    done
     docker network rm "k3d-$cluster" >/dev/null 2>&1
     docker volume rm "k3d-$cluster-images" >/dev/null 2>&1
   fi

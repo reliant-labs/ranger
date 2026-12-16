@@ -1,0 +1,201 @@
+---
+# Source: ranger/templates/extproc.yaml
+# Only the listed clients (your Envoy pods) may open ext_proc streams; the
+# admin port (probes, metrics) is reachable from the namespaces and pods in
+# adminFrom. The kubelet's probes are not subject to NetworkPolicy.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: t-ranger-extproc
+  labels:
+    app.kubernetes.io/name: ranger
+    app.kubernetes.io/instance: "t"
+    app.kubernetes.io/component: extproc
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: ranger
+      app.kubernetes.io/instance: "t"
+      app.kubernetes.io/component: extproc
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: envoy
+      ports:
+        - port: grpc
+---
+# Source: ranger/templates/extproc.yaml
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: t-ranger-extproc
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: ranger
+      app.kubernetes.io/instance: "t"
+      app.kubernetes.io/component: extproc
+---
+# Source: ranger/templates/extproc.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: t-ranger-extproc
+  labels:
+    app.kubernetes.io/name: ranger
+    app.kubernetes.io/instance: "t"
+    app.kubernetes.io/component: extproc
+data:
+  routes.yaml: |
+    jobs:
+    - name: default/kv
+    routes:
+    - job: default/kv
+      key:
+      - header: x-session-id
+      name: kv
+---
+# Source: ranger/templates/extproc.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: t-ranger-extproc
+  labels:
+    app.kubernetes.io/name: ranger
+    app.kubernetes.io/instance: "t"
+    app.kubernetes.io/component: extproc
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: ranger
+    app.kubernetes.io/instance: "t"
+    app.kubernetes.io/component: extproc
+  ports:
+    - name: grpc
+      port: 9002
+      targetPort: grpc
+      appProtocol: https
+---
+# Source: ranger/templates/extproc.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: t-ranger-extproc
+  labels:
+    app.kubernetes.io/name: ranger
+    app.kubernetes.io/instance: "t"
+    app.kubernetes.io/component: extproc
+spec:
+  replicas: 2
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: ranger
+      app.kubernetes.io/instance: "t"
+      app.kubernetes.io/component: extproc
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: ranger
+        app.kubernetes.io/instance: "t"
+        app.kubernetes.io/component: extproc
+      annotations:
+        # Roll the pods when the route table changes.
+        checksum/routes: d09c6c6daf21fc61d43edfd7c74fa09461db0830a0b7cb2114b5a7726425b7e1
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: ranger
+              app.kubernetes.io/instance: "t"
+              app.kubernetes.io/component: extproc
+      containers:
+        - name: extproc
+          image: "ghcr.io/reliant-labs/ranger:v0.5.0"
+          imagePullPolicy: IfNotPresent
+          args: [extproc]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          ports:
+            - name: grpc
+              containerPort: 9002
+            - name: admin
+              containerPort: 9003
+          env:
+            - name: RANGER_URL
+              value: "http://t-ranger:8080"
+            - name: RANGER_EXTPROC_ROUTES
+              value: /etc/ranger/routes.yaml
+            - name: RANGER_EXTPROC_LISTEN_ADDR
+              value: ":9002"
+            - name: RANGER_EXTPROC_ADMIN_ADDR
+              value: ":9003"
+            - name: RANGER_EXTPROC_LOG_LEVEL
+              value: "info"
+            - name: RANGER_EXTPROC_MAX_CONCURRENT_STREAMS
+              value: "1024"
+            - name: RANGER_EXTPROC_TLS_CERT
+              value: /etc/ranger/tls/tls.crt
+            - name: RANGER_EXTPROC_TLS_KEY
+              value: /etc/ranger/tls/tls.key
+            - name: RANGER_EXTPROC_TLS_CLIENT_CA
+              value: /etc/ranger/client-ca/ca.crt
+            - name: RANGER_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: "key"
+                  key: "RANGER_API_KEY"
+          volumeMounts:
+            - name: routes
+              mountPath: /etc/ranger/routes.yaml
+              subPath: routes.yaml
+              readOnly: true
+            - name: tls
+              mountPath: /etc/ranger/tls
+              readOnly: true
+            - name: client-ca
+              mountPath: /etc/ranger/client-ca
+              readOnly: true
+          resources:
+            requests:
+              cpu: 100m
+              memory: 64Mi
+          # Ready once every routed job has an assignment. Until then, Envoy
+          # (failure_mode_allow: true) falls back to its own balancer.
+          readinessProbe:
+            httpGet: { path: /readyz, port: admin }
+            periodSeconds: 2
+          livenessProbe:
+            httpGet: { path: /healthz, port: admin }
+            periodSeconds: 10
+      volumes:
+        - name: routes
+          configMap:
+            name: t-ranger-extproc
+        - name: tls
+          secret:
+            secretName: "extproc-tls"
+        - name: client-ca
+          secret:
+            secretName: "envoy-ca"
