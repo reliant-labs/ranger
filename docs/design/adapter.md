@@ -507,7 +507,7 @@ stream, and the SDKs' own logs. `GetStatus` is the application's view.
     v2.0.2 server checked 240,010 responses. Every one had the
     compressed-flag bit set, a gzip payload, and `grpc-encoding: gzip` on its
     stream. Over the same run grpcio still handed 2 of them to the
-    application undecompressed.
+    application undecompressed. Reported upstream as grpc/grpc#44267.
   - `TestConnectGzipFramingUnderLoad` drives 10^6 calls over raw h2c,
     advertising gzip as grpcio does, and finds the flag consistent with the
     payload on every frame.

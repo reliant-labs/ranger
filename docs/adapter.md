@@ -345,7 +345,7 @@ The adapter never compresses its responses. Over a local socket compression
 only costs CPU. grpcio, which accepts gzip by default, also occasionally
 hands a compressed message to the application without decompressing it
 (about 1 call in 10^5 with grpcio 1.86), even though the frame and the
-stream headers on the wire are correct. The Python client asks for no
+stream headers on the wire are correct ([grpc/grpc#44267](https://github.com/grpc/grpc/issues/44267)). The Python client asks for no
 compression as well.
 
 The same grpcio bug can reach clients of Ranger's own API: the control plane

@@ -40,7 +40,8 @@ def open_channel(target: str) -> grpc.Channel:
             # costs CPU for nothing, and grpcio (seen with 1.86) occasionally hands a
             # gzip-compressed message to the application undecompressed (about 1 call in
             # 10^5) although the frame is correctly flagged and the stream says
-            # grpc-encoding: gzip. The adapter no longer compresses responses either.
+            # grpc-encoding: gzip (grpc/grpc#44267). The adapter no longer compresses
+            # responses either.
             ("grpc.compression_enabled_algorithms_bitset", 1),
             # An adapter that starts after the app, or restarts, should be found
             # again within a second or two, not after gRPC's default 2-minute backoff.
