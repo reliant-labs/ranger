@@ -274,6 +274,11 @@ type Listeners struct {
 	// API serve ranger.adapter.v1 (the unix socket, and the opt-in TCP
 	// listener). Run closes them.
 	API []net.Listener
+	// Loopback are TCP API listeners bound to loopback; Run serves the same
+	// API on them behind LoopbackHostsOnly, so a browser cannot reach the
+	// adapter by DNS rebinding. Leave a TCP listener that was opened with
+	// --listen-tcp-allow-remote in API. Run closes them.
+	Loopback []net.Listener
 	// Admin serves /healthz, /readyz and /metrics; nil serves none. Run
 	// closes it.
 	Admin net.Listener
@@ -301,6 +306,9 @@ func (a *Adapter) Run(ctx context.Context, l Listeners) error {
 	}
 	for _, lis := range l.API {
 		serve(lis, a.handler, "api")
+	}
+	for _, lis := range l.Loopback {
+		serve(lis, LoopbackHostsOnly(a.handler), "api")
 	}
 	if l.Admin != nil {
 		serve(l.Admin, a.adminHandler(l.Metrics), "admin")

@@ -63,7 +63,7 @@ func resolveAdapter(cfg *config.AdapterConfig, labels []string, hostname func() 
 func adapterListeners(ctx context.Context, cfg *config.AdapterConfig) (adapter.Listeners, error) {
 	var l adapter.Listeners
 	fail := func(err error) (adapter.Listeners, error) {
-		for _, lis := range l.API {
+		for _, lis := range append(l.API, l.Loopback...) {
 			_ = lis.Close()
 		}
 		return adapter.Listeners{}, err
@@ -73,7 +73,11 @@ func adapterListeners(ctx context.Context, cfg *config.AdapterConfig) (adapter.L
 		if err != nil {
 			return fail(err)
 		}
-		lis, err := adapter.ListenUnix(ctx, p, mode)
+		var opts []adapter.UnixOption
+		if cfg.GetAllowSharedSocketDir() {
+			opts = append(opts, adapter.AllowSharedSocketDir())
+		}
+		lis, err := adapter.ListenUnix(ctx, p, mode, opts...)
 		if err != nil {
 			return fail(err)
 		}
@@ -84,9 +88,15 @@ func adapterListeners(ctx context.Context, cfg *config.AdapterConfig) (adapter.L
 		if err != nil {
 			return fail(err)
 		}
-		l.API = append(l.API, lis)
+		// A loopback-only listener is Host-checked against DNS rebinding;
+		// an allow-remote one is reached by remote names, so it cannot be.
+		if cfg.GetListenTcpAllowRemote() {
+			l.API = append(l.API, lis)
+		} else {
+			l.Loopback = append(l.Loopback, lis)
+		}
 	}
-	if len(l.API) == 0 {
+	if len(l.API)+len(l.Loopback) == 0 {
 		return fail(errors.New("adapter: nothing to serve on: set --socket or --listen-tcp"))
 	}
 	if a := cfg.GetAdminAddr(); a != "" {
@@ -121,7 +131,8 @@ OwnedRanges, WatchOwnership, RecordLoad and Drain.
 
 The API is served on a unix socket (--socket, mode --socket-mode): whoever
 can open it can use the adapter, so keep it in a directory only the app's
-containers share. --listen-tcp adds a loopback TCP listener. The API key (a
+containers share (a directory others can write is refused unless
+--allow-shared-socket-dir, as a Kubernetes emptyDir needs). --listen-tcp adds a loopback TCP listener. The API key (a
 dataplane key for rangelet mode, routing or proxy for router mode) comes only
 from RANGER_API_KEY. In rangelet mode SIGTERM drains (the ranges move away
 while the app keeps serving), lingers and deregisters; the API answers until

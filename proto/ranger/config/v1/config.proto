@@ -1161,4 +1161,11 @@ message AdapterConfig {
     flag: "otlp-endpoint"
     description: "OTLP endpoint for traces and metrics; empty exports nothing (the admin listener's /metrics still serves)."
   }];
+
+  bool allow_shared_socket_dir = 28 [(forge.v1.config) = {
+    env_var: "RANGER_ADAPTER_ALLOW_SHARED_SOCKET_DIR"
+    flag: "allow-shared-socket-dir"
+    default_value: "false"
+    description: "Allow the socket's directory to be writable by group or others (anyone there could replace the socket). Needed for a Kubernetes emptyDir, which is world-writable but mounted only by this pod's containers."
+  }];
 }

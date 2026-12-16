@@ -1,6 +1,10 @@
 package cmd
 
 import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -64,7 +68,7 @@ func TestAdapterConfigRouterNeedsNoIdentity(t *testing.T) {
 
 func TestAdapterCommandRegisteredWithDocumentedDefaults(t *testing.T) {
 	c := newAdapterCmd(Deps{})
-	for flag, want := range map[string]string{"socket": "/run/ranger/adapter.sock", "socket-mode": "0660", "admin-addr": ":9005", "picker": "rendezvous"} {
+	for flag, want := range map[string]string{"socket": "/run/ranger/adapter.sock", "socket-mode": "0660", "allow-shared-socket-dir": "false", "admin-addr": ":9005", "picker": "rendezvous"} {
 		if f := c.Flags().Lookup(flag); f == nil || f.DefValue != want {
 			t.Errorf("--%s default = %v, want %s", flag, f, want)
 		}
@@ -79,4 +83,47 @@ func TestAdapterCommandRegisteredWithDocumentedDefaults(t *testing.T) {
 	if !found {
 		t.Error("adapter is not registered in userCommands")
 	}
+}
+
+// TestAdapterListenersSocketDirAndTCPPlacement: a world-writable socket
+// directory is refused without --allow-shared-socket-dir; a loopback TCP
+// listener is Host-checked (Loopback) and an allow-remote one is not.
+func TestAdapterListenersSocketDirAndTCPPlacement(t *testing.T) {
+	env := map[string]string{"RANGER_URL": "http://r", "RANGER_JOB": "j", "RANGER_ADAPTER_MODE": "router"}
+	dir, err := os.MkdirTemp("", "rc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	if err := os.Chmod(dir, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	sock := filepath.Join(dir, "a.sock")
+
+	cfg := loadAdapter(t, env, "--socket", sock, "--admin-addr", "")
+	if _, err := adapterListeners(context.Background(), cfg); err == nil || !strings.Contains(err.Error(), "--allow-shared-socket-dir") {
+		t.Fatalf("a world-writable socket directory: %v, want a refusal naming the flag", err)
+	}
+
+	cfg = loadAdapter(t, env, "--socket", sock, "--allow-shared-socket-dir", "--listen-tcp", "127.0.0.1:0", "--admin-addr", "")
+	l, err := adapterListeners(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(l.API) != 1 || len(l.Loopback) != 1 {
+		t.Fatalf("listeners = %d API, %d loopback; want the socket in API and the loopback TCP listener in Loopback", len(l.API), len(l.Loopback))
+	}
+	for _, lis := range append(l.API, l.Loopback...) {
+		_ = lis.Close()
+	}
+
+	cfg = loadAdapter(t, env, "--socket", "", "--listen-tcp", ":0", "--listen-tcp-allow-remote", "--admin-addr", "")
+	l, err = adapterListeners(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(l.API) != 1 || len(l.Loopback) != 0 {
+		t.Fatalf("allow-remote listener: %d API, %d loopback; want it in API (a remote client has a remote Host)", len(l.API), len(l.Loopback))
+	}
+	_ = l.API[0].Close()
 }

@@ -658,7 +658,7 @@ operatorConfigEnvMap = lambda c: OperatorConfig, config_secrets: [str] -> {str: 
 }
 
 # forge:section schema AdapterConfig
-# forge:hash=580b1bec706794bf6c77c4eeeeb518f70f028b678bcc21893719463c63127479
+# forge:hash=f00d8982269eb1492d2e4c955a9b343d3b302ef7ad2b16a07197c211d7cacc0a
 schema AdapterConfig:
     # router: serve RouterService (route keys). rangelet: also make the app a task of the job and serve RangeletService (ownership, handles, load, drain).
     mode: str
@@ -714,6 +714,8 @@ schema AdapterConfig:
     log_level: str = "info"
     # OTLP endpoint for traces and metrics; empty exports nothing (the admin listener's /metrics still serves).
     otlp_endpoint: str = ""
+    # Allow the socket's directory to be writable by group or others (anyone there could replace the socket). Needed for a Kubernetes emptyDir, which is world-writable but mounted only by this pod's containers.
+    allow_shared_socket_dir: bool = False
 
     check:
         namespace != "", "namespace = \"\" cannot reach the process: an empty RANGER_NAMESPACE counts as unset, so it would load the default \"default\" — set a value, or pass --namespace= in the workload's args to make it empty"
@@ -779,7 +781,7 @@ adapterConfigEnvMap = lambda c: AdapterConfig, config_secrets: [str] -> {str: st
         "adapterConfigEnvMap: config_secrets names ${[_n for _n in config_secrets if _n not in _sensitive]}, which is not a `sensitive` field of AdapterConfig. Sensitive fields: ${sorted([_k for _k in _sensitive])}. Add `sensitive: true` to the field's (forge.v1.config) annotation in its config proto, or drop the name from this workload's config_secrets."
     {
         # forge:section adapterConfigEnvMap values (root)
-        # forge:hash=f480f19f29966c3b56ca0487ba99a8487cbc5a55283f61e835b25ce3263dd638
+        # forge:hash=79cc30f458dfda925df1475f4f278f557091ee7817e593cd142c84ef8c133174
         "RANGER_ADAPTER_MODE" = c.mode
         "RANGER_URL" = c.ranger_url
         "RANGER_NAMESPACE" = c.namespace
@@ -806,6 +808,7 @@ adapterConfigEnvMap = lambda c: AdapterConfig, config_secrets: [str] -> {str: st
         "RANGER_ADAPTER_MAX_WATCHERS" = str(c.max_watchers)
         "RANGER_ADAPTER_LOG_LEVEL" = c.log_level
         "RANGER_ADAPTER_OTLP_ENDPOINT" = c.otlp_endpoint
+        "RANGER_ADAPTER_ALLOW_SHARED_SOCKET_DIR" = "true" if c.allow_shared_socket_dir else "false"
 
         # forge:section adapterConfigEnvMap values (end)
         # forge:hash=f4eabee1f7e528e6e5f7aac093196a492844b3643ad35d253fe3a4a019a4a2d3
