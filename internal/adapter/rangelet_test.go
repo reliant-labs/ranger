@@ -369,3 +369,62 @@ func TestLeasedWaitOwnsAndToken(t *testing.T) {
 		t.Fatalf("AcquireHandle(wait) of b's key = %v, %v", ah, err)
 	}
 }
+
+// TestOwnsAnswersComeFromOneGeneration: while assignments flip a's half of
+// the key space back and forth, every Owns answer must match the ownership of
+// the generation it reports — a batch never mixes two assignments.
+func TestOwnsAnswersComeFromOneGeneration(t *testing.T) {
+	testkit.Slow(t, "flips the assignment for a few seconds while calling Owns")
+	h := started(t, harnessOpts{})
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	keys := make([]*adapterv1.Key, adapter.MaxBatch)
+	for i := range keys {
+		keys[i] = slice(uint64(i) * (keyspace.Size / uint64(len(keys))))
+	}
+	// Even generations: a owns the low half; odd ones: the high half.
+	lowIsA := func(gen uint64) bool { return gen%2 == 0 }
+	stop := make(chan struct{})
+	published := make(chan struct{})
+	go func() {
+		defer close(published)
+		for gen := uint64(3); ; gen++ {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			if lowIsA(gen) {
+				h.fake.Publish(rangertest.Even(gen, gen, "a", "b"))
+			} else {
+				h.fake.Publish(rangertest.Even(gen, gen, "b", "a"))
+			}
+			testkit.Eventually(t, "the adapter to apply the generation", func() bool {
+				st, _ := h.rangelet.GetStatus(ctx, &adapterv1.RangeletServiceGetStatusRequest{})
+				return st.GetGeneration() >= gen
+			})
+		}
+	}()
+	defer func() { close(stop); <-published }()
+	seen := map[uint64]bool{}
+	for n := 0; n < 300 && len(seen) < 20; n++ {
+		resp, err := h.rangelet.Owns(ctx, &adapterv1.OwnsRequest{Keys: keys})
+		if code(err) == connect.CodeAborted {
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		gen := resp.GetGeneration()
+		seen[gen] = true
+		for i, owned := range resp.GetOwned() {
+			wantOwned := (keys[i].GetSliceKey() < half) == lowIsA(gen)
+			if owned != wantOwned {
+				t.Fatalf("Owns says generation %d but keys[%d] answers owned=%v, which is another generation's answer", gen, i, owned)
+			}
+		}
+	}
+	if len(seen) < 3 {
+		t.Fatalf("saw only %d generations; the test did not exercise changes", len(seen))
+	}
+}

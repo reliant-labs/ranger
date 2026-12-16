@@ -78,12 +78,28 @@ func (s *rangeletService) Owns(_ context.Context, req *adapterv1.OwnsRequest) (*
 	if err != nil {
 		return nil, err
 	}
-	out := &adapterv1.OwnsResponse{Owned: make([]bool, len(keys)), Generation: c.sl.Generation()}
-	for i, k := range keys {
-		out.Owned[i] = c.sl.OwnsKey(k)
+	// Every answer of one call comes from one generation: the batch is
+	// re-read if an assignment arrived while it was being answered, so
+	// Generation describes all of them. A lease change does not move the
+	// generation; every answer is still as of the moment it was read.
+	out := &adapterv1.OwnsResponse{Owned: make([]bool, len(keys))}
+	for range ownsAttempts {
+		gen := c.sl.Generation()
+		for i, k := range keys {
+			out.Owned[i] = c.sl.OwnsKey(k)
+		}
+		if c.sl.Generation() == gen {
+			out.Generation = gen
+			return out, nil
+		}
 	}
-	return out, nil
+	return nil, connect.NewError(connect.CodeAborted, "the assignment kept changing while Owns was answered; retry")
 }
+
+// ownsAttempts bounds how often one Owns call re-reads a batch that straddled
+// an assignment change; assignments arrive seconds apart, so a second attempt
+// virtually always settles it.
+const ownsAttempts = 4
 
 func (s *rangeletService) AcquireHandle(ctx context.Context, req *adapterv1.AcquireHandleRequest) (*adapterv1.AcquireHandleResponse, error) {
 	c := s.a.core.Load()
@@ -154,9 +170,9 @@ func (s *rangeletService) WatchOwnership(ctx context.Context, _ *adapterv1.Watch
 	sl := a.core.Load().sl
 	changes := make(chan ownershipChange)
 	done := make(chan struct{})
-	cancel := sl.OnChange(func(acquired, released []keyspace.Range) {
+	cancel := sl.OnChangeAt(func(gen uint64, acquired, released []keyspace.Range) {
 		select {
-		case changes <- ownershipChange{acquired: acquired, released: released, gen: sl.Generation()}:
+		case changes <- ownershipChange{acquired: acquired, released: released, gen: gen}:
 		case <-done:
 		}
 	})
