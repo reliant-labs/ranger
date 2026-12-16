@@ -5,9 +5,10 @@ it, keep it equal to the spec, and write job-scoped API keys to Secrets
 ([design](../../docs/design/operator.md)). No `ranger` CLI, no admin key on a
 laptop, no key pasted into a values file.
 
-| File                                         | What it is                                                      |
-| -------------------------------------------- | --------------------------------------------------------------- |
-| [`rangerjob-cart.yaml`](rangerjob-cart.yaml) | A complete `RangerJob`: Kubernetes membership, two credentials. |
+| File                                         | What it is                                                                                            |
+| -------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| [`rangerjob-cart.yaml`](rangerjob-cart.yaml) | A complete `RangerJob`: Kubernetes membership, two credentials.                                       |
+| [`python-adapter.yaml`](python-adapter.yaml) | A Python app with `ranger adapter` beside it in each pod ([guide](../../docs/adapter.md#kubernetes)). |
 
 ## 1. Install the operator
 

@@ -56,25 +56,26 @@ RANGER_API_KEY=$DATAPLANE_KEY ranger adapter --mode rangelet \
     --task-id "$POD_NAME" --address "$POD_IP:8000"
 ```
 
-| Flag                                      | Env                                            | Default                    | Meaning                                                                |
-| ----------------------------------------- | ---------------------------------------------- | -------------------------- | ---------------------------------------------------------------------- |
-| `--mode`                                  | `RANGER_ADAPTER_MODE`                          | (required)                 | `router` or `rangelet`                                                 |
-| `--ranger`, `--namespace`, `--job`        | `RANGER_URL`, `RANGER_NAMESPACE`, `RANGER_JOB` | —, `default`, —            | the control plane and the job                                          |
-| (none)                                    | `RANGER_API_KEY`                               |                            | the key; environment only, so it never shows in a process listing      |
-| `--socket`                                | `RANGER_ADAPTER_SOCKET`                        | `/run/ranger/adapter.sock` | the API's unix socket (path under 108 bytes); empty for none           |
-| `--socket-mode`                           | `RANGER_ADAPTER_SOCKET_MODE`                   | `0660`                     | the socket's permissions: the access control                           |
-| `--listen-tcp`                            | `RANGER_ADAPTER_LISTEN_TCP`                    | (off)                      | also serve on TCP, loopback only (e.g. `127.0.0.1:9006`)               |
-| `--listen-tcp-allow-remote`               | `RANGER_ADAPTER_LISTEN_TCP_ALLOW_REMOTE`       | `false`                    | allow a non-loopback TCP address                                       |
-| `--admin-addr`                            | `RANGER_ADAPTER_ADMIN_ADDR`                    | `:9005`                    | `/healthz`, `/readyz`, `/metrics`                                      |
-| `--picker`                                | `RANGER_ADAPTER_PICKER`                        | `rendezvous`               | replica choice: `rendezvous` (a key keeps to one replica) or `random`  |
-| `--report-load`, `--reporter-id`          | `RANGER_ADAPTER_REPORT_LOAD`, `…_REPORTER_ID`  | `false`, hostname          | router mode: report `RecordLoad` to the router load source (proxy key) |
-| `--task-id`                               | `TASK_ID`, then `POD_NAME`                     | hostname                   | rangelet mode: the task's stable id                                    |
-| `--address`, or `--pod-ip` + `--app-port` | `ADVERTISE_ADDR`, `POD_IP`, `RANGER_APP_PORT`  |                            | rangelet mode: where clients reach the **app**                         |
-| `--capacity`, `--zone`, `--label k=v`     | `RANGER_CAPACITY`, `RANGER_ZONE`               | 1, —, —                    | rangelet mode: task metadata                                           |
-| `--auto-start`                            | `RANGER_ADAPTER_AUTO_START`                    | `false`                    | rangelet mode: register at once instead of on the app's `Start`        |
-| `--drain-timeout`, `--linger`             | `RANGER_DRAIN_TIMEOUT`, `RANGER_LINGER`        | `30s`, `2s`                | rangelet mode: shutdown drain bounds                                   |
-| `--handle-ttl`, `--max-handles`           | `RANGER_ADAPTER_HANDLE_TTL`, `…_MAX_HANDLES`   | `10m`, `65536`             | rangelet mode: handle table bounds                                     |
-| `--max-watchers`                          | `RANGER_ADAPTER_MAX_WATCHERS`                  | `64`                       | most open streams of each kind                                         |
+| Flag                                      | Env                                            | Default                    | Meaning                                                                          |
+| ----------------------------------------- | ---------------------------------------------- | -------------------------- | -------------------------------------------------------------------------------- |
+| `--mode`                                  | `RANGER_ADAPTER_MODE`                          | (required)                 | `router` or `rangelet`                                                           |
+| `--ranger`, `--namespace`, `--job`        | `RANGER_URL`, `RANGER_NAMESPACE`, `RANGER_JOB` | —, `default`, —            | the control plane and the job                                                    |
+| (none)                                    | `RANGER_API_KEY`                               |                            | the key; environment only, so it never shows in a process listing                |
+| `--socket`                                | `RANGER_ADAPTER_SOCKET`                        | `/run/ranger/adapter.sock` | the API's unix socket (path under 108 bytes); empty for none                     |
+| `--socket-mode`                           | `RANGER_ADAPTER_SOCKET_MODE`                   | `0660`                     | the socket's permissions: the access control                                     |
+| `--listen-tcp`                            | `RANGER_ADAPTER_LISTEN_TCP`                    | (off)                      | also serve on TCP, loopback only (e.g. `127.0.0.1:9006`)                         |
+| `--listen-tcp-allow-remote`               | `RANGER_ADAPTER_LISTEN_TCP_ALLOW_REMOTE`       | `false`                    | allow a non-loopback TCP address                                                 |
+| `--allow-shared-socket-dir`               | `RANGER_ADAPTER_ALLOW_SHARED_SOCKET_DIR`       | `false`                    | allow a socket directory others may write without the sticky bit (an `emptyDir`) |
+| `--admin-addr`                            | `RANGER_ADAPTER_ADMIN_ADDR`                    | `:9005`                    | `/healthz`, `/readyz`, `/metrics`                                                |
+| `--picker`                                | `RANGER_ADAPTER_PICKER`                        | `rendezvous`               | replica choice: `rendezvous` (a key keeps to one replica) or `random`            |
+| `--report-load`, `--reporter-id`          | `RANGER_ADAPTER_REPORT_LOAD`, `…_REPORTER_ID`  | `false`, hostname          | router mode: report `RecordLoad` to the router load source (proxy key)           |
+| `--task-id`                               | `TASK_ID`, then `POD_NAME`                     | hostname                   | rangelet mode: the task's stable id                                              |
+| `--address`, or `--pod-ip` + `--app-port` | `ADVERTISE_ADDR`, `POD_IP`, `RANGER_APP_PORT`  |                            | rangelet mode: where clients reach the **app**                                   |
+| `--capacity`, `--zone`, `--label k=v`     | `RANGER_CAPACITY`, `RANGER_ZONE`               | 1, —, —                    | rangelet mode: task metadata                                                     |
+| `--auto-start`                            | `RANGER_ADAPTER_AUTO_START`                    | `false`                    | rangelet mode: register at once instead of on the app's `Start`                  |
+| `--drain-timeout`, `--linger`             | `RANGER_DRAIN_TIMEOUT`, `RANGER_LINGER`        | `30s`, `2s`                | rangelet mode: shutdown drain bounds                                             |
+| `--handle-ttl`, `--max-handles`           | `RANGER_ADAPTER_HANDLE_TTL`, `…_MAX_HANDLES`   | `10m`, `65536`             | rangelet mode: handle table bounds                                               |
+| `--max-watchers`                          | `RANGER_ADAPTER_MAX_WATCHERS`                  | `64`                       | most open streams of each kind                                                   |
 
 At startup the adapter reads the job (`GetJobStatus`) to learn its hash
 function. Until that read succeeds, every call answers `UNAVAILABLE` (`adapter
@@ -120,30 +121,51 @@ agree for every key. Use `LocalRouter` when you route on a hot path or route
 many keys per request. Use `RouterClient` when one local call per request is
 cheap next to the request itself (see [Performance](#performance)).
 
+**A route says where to send a key, not what a task may serve.** In a LEASED
+job, a range that is being handed off routes to its incoming `PENDING`
+replica, which does not own the key yet. Between generations, any route can
+also be stale. A server must never decide what it serves from `Route`,
+`LocalRouter` or the routing table: only `Owns` or a handle answer that.
+
 ## Owning keys (Python)
 
 ```python
 from ranger_adapter import RangeletClient
 
 rl = RangeletClient("unix:///run/ranger/adapter.sock")
-rl.on_change(lambda acquired, released, initial: drop_cache(released))
+rl.on_change(lambda acquired, released, initial: drop_cache(released))  # cache upkeep only
 start_http_server()          # bind first, then register:
 rl.start()
 rl.wait_ready(timeout=30)
 
 def handle(key):
-    if not rl.owns(key):
-        return redirect_to(rl.router.route(key).address)   # 421 + owner
-    with rl.handle(key) as h:
+    with rl.handle(key) as h:                       # one RPC: AcquireHandle
+        if not h.owned:
+            # Not ours: tell the client where to go. A route is a redirect
+            # hint, never proof of ownership.
+            return redirect_to(rl.router.route(key).address)   # 421 + owner
         value = compute(key)
-        if not h.continuous():       # the key moved away (and maybe back) meanwhile
-            return retry()
-    rl.record_load(key)              # buffered; sent in batches
+        if not h.continuous(release=True):          # one RPC: CheckHandle + release
+            return retry()                          # the key moved away (and maybe back)
+    rl.record_load(key)                             # buffered; sent in batches
     return value
 
 # On SIGTERM: drain while still serving, then exit.
 rl.drain(wait=True)
 ```
+
+Taking the handle answers "do I own this key?" and starts the continuity
+check at once, so a request costs two local calls. A separate `owns()` first
+would add a third and decide nothing more.
+
+**Every ownership answer can be stale by the time you act on it.** `Owns`,
+`AcquireHandle` and `CheckHandle` describe the moment the adapter answered.
+The key can move away after that, and in a LEASED job the lease can lapse in
+the gap if the process pauses, the adapter dies or a renewal is lost. Checking
+`continuous()` just before you externalize a result narrows that window but
+cannot close it. Only a write fenced with the handle's token closes it, with
+the token checked by the storage that receives the write
+([fencing tokens](#leased-jobs)).
 
 - **`Start`.** Call `start()` once the application can serve: the task
   registers only then, so traffic never reaches an app that is not
@@ -156,13 +178,24 @@ rl.drain(wait=True)
   handles; `continuous(release=True)` checks and releases in one call.
 - **Ownership changes** stream from `WatchOwnership`. The first message
   lists everything owned. If your callback is slow, the changes in between
-  are combined into one net difference.
+  are combined into one net difference. Use `on_change` to keep caches
+  clean, never to decide what you serve: a callback always arrives after the
+  fact. If the stream drops (the adapter died or restarted), the Python client
+  at once reports everything it owned as released, and reports acquisitions
+  again once the stream is back.
+- **Adapter restarts.** After `start()`, the Python client polls the
+  adapter's status about once a second. When the adapter restarts (it has a
+  new incarnation, or it reports not started), the client calls `Start`
+  again, unless it has drained. A restarted adapter has forgotten every
+  handle, so those handles are never continuous.
 - **Load:** `RecordLoad` takes batches of up to 10,000 samples. A cost of 0
   counts as one request. The Python client flushes every 50 ms or 512
   samples.
 - **Drain:** `Drain(wait=true)` returns once the ranges have moved away and
   the linger has passed. A SIGTERM to the adapter starts the same drain and
-  then deregisters, and the API keeps answering until then.
+  then deregisters, and the API keeps answering until then. Draining is
+  final: the adapter refuses `Start` afterwards, and the Python client
+  refuses `start()` and does not re-register after an adapter restart.
 
 ### LEASED jobs
 
@@ -180,6 +213,11 @@ Because the lease is the adapter's, **an application that cannot reach its
 adapter must treat itself as owning nothing.** The Python client raises
 `AdapterUnavailableError` from every ownership call. It never answers
 "owned" by default.
+
+Routes in a LEASED job name the incoming `PENDING` replica during a handoff.
+That is where requests should go, because the new owner can wait out the
+handoff with `handle(key, wait=True)`. A route still does not mean that
+replica may serve the key yet; see [Routing](#routing-python).
 
 ## Other languages
 
@@ -204,7 +242,8 @@ curl --unix-socket /run/ranger/adapter.sock -H 'Content-Type: application/json' 
 ## Kubernetes
 
 Run the adapter as a **regular** container in the application's pod, with
-the socket on a shared `emptyDir`. Do not make it a native sidecar: a native
+the socket on a shared `emptyDir`. A complete manifest is
+[examples/kubernetes/python-adapter.yaml](../examples/kubernetes/python-adapter.yaml). Do not make it a native sidecar: a native
 sidecar receives SIGTERM only after the app has exited, so it could not
 drain first. Both containers must be able to open the socket: run them as the
 same UID, or share a group through `fsGroup`, and keep `--socket-mode 0660`.
@@ -224,9 +263,18 @@ spec:
       readinessProbe: { httpGet: { path: /healthz, port: http } }
     - name: ranger-adapter
       image: ghcr.io/reliant-labs/ranger:v0.6.0
-      args: ["adapter", "--mode", "rangelet", "--app-port", "8000"]
+      # An emptyDir is world-writable but mounted only by this pod's containers.
+      args:
+        [
+          "adapter",
+          "--mode",
+          "rangelet",
+          "--app-port",
+          "8000",
+          "--allow-shared-socket-dir",
+        ]
       envFrom:
-        - secretRef: { name: cart-ranger-dataplane } # RANGER_URL, RANGER_JOB, RANGER_API_KEY (a RangerJob credential)
+        - secretRef: { name: cart-py-ranger-dataplane } # RANGER_URL, RANGER_JOB, RANGER_API_KEY (a RangerJob credential)
       env:
         - {
             name: POD_NAME,
@@ -243,7 +291,7 @@ spec:
 The adapter's `/readyz` succeeds once the task is started, registered and
 holds an assignment, and fails while it drains. With the probe on the adapter
 container, a pod receives Service traffic only while it is a member of the
-job. A [`RangerJob`](../examples/kubernetes/rangerjob-cart.yaml) mints the
+job. A [`RangerJob`](../examples/kubernetes/python-adapter.yaml) mints the
 `dataplane` and `routing` keys into Secrets that `envFrom` can use directly.
 On shutdown the adapter and the app receive SIGTERM together. The adapter
 drains while the app keeps serving, as long as the app does not exit at once.
@@ -257,7 +305,15 @@ An app that handles SIGTERM itself calls `drain(wait=True)` before exiting.
   adapter: no job, key or assignment writes. Keep the socket in a directory
   that only the pod's containers mount. TCP is off by default, loopback-only
   when on, and remote only with `--listen-tcp-allow-remote` (put a
-  NetworkPolicy in front of it).
+  NetworkPolicy in front of it). On loopback TCP the adapter also refuses any
+  `Host` that is not a loopback name or address, so a web page cannot reach
+  it through DNS rebinding.
+- **The socket's directory.** The adapter creates the socket in a private
+  directory, sets its mode, and only then moves it into place, so it is never
+  reachable with wider permissions. It refuses a parent directory that others
+  can write to without the sticky bit, because anyone there could replace the
+  socket. A Kubernetes `emptyDir` is world-writable but mounted only by the
+  pod, so pass `--allow-shared-socket-dir` for it.
 - **Adapter → Ranger:** a job-scoped key held only by the adapter: a
   `dataplane` key for rangelet mode, `routing` for router mode, and `proxy`
   when it reports load. The application never sees it.
@@ -282,6 +338,23 @@ From Python (grpcio), measured under the same load: `RouterClient.route` has
 a p50 of 426 µs and a p99 of 1.8 ms. `LocalRouter.route` makes no RPC and
 takes 8 µs at p50 (with the `xxhash` extra installed) and 15 µs at p99. Full
 tables are in [design/adapter.md](design/adapter.md#python-client).
+
+## gzip and grpcio
+
+The adapter never compresses its responses. Over a local socket compression
+only costs CPU. grpcio, which accepts gzip by default, also occasionally
+hands a compressed message to the application without decompressing it
+(about 1 call in 10^5 with grpcio 1.86), even though the frame and the
+stream headers on the wire are correct. The Python client asks for no
+compression as well.
+
+The same grpcio bug can reach clients of Ranger's own API: the control plane
+gzips assignment responses of 1 KiB or more. If you call Ranger's API
+directly from grpcio, turn compression off on the channel:
+
+```python
+grpc.insecure_channel(target, options=[("grpc.compression_enabled_algorithms_bitset", 1)])
+```
 
 ## Observability
 

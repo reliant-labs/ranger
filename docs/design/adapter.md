@@ -247,10 +247,29 @@ nothing answers on it. Socket paths are limited to 107 bytes by the kernel;
 the adapter refuses longer ones with that explanation.
 
 **TCP is an explicit opt-in, loopback only by default.** `--listen-tcp
-127.0.0.1:9007` adds a TCP listener for runtimes without unix-socket support
+127.0.0.1:9006` adds a TCP listener for runtimes without unix-socket support
 (and for Windows hosts). A non-loopback address is refused unless
 `--listen-tcp-allow-remote` is also set, because the API has no
-authentication of its own: anyone who can reach it can drain the task.
+authentication of its own: anyone who can reach it can drain the task. The
+check is on the address actually bound (`l.Addr()`), not on the name
+configured, and a loopback TCP listener also refuses requests whose `Host`
+(`:authority`) is not a loopback name or address. Without that, a web page
+could reach the adapter through DNS rebinding: a browser lets a page on
+`evil.example` talk to `127.0.0.1` once the name re-resolves there, but it
+still sends `Host: evil.example`.
+
+**The socket is never exposed with wider permissions than asked.** Listening
+creates the socket file with the process umask, and a `chmod` afterwards
+leaves a window in which a permissive umask exposes it. So the adapter binds
+inside a fresh `0700` directory next to the target, sets the socket's mode
+there, and renames it into place; closing removes the final path, and only
+if it is still this adapter's socket (same inode). It also refuses a parent
+directory that group or others may write to without the sticky bit: anyone
+who can write there could replace the socket with their own and receive the
+application's calls. A Kubernetes `emptyDir` is such a directory, but only
+the pod's containers mount it, so `--allow-shared-socket-dir` accepts it.
+Rejected: setting the umask around `Listen`, which is process-wide and races
+every other goroutine that creates files.
 
 **Fail static, like the SDKs.** Routing and ownership answers come from the
 last assignment received for as long as the process lives (LEASED ownership
@@ -275,8 +294,10 @@ The Kubernetes shape: the adapter as a regular container (not a native
 sidecar, which is SIGTERMed only after the app exits and so cannot drain
 first), `terminationGracePeriodSeconds` above drain timeout + linger + the
 app's shutdown, the socket on a shared `emptyDir`, probes on the admin
-listener. The Helm chart ships the snippet (`charts/ranger`, `adapter`
-values documented in the user guide).
+listener. The user guide has the pod spec, and
+`examples/kubernetes/python-adapter.yaml` a complete manifest. The Helm
+chart deploys Ranger, not applications, so it has no adapter values: the
+adapter belongs in the application's own chart.
 
 **Readiness passthrough.** The admin listener's `/readyz` is 200 when the
 adapter can serve its role: router mode, an assignment is held; rangelet mode,
@@ -359,6 +380,49 @@ architecture roadmap for both) and client-side ownership (LEASED ownership
 cannot be decided without the lease, which only the adapter holds; EVENTUAL
 `Owns` could be, but handles could not, and one ownership path is simpler).
 
+## Decision 6b — what clients may and may not infer
+
+The adapter answers, and clients act later. A thin client must not invent
+guarantees the adapter does not give. These rules bind every client, and the
+Python client implements them:
+
+- **Routes are for sending, never for serving.** A route, the streamed
+  table and `LocalRouter` say where to send a key. In a LEASED job a range
+  mid-handoff routes to its PENDING replica, which does not own the key yet.
+  Only `Owns` or a handle decide what a task serves. The routing-table proto,
+  the client docstrings and the user guide say so.
+- **Ownership callbacks are for cache upkeep, never for gating.** A
+  callback arrives after the fact. A request is gated by a handle taken at
+  its start and checked (`CheckHandle`) before its result leaves. If the
+  ownership stream drops, the client reports everything it owned as released
+  at once, before the stream is redialled, and reports acquisitions again from
+  the new stream's first message. A dropped stream on a local socket means
+  the adapter died or restarted. After a death, a LEASED lease lapses within
+  its duration, and an EVENTUAL task is dropped after its TTL. After a
+  restart, the adapter runs a new rangelet incarnation that owns nothing
+  until it registers again. In every case the application's view of what
+  it owns must be empty, and that is the safe direction. This is uniform
+  across consistency modes. Rejected: releasing only for LEASED jobs. An
+  EVENTUAL cache would then keep entries for ranges that may have moved
+  while the adapter was gone, and a fresh initial message is cheap.
+- **Every answer can be stale by the time it is used.** `Owns`,
+  `AcquireHandle` and `CheckHandle` describe the moment the adapter answered.
+  The canonical request makes two calls: `AcquireHandle` (which answers
+  owned or not) at the start, and `CheckHandle{release}` before
+  externalizing. Only token-fenced writes close the remaining window
+  (process pauses, a lapsed lease).
+- **Registration follows the adapter, not the stream.** After `Start`, the
+  client polls `GetStatus` about once a second. When it sees a new
+  `adapter_incarnation`, or `started: false`, it sends `Start` again, whether
+  or not it watches ownership. A drained client never re-registers, and
+  `start()` after `drain()` fails in the client.
+- **`Owns` answers come from one generation.** The adapter re-reads a batch
+  that straddled an assignment change (`ABORTED` if the assignment keeps
+  changing), so `OwnsResponse.generation` describes every answer.
+  `WatchOwnership` reports the generation each change was computed
+  against (`rangelet.OnChangeAt`), not whatever is newest when the message
+  is sent.
+
 ## Decision 7 — relationship to `ranger sidecar` and `ranger extproc`
 
 Share code; never fork logic.
@@ -393,7 +457,7 @@ Share code; never fork logic.
 
 ## Observability
 
-Metrics (`internal/metrics/adapter.go`), on the admin listener's `/metrics`:
+Metrics (`internal/metrics/adapter_metrics.go`), on the admin listener's `/metrics`:
 `ranger_adapter_requests` by method and code, `ranger_adapter_handles`
 (gauge), `ranger_adapter_handle_evictions`, `ranger_adapter_watchers` by
 stream, and the SDKs' own logs. `GetStatus` is the application's view.
@@ -434,14 +498,26 @@ stream, and the SDKs' own logs. `GetStatus` is the application's view.
   client routing in process needs no `GetStatus` call and its routes equal
   `Route`'s field for field — found writing the Python client.
 - **Responses are never compressed.** connect-go gzips every response a
-  client accepts gzip for (grpcio does by default), which on a local socket
-  only costs CPU, and benchmarking the Python client found about one
-  response in 10^4 delivered to grpcio as undecoded gzip bytes (a valid gzip
-  stream handed to the application as the message; identity-only clients
-  never saw it). The adapter mounts its handlers with a compression minimum
-  no message reaches, so it still accepts compressed requests but answers
-  uncompressed; the Python client also asks for identity by default.
-  `TestResponsesAreNeverCompressed` holds it.
+  client accepts gzip for. grpcio does accept it by default, and on a local
+  socket compression only costs CPU. While benchmarking, the Python client
+  also hit about one response in 10^5 delivered to the application as raw
+  gzip bytes. That is a **grpcio bug, not a server one**:
+
+  - A frame-decoding proxy between grpcio 1.86.1 and a standalone connect-go
+    v2.0.2 server checked 240,010 responses. Every one had the
+    compressed-flag bit set, a gzip payload, and `grpc-encoding: gzip` on its
+    stream. Over the same run grpcio still handed 2 of them to the
+    application undecompressed.
+  - `TestConnectGzipFramingUnderLoad` drives 10^6 calls over raw h2c,
+    advertising gzip as grpcio does, and finds the flag consistent with the
+    payload on every frame.
+
+  The adapter now mounts its handlers with a compression minimum no message
+  reaches, so it still accepts compressed requests but answers uncompressed
+  (`TestResponsesAreNeverCompressed`). The Python client asks for identity
+  only. The user guide warns grpcio users of Ranger's main API, which gzips
+  assignment responses of 1 KiB or more.
+
 - **The job read is a seam** (`Config.JobInfo`): `rangertest` serves no
   `JobsService`, so the unit tests inject the job's facts and the
   integration test (`internal/app`) exercises the real `GetJobStatus`.

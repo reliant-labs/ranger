@@ -125,6 +125,11 @@ message WatchAssignmentResponse {
 // listed for a range is in range_states[i], and every range lists at least
 // one.
 //
+// A route says where to SEND a key, never what a task may SERVE: in a LEASED
+// job a range mid-handoff routes to its PENDING replica, which does not own
+// the key yet. A server decides what it serves with RangeletService.Owns or a
+// handle, never with a route or this table.
+//
 // To route a key exactly as the adapter does: hash it (XXH64_63), find the
 // last start <= the key (binary search), and among its replicas pick the one
 // with the highest rendezvous score (docs/design/adapter.md, "Routing
