@@ -349,13 +349,57 @@ what bounds it now:
     which the chart's annotation prevents and the docs warn about.
     Combined with `STRICT` on the port, every caller extproc sees has an
     identity its sidecar verified.
+
+    **But only if the sidecar is there** (follow-up review, H1). The chart
+    _requests_ injection with a pod label; a namespace labelled
+    `istio-injection=disabled`, a revision-only install whose webhook does
+    not match the label, or a webhook that is down with
+    `failurePolicy: Ignore` leaves extproc without a sidecar. Then 9002 is
+    plain h2c reachable by any pod, the PeerAuthentication and
+    AuthorizationPolicy have no proxy to enforce them, and a client-written
+    single-element header would be believed: worse than no binding. So
+    extproc trusts the header **only on a connection from a loopback
+    address**. In Istio's default `REDIRECT` interception the sidecar
+    connects to the application from `127.0.0.6`
+    (`InboundPassthroughBindIpv4`, the inbound cluster's
+    `UpstreamBindConfig` in
+    [cluster_builder.go](https://github.com/istio/istio/blob/1.32.1/pilot/pkg/networking/core/cluster_builder.go)),
+    while a remote pod cannot use a
+    loopback source address (the kernel drops it as martian); any other
+    peer is "no identity" (`reason="non_loopback_peer"` on
+    `ranger_extproc_caller_identity_refused`, logged once). The only
+    loopback peers are processes in extproc's own pod: extproc and its
+    sidecar. In addition, readiness waits for the sidecar's own readiness
+    endpoint (`127.0.0.1:15021/healthz/ready`), so an extproc whose sidecar
+    never arrived stays unready (`/readyz` says why), its Service has no
+    endpoints, and the proxies fail open to their own balancer instead of
+    sending streams it would refuse. **`TPROXY` interception**
+    (`sidecar.istio.io/interceptionMode: TPROXY`) keeps the caller's source
+    address on the sidecar's connection to the app, so no stream passes
+    the loopback check: every route with `allowed_callers` refuses every
+    caller and the proxies fail open (round robin, no affinity), visibly in
+    the metric and log. Not supported for `forwarded-client-cert`; leave
+    the extproc pods in `REDIRECT` mode (the chart sets nothing else).
+    Rejected: trusting the header whenever it is present (the H1 hole);
+    trusting a pod-IP peer when the sidecar answers on 15021 (a sidecar
+    that does not intercept the port, `excludeInboundPorts`, would let
+    direct callers through); reading the peer certificate ourselves (the
+    sidecar terminates mTLS, extproc never sees it). `--tls-cert` with
+    `forwarded-client-cert` is refused at startup (review M-a): extproc
+    serving TLS itself means it is not behind a sidecar that terminates
+    mTLS for it.
+
   - `tls-client-cert`, for plain Envoy with extproc's own mutual TLS: the
-    verified client certificate's URI SAN. Requires `--tls-client-ca`.
+    verified client certificate's URI SAN. Requires `--tls-client-ca`. A
+    certificate with more than one URI SAN identifies no one (a SPIFFE
+    X.509-SVID has exactly one; picking among several would be a guess).
   - `none` (default): routes with `allowed_callers` are a startup error,
     since they cannot be enforced.
 
   A route without `allowed_callers` admits any caller that reaches it (the
-  behavior before). The chart renders `allowed_callers` for each target's
+  behavior before). `namespaces` matches the namespace segment of the
+  caller's SPIFFE ID in any trust domain, as Istio's own
+  `source.namespaces` does; to pin the trust domain, list `principals`. The chart renders `allowed_callers` for each target's
   route from the same client list that feeds the EnvoyFilters (sidecar
   namespaces, gateway principals or namespaces); a target whose clients are
   the root namespace (the whole mesh) is left unbound. A caller refused for
@@ -367,13 +411,15 @@ what bounds it now:
   no better than the mesh identity); distinguishing a sidecar from its own
   application container (impossible: one identity).
 
-- **One decision per stream.** Envoy sends exactly one `request_headers`
-  per ext_proc stream (one stream per HTTP request). extproc now refuses a
-  second one with `InvalidArgument`, so a direct caller cannot record load
-  for many requests over one stream; its load is bounded by the streams it
-  opens, which `--max-concurrent-streams` bounds per connection and which
-  cost it the same as sending real requests. Rejected: a per-caller load
-  rate limit — any threshold that a busy gateway never hits lets a direct
+- **One decision per stream** — protocol hygiene, not a load control.
+  Envoy sends exactly one `request_headers` per ext_proc stream (one stream
+  per HTTP request); extproc refuses a second with `InvalidArgument`, so a
+  stream means one request. It does not cap anything: a caller may open
+  as many streams as it likes (`--max-concurrent-streams` bounds them per
+  connection, not in total), so **`allowed_callers` is the control** over
+  who can add load to a route, and a caller it admits can add as much as
+  it could by sending real requests. Rejected: a per-caller load rate
+  limit — any threshold that a busy gateway never hits lets a direct
   caller add that much load anyway, and real requests through the sidecar
   add the same load with no extproc involvement at all.
 - **Forged destinations steer nothing**, exactly as with plain Envoy: the
