@@ -282,7 +282,6 @@ kubectl wait --for=condition=Established crd/rangerjobs.ranger.reliantlabs.io --
 
 # Create the file first: the backgrounded redirect may not have when sed reads it.
 : >"$work/port"
-: > "$work/port" # exists before the background process opens it
 kubectl -n ranger port-forward svc/$release-ranger :8080 > "$work/port" 2>&1 &
 pids+=("$!")
 port=

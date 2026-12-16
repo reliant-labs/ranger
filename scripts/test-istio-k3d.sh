@@ -12,25 +12,32 @@
 #     API gateway whose HTTPRoute targets an InferencePool picked by extproc,
 #     where a request body also survives Istio's streamed body mode;
 #   - a forged x-gateway-destination-endpoint steers nothing;
-#   - only the allowed namespaces may call extproc (AuthorizationPolicy);
+#   - OverrideHost is the only load-balancing policy of the client's cluster;
+#   - extproc's sidecar replaces callers' x-forwarded-client-cert (SANITIZE_SET);
+#   - only the admitted namespaces reach extproc (AuthorizationPolicy), a pod
+#     outside the mesh is refused (STRICT PeerAuthentication), and a workload
+#     admitted by the policy but not a caller of the route is refused by
+#     extproc itself, even with a forged x-forwarded-client-cert; a stream
+#     gets one decision;
 #   - deleting a pod moves its keys to their new owners;
 #   - with extproc scaled to zero, requests still succeed (fail open), and a
 #     forged destination still pins nothing.
 #
 # Optional: RANGER_TEST_IMAGE (a registry image of Ranger; otherwise this
 # checkout is built), ISTIOCTL (an istioctl 1.32.1 binary; otherwise it is
-# downloaded and checksum-verified), K3D_CLUSTER, K3D_SUBNET, POSTGRES_IMAGE.
+# downloaded and checksum-verified), K3D_CLUSTER, K3D_SUBNET, POSTGRES_IMAGE,
+# KEEP_CLUSTER_ON_FAILURE (leave a failed run's cluster and files in place).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 istio_version=1.32.1
 gateway_api_version=v1.7.0
-gateway_crds_sha256=4e2602c4cbe1afbc394d86f4ac6522e1a5263b01133bba1e40a6d1a549e753a1
+gateway_crds_sha256=4e2602c4cbe1afbc394d86f4ac6522e1a5263b01133bba1e40a6d1a549e753a1 # gitleaks:allow (a checksum)
 inference_version=v1.5.0 # the version Istio 1.32 vendors
-inference_sha256=48e72a66bcc59f62d83dcd5faaa59a35763a5f7d7ad60071cfa924e41ea41247
+inference_sha256=48e72a66bcc59f62d83dcd5faaa59a35763a5f7d7ad60071cfa924e41ea41247 # gitleaks:allow (a checksum)
 declare -A istioctl_sha256=(
-  [amd64]=a658dc3b11cfcf765f4c7511a4be6783330825d19c16c2d518cdba6d7d9575ad
-  [arm64]=9c11f8c9a162582ad7c1216949e20e56fb6467e9a7b627e0f36dafbd63f59cd0
+  [amd64]=a658dc3b11cfcf765f4c7511a4be6783330825d19c16c2d518cdba6d7d9575ad # gitleaks:allow (a checksum)
+  [arm64]=9c11f8c9a162582ad7c1216949e20e56fb6467e9a7b627e0f36dafbd63f59cd0 # gitleaks:allow (a checksum)
 )
 
 cluster=${K3D_CLUSTER:-ranger-istio-$$}
@@ -57,6 +64,10 @@ cleanup() {
   fi
   for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null; done
   for pid in "${pids[@]}"; do wait "$pid" 2>/dev/null; done
+  if ((status != 0)) && [[ -n ${KEEP_CLUSTER_ON_FAILURE:-} ]] && $created; then
+    echo "keeping cluster $cluster for debugging: KUBECONFIG=$KUBECONFIG; delete it with k3d cluster delete $cluster" >&2
+    exit "$status"
+  fi
   if $created; then
     k3d cluster delete "$cluster"
     # On a loaded Docker host k3d can fail to remove its node container;
@@ -107,6 +118,8 @@ fetch "https://github.com/kubernetes-sigs/gateway-api-inference-extension/releas
   "$inference_sha256" "$work/inference.yaml"
 # The test's reference router: each key's owner, from Ranger's assignment.
 go build -tags e2e -o "$work/owners" ./e2e/istio/owners
+# A direct ext_proc caller, copied into pods (static: the pods run Alpine).
+CGO_ENABLED=0 GOOS=linux GOARCH=$(docker version --format '{{.Server.Arch}}') go build -tags e2e -o "$work/probe" ./e2e/istio/probe
 
 subnet=()
 if [[ -n ${K3D_SUBNET:-} ]]; then subnet=(--subnet "$K3D_SUBNET"); fi
@@ -127,8 +140,26 @@ fi
 docker build --provenance=false -f examples/envoy/Dockerfile -t "$backend_image" .
 platform=$(docker version --format '{{.Server.Os}}/{{.Server.Arch}}')
 pulled=("$postgres" "docker.io/istio/pilot:$istio_version" "docker.io/istio/proxyv2:$istio_version")
+# Docker Hub rate-limits anonymous pulls: try Google's Docker Hub mirror
+# first, then Docker Hub itself, a few times each, and tag what arrived with
+# the Docker Hub name Istio's manifests use.
+pull() {
+  local image=$1 name=${1#docker.io/} attempt src
+  [[ $name == */* ]] || name="library/$name"
+  for attempt in 1 2 3; do
+    for src in "mirror.gcr.io/$name" "docker.io/$name"; do
+      if docker pull --platform "$platform" "$src" >/dev/null; then
+        [[ $src == "$image" ]] || docker tag "$src" "$image"
+        return 0
+      fi
+    done
+    sleep $((attempt * 10))
+  done
+  echo "could not pull $image" >&2
+  return 1
+}
 for i in "${pulled[@]}"; do
-  docker image inspect "$i" >/dev/null 2>&1 || docker pull --platform "$platform" "$i"
+  docker image inspect "$i" >/dev/null 2>&1 || pull "$i"
 done
 docker image save --platform "$platform" -o "$work/images.tar" "$image" "$backend_image" "${pulled[@]}"
 k3d image import --mode direct -c "$cluster" "$work/images.tar"
@@ -226,9 +257,14 @@ spec:
           imagePullPolicy: Never
           command: [sleep, infinity]
 EOF
-kubectl create namespace other
-kubectl label namespace other istio-injection=enabled
-kubectl -n other run outsider --image="$backend_image" --image-pull-policy=Never --command -- sleep infinity
+# Three more namespaces, each with an idle pod: "other" is admitted by the
+# AuthorizationPolicy but is not a caller of the cart route; "denied" is in
+# the mesh but not admitted; "plain" is outside the mesh.
+for ns in other denied plain; do
+  kubectl create namespace "$ns"
+  [[ $ns == plain ]] || kubectl label namespace "$ns" istio-injection=enabled
+  kubectl -n "$ns" run outsider --image="$backend_image" --image-pull-policy=Never --command -- sleep infinity
+done
 kubectl -n ranger rollout status deployment/postgres --timeout=180s
 kubectl -n shop rollout status deployment/cart --timeout=180s
 kubectl -n shop rollout status deployment/client --timeout=180s
@@ -300,6 +336,9 @@ istio:
         - namespace: istio-system
           selector: {istio: ingressgateway}
           virtualHosts: ["cart.example.com:80"]
+          principals: [cluster.local/ns/istio-system/sa/istio-ingressgateway-service-account]
+  authorizationPolicy:
+    namespaces: [other]
 EOF
 helm upgrade "${chart[@]}" -f "$work/values.yaml"
 kubectl -n shop rollout status deployment/k8s-ranger-extproc --timeout=180s
@@ -424,6 +463,18 @@ check "sidecar" via_sidecar
 (($(cut -d' ' -f2 "$work/served" | sort -u | wc -l) == 3)) || { echo "the keys did not spread over the three pods" >&2; exit 1; }
 check "ingress gateway" via_ingress
 check "InferencePool" via_pool
+# OverrideHost is the client cluster's first and only policy, and extproc's
+# sidecar replaces any x-forwarded-client-cert its callers send.
+policies=$("$istioctl" proxy-config cluster "$client.shop" --fqdn cart.shop.svc.cluster.local --port 80 -o json |
+  jq -c '[.[] | select(.name == "outbound|80||cart.shop.svc.cluster.local") | .loadBalancingPolicy.policies[].typedExtensionConfig.name]')
+[[ $policies == '["envoy.load_balancing_policies.override_host"]' ]] ||
+  { echo "client cluster load-balancing policies: $policies" >&2; exit 1; }
+extproc_pod=$(kubectl -n shop get pods -l app.kubernetes.io/component=extproc -o jsonpath='{.items[0].metadata.name}')
+# (Read whole, not through grep -q: an early exit would SIGPIPE istioctl.)
+inbound=$("$istioctl" proxy-config listener "$extproc_pod.shop" --port 15006 -o json)
+[[ $inbound == *'"forwardClientCertDetails": "SANITIZE_SET"'* && $inbound != *'"forwardClientCertDetails": "APPEND_FORWARD"'* ]] ||
+  { echo "extproc's sidecar does not sanitize x-forwarded-client-cert" >&2; exit 1; }
+echo "client cluster: OverrideHost only; extproc's sidecar: SANITIZE_SET"
 # Istio streams request and response bodies through the picker
 # (FULL_DUPLEX_STREAMED); both must arrive intact.
 head -c 300000 /dev/urandom | base64 -w0 > "$work/body"
@@ -437,15 +488,40 @@ other_ip=$(kubectl -n shop get pods -l app=cart -o jsonpath='{.items[0].status.p
 check "sidecar, forged destination" via_sidecar "x-gateway-destination-endpoint: $other_ip:8000"
 check "ingress, forged destination" via_ingress -H "x-gateway-destination-endpoint: $other_ip:8000"
 
-# 3. Only the admitted namespaces reach extproc: a mesh workload in "other"
-# is refused by Istio (403); shop's client reaches the gRPC server (which
-# answers a plain HTTP/1 GET with 415).
-kubectl -n other wait --for=condition=ready pod/outsider --timeout=120s >/dev/null
-denied=$(kubectl -n other exec outsider -c outsider -- wget -S -T 5 -O /dev/null http://k8s-ranger-extproc.shop:9002/ 2>&1 || true)
-[[ $denied == *"403 Forbidden"* ]] || { echo "a pod in namespace other reached extproc: $denied" >&2; exit 1; }
-allowed=$(kubectl -n shop exec "$client" -c client -- wget -S -T 5 -O /dev/null http://k8s-ranger-extproc.shop:9002/ 2>&1 || true)
+# 3. Who may call extproc. A mesh workload in "denied" is refused by Istio
+# (403); a pod outside the mesh ("plain") gets no answer at all (STRICT);
+# shop's client reaches the gRPC server (which answers a plain HTTP/1 GET with
+# 415). Directly over ext_proc: shop's client may use the cart route (it is
+# a caller, and learning a key's owner is not a secret), but gets one
+# decision per stream; "other" is admitted by the policy yet refused by
+# extproc for the cart route, also with a forged x-forwarded-client-cert
+# naming shop.
+for ns in other denied plain; do kubectl -n "$ns" wait --for=condition=ready pod/outsider --timeout=120s >/dev/null; done
+get9002() { kubectl -n "$1" exec "$2" -c "$3" -- wget -S -T 5 -O /dev/null http://k8s-ranger-extproc.shop:9002/ 2>&1 || true; }
+denied=$(get9002 denied outsider outsider)
+[[ $denied == *"403 Forbidden"* ]] || { echo "a pod in namespace denied reached extproc: $denied" >&2; exit 1; }
+plain=$(get9002 plain outsider outsider)
+[[ $plain != *"HTTP/"* ]] || { echo "a pod outside the mesh got an HTTP answer from extproc: $plain" >&2; exit 1; }
+allowed=$(get9002 shop "$client" client)
 [[ $allowed != *"403"* && $allowed == *"HTTP/"* ]] || { echo "the shop client did not reach extproc: $allowed" >&2; exit 1; }
-echo "AuthorizationPolicy: other namespace refused, shop admitted"
+probe() { # probe <namespace> <pod> <container> [probe flags...]
+  local ns=$1 pod=$2 c=$3
+  shift 3
+  kubectl -n "$ns" exec "$pod" -c "$c" -- /tmp/probe --addr k8s-ranger-extproc.shop:9002 --route cart --path /kv/user-1 "$@"
+}
+for target in "shop/$client/client" other/outsider/outsider; do
+  IFS=/ read -r ns pod c <<<"$target"
+  kubectl -n "$ns" cp "$work/probe" "$pod:/tmp/probe" -c "$c"
+done
+got=$(probe shop "$client" client)
+[[ $got == "routed "* ]] || { echo "shop's client calling extproc directly: $got" >&2; exit 1; }
+got=$(probe shop "$client" client --twice)
+[[ $got == "error InvalidArgument" ]] || { echo "a second request_headers on one stream: $got" >&2; exit 1; }
+got=$(probe other outsider outsider)
+[[ $got == "error PermissionDenied" ]] || { echo "namespace other calling the cart route: $got" >&2; exit 1; }
+got=$(probe other outsider outsider --xfcc 'By=spiffe://cluster.local/ns/shop/sa/default;Hash=1;Subject="";URI=spiffe://cluster.local/ns/shop/sa/default')
+[[ $got == "error PermissionDenied" ]] || { echo "namespace other with a forged x-forwarded-client-cert: $got" >&2; exit 1; }
+echo "authorization: denied refused (403), outside the mesh refused, other refused for the cart route even with a forged XFCC, one decision per stream"
 
 # 4. Deleting a pod moves its keys.
 victim=$(owners | awk '$1 == "user-0" {print $2}')
