@@ -195,10 +195,13 @@ jobs: # every job is followed from startup (at most max_jobs, default 64)
 routes:
   - name: kv # Envoy selects a route by name (below)
     job: default/kvcache
-    match: # optional, used when Envoy names no route; all conditions must hold
+    match: # optional; all conditions must hold (below)
       path_prefix: /kv/
       # authority: kv.example.com
       # header: {name: x-tenant, value: acme}
+    # allowed_callers:       # optional: only these callers may use the route (below)
+    #   namespaces: [shop]
+    #   principals: ["cluster.local/ns/istio-system/sa/istio-ingressgateway-service-account"]
     key: # tried in order; the first non-empty value is the key
       - header: x-session-id # any header; gRPC metadata are headers too
       - path_regex: "^/kv/([^/?]+)" # first capture group
@@ -210,6 +213,26 @@ routes:
     record_load: true # count each routed request toward the router load source
     clear_route_cache: false # true only if an Envoy route matches on the destination header
 ```
+
+`match` decides which requests are the route's. When Envoy names no route,
+routes are tried in order and the first whose `match` holds (a route with none
+matches everything) is used. When Envoy names one (`x-ranger-route`), that route
+is used only if its `match` also holds, and any other request is passed through
+untouched (`no_route`), with no load recorded. This lets a route enabled on a
+shared Envoy virtual host, such as a gateway's wildcard host, serve only its own
+authority. Before this check, a named route ignored its own `match`; a route
+table that relied on that must drop the `match` or make it hold.
+
+`allowed_callers` restricts who may use a route: a caller whose identity (the
+namespace of its SPIFFE ID, or the whole `<trust domain>/ns/<ns>/sa/<sa>`
+principal) is not listed has its stream ended with `PermissionDenied` (counted as
+reason `forbidden`), and Envoy then proceeds as if extproc were unavailable (see
+[Failure behavior](#failure-behavior)). It needs an identity source
+(`--caller-identity`, below); a route table with `allowed_callers` and no source
+fails at startup. A route without it admits every caller that can reach extproc.
+Anything that can open an ext_proc stream can name any route, so bind routes
+whenever the callers are not all trusted equally
+([Istio](istio.md#security) does this by default).
 
 Path and query keys are percent-decoded, so `/kv/user%3A42` is the key
 `user:42` — the same key an SDK client routes with `RouteString("user:42")`.
@@ -227,12 +250,24 @@ RANGER_API_KEY=<proxy key> ranger extproc --ranger https://ranger:8080 --routes 
 | `--admin-pprof`            | `RANGER_EXTPROC_ADMIN_PPROF`            | false (`/debug/pprof` on the admin port; keep it private) |
 | `--tls-cert`, `--tls-key`  | `RANGER_EXTPROC_TLS_CERT`, `_KEY`       | plaintext HTTP/2 (h2c)                                    |
 | `--tls-client-ca`          | `RANGER_EXTPROC_TLS_CLIENT_CA`          | none; set it to require client certificates (mutual TLS)  |
+| `--caller-identity`        | `RANGER_EXTPROC_CALLER_IDENTITY`        | `none`; where `allowed_callers` reads the caller (below)  |
 | `--max-concurrent-streams` | `RANGER_EXTPROC_MAX_CONCURRENT_STREAMS` | 1024 per Envoy connection                                 |
 | `--ready-timeout`          | `RANGER_EXTPROC_READY_TIMEOUT`          | 30s                                                       |
 | `--resolve-interval`       | `RANGER_EXTPROC_RESOLVE_INTERVAL`       | 30s                                                       |
 | `--log-level`              | `RANGER_EXTPROC_LOG_LEVEL`              | info                                                      |
 | `--otlp-endpoint`          | `RANGER_EXTPROC_OTLP_ENDPOINT`          | none                                                      |
 | (none)                     | `RANGER_API_KEY`                        | a `proxy` key                                             |
+
+`--caller-identity` says where extproc learns who the caller is, for
+`allowed_callers`. `none` (the default) identifies no one. `tls-client-cert`
+takes the URI SAN (a SPIFFE ID) of the client certificate extproc verified, so it
+needs `--tls-client-ca` (mutual TLS) and suits plain Envoy: give each Envoy a
+certificate whose SPIFFE ID names it. `forwarded-client-cert` reads the
+`x-forwarded-client-cert` header and trusts it, so use it only behind an Istio
+sidecar of extproc's own that sanitizes the header
+(`proxyHeaders.forwardedClientCert: SANITIZE_SET`); the chart sets it up
+([Istio](istio.md#security)). extproc accepts the header only with exactly one
+element holding a SPIFFE URI, and treats anything else as no identity.
 
 At startup every job in the route table is checked: a job that does not
 exist, or that the key may not read, stops the process with an error — a
@@ -259,7 +294,9 @@ helm upgrade --install ranger ./charts/ranger \
 Lock the listener down: `extproc.networkPolicy` (`enabled: true` and
 `grpcFrom` naming your Envoy pods) admits only them, and `extproc.tls`
 (`existingSecret` with the server certificate, `clientCASecret` with the CA
-that signs the Envoys' client certificates) makes it mutual TLS. Configure
+that signs the Envoys' client certificates) makes it mutual TLS; with
+`--caller-identity tls-client-cert` and `allowed_callers`, it also limits which
+Envoy may use which route. Configure
 Envoy's `ranger_extproc` cluster with a matching `UpstreamTlsContext`. See
 [SECURITY.md](../SECURITY.md#envoy-integration-ranger-extproc-ranger-sidecar).
 
@@ -465,6 +502,7 @@ Off Kubernetes, or in a namespace Ranger may not watch, use `ranger sidecar`.
 | Ranger unreachable                   | routing continues on the last assignment (fail static) | same                    |
 | the owner's address does not resolve | next replica; none left → fallback balancer            | 503 `unresolvable`      |
 | `ranger extproc` down or slow        | Envoy's `failure_mode_allow: true` → fallback balancer | `false` → Envoy 500/504 |
+| caller not in `allowed_callers`      | stream ends `PermissionDenied`; as extproc failing     | same                    |
 
 Ranger's 503s carry `x-ranger-reason` (and gRPC status UNAVAILABLE for gRPC
 requests). A client-supplied `x-gateway-destination-endpoint` is always

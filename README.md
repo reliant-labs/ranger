@@ -214,14 +214,15 @@ Retain`) and revokes its keys; an existing job is never taken over without
   container in its pods: the mesh clients' sidecars and Istio gateways call
   `ranger extproc` to pick each request's pod, and the job's members are the
   pods behind the app's Service (`membership_source: kubernetes`)
-- Helm values (`istio.enabled`, `istio.targets`) render the `EnvoyFilter`s and
-  an `AuthorizationPolicy`; mesh mTLS replaces extproc's own TLS, and only the
-  namespaces of the clients and gateways may call the picker
+- Helm values (`istio.enabled`, `istio.targets`) render the `EnvoyFilter`s,
+  an `AuthorizationPolicy` and a `PeerAuthentication`; mesh mTLS replaces
+  extproc's own TLS, only workloads in the clients' and gateways' namespaces may
+  call the picker, and each route is bound to its callers (`allowed_callers`)
 - Gateway API `InferencePool` gateways work with `ranger extproc` as the
   `endpointPickerRef` (`extproc.namespace` runs it in the pool's namespace);
   extproc now streams `FULL_DUPLEX_STREAMED` bodies back unchanged
-- Tested on Istio 1.32 (1.27 or newer is required); ambient waypoints are not
-  supported
+- Tested only on Istio 1.32.1 (nothing before 1.27 can work; the `InferencePool`
+  path needs 1.32.1 or later); ambient waypoints are not supported
 
 **Roadmap:**
 

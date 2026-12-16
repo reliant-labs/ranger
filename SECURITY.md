@@ -202,7 +202,9 @@ these hold, and several are about who may call what:
   key). Restrict it: the Helm chart's `extproc.networkPolicy` admits only the
   Envoy pods you list, and `--tls-cert`/`--tls-key`/`--tls-client-ca` (Helm
   `extproc.tls`) make it mutual TLS, so only Envoys holding a client
-  certificate from your CA can connect. Each connection may hold at most
+  certificate from your CA can connect. With `--caller-identity tls-client-cert`
+  a route's `allowed_callers` then limits which of those Envoys may use it,
+  matching the SPIFFE ID in the certificate's URI SAN. Each connection may hold at most
   `--max-concurrent-streams` (default 1024) streams.
 - **The admin port serves probes and metrics; pprof is off** unless
   `--admin-pprof` is set, because profiles reveal memory contents and the
@@ -239,20 +241,54 @@ The chart's Istio values ([guide](docs/istio.md), [design](docs/design/istio.md)
 put `ranger extproc` behind Istio's own proxies. The Envoy section above still
 applies; these are the differences.
 
-- **Mesh mTLS replaces extproc's TLS.** With `istio.extprocSidecar` (default)
-  the extproc pods are injected with a sidecar, so every ext_proc stream is
-  Istio mTLS with a SPIFFE identity on both sides. The sidecar hands the stream
-  to the process in plaintext on the pod's loopback; `extproc.tls` stays off
-  (the chart refuses both).
-- **An `AuthorizationPolicy` admits only the callers that route through
-  extproc.** Port 9002 is open to the namespaces of the configured mesh clients
-  and gateways (`istio.targets`, plus `istio.authorizationPolicy.namespaces`),
-  or to the principals in `istio.authorizationPolicy.from`; a namespace or
-  principal source needs an mTLS identity, so plaintext callers are refused.
-  The admin port 9003 stays open to everyone unless `adminFrom` narrows it. A
-  target whose clients are the root namespace admits every mesh workload.
-  Namespace-level admission trusts everything that runs in those namespaces:
-  list `from` principals for service-account granularity.
+- **Mesh mTLS replaces extproc's TLS, and the port is mTLS-only.** With
+  `istio.extprocSidecar` (default) the extproc pods are injected with a sidecar,
+  so every ext_proc stream is Istio mTLS with a SPIFFE identity on both sides.
+  Inside the pod, the sidecar forwards the stream to extproc over the pod's
+  loopback interface, unencrypted; it never leaves the pod. The chart also
+  renders a `PeerAuthentication` that sets `STRICT` on port 9002 (and
+  `PERMISSIVE` on the admin port 9003, for scrapers outside the mesh), whether or
+  not the `AuthorizationPolicy` is enabled, so a `PERMISSIVE` mesh never leaves
+  the port open to plaintext callers. `extproc.tls` stays off: the chart refuses
+  it with any target. Without the sidecar (`istio.extprocSidecar: false`) none of
+  this is rendered; restrict the port with `extproc.networkPolicy`.
+- **The `AuthorizationPolicy` admits workloads, not just proxies.** Port 9002 is
+  open to the namespaces of the configured mesh clients, to each gateway's
+  `principals` (or its namespace when it lists none) and to
+  `istio.authorizationPolicy.namespaces`, or to the sources in
+  `istio.authorizationPolicy.from`; a namespace or principal source needs an mTLS
+  identity. The admin port 9003 stays open to everyone unless `adminFrom` narrows
+  it. A pod's application container shares its sidecar's SPIFFE identity, so **any
+  container in an admitted namespace can open ext_proc streams directly**, and a
+  target whose clients are the root namespace admits every mesh workload. List the
+  gateway's `principals` rather than all of `istio-system`.
+- **What a direct caller can do is bounded per route.** extproc binds routes to
+  caller identities (`allowed_callers`, with `--caller-identity`; the chart sets
+  both). A caller may use only routes that admit its namespace or principal; for
+  any other route its stream ends with `PermissionDenied` (metric reason
+  `forbidden`). On a route it may use, it can learn which pod owns a key, which is
+  not a secret: it could send the request and see which pod answered. It can add
+  at most one unit of load per stream, because extproc accepts one
+  `request_headers` message per stream and refuses a second; that is bounded by
+  `--max-concurrent-streams` per connection and costs about what sending real
+  requests does. It can never steer a request: OverrideHost reads only the
+  `envoy.lb` metadata that the proxy's own ext_proc call returns.
+- **The caller's identity comes from extproc's own sidecar.** With
+  `forwarded-client-cert`, extproc trusts the `x-forwarded-client-cert` header,
+  which the chart makes safe by setting the extproc pods' `proxy.istio.io/config`
+  to `proxyHeaders.forwardedClientCert: SANITIZE_SET`: the sidecar replaces any
+  value a caller sent with one element describing the mTLS peer it verified, and
+  extproc accepts only a header with exactly one element and a SPIFFE URI. **Never
+  use `--caller-identity forwarded-client-cert` without that sidecar and
+  annotation, and do not override the annotation** (`FORWARD_ONLY` and
+  `ALWAYS_FORWARD_ONLY` pass a caller's header through unchanged). A route with no
+  `allowed_callers`, and a target whose clients are the whole mesh, admit every
+  caller that reaches extproc.
+- **Wildcard gateway hosts need an authority.** A gateway virtual host such as
+  `*:80` serves every host on the port. The chart refuses it unless the target's
+  route has a non-wildcard `match.authority`; extproc applies a route's `match`
+  also when Envoy names the route, so other hosts' requests are passed through and
+  their load is not recorded against the job.
 - **Forged headers are still harmless.** The EnvoyFilter's cluster reads only
   the `envoy.lb` metadata, never a client header, and the virtual host strips a
   client's `x-gateway-destination-endpoint`, also when extproc is down;
@@ -266,13 +302,13 @@ applies; these are the differences.
   `istio.rootNamespace` applies to every sidecar in the mesh, and in any other
   namespace to that namespace's proxies. Whoever may create them there can
   already redirect or mirror that traffic; this integration adds an ext_proc
-  filter to the same set of powers, but not a new one. Restrict `EnvoyFilter`
-  and `AuthorizationPolicy` writes in the extproc, client and gateway
-  namespaces with RBAC.
+  filter to the same set of powers, but not a new one. Restrict `EnvoyFilter`,
+  `AuthorizationPolicy` and `PeerAuthentication` writes in the extproc, client and
+  gateway namespaces with RBAC.
 - **Fail open is a routing choice, not an authorization one.** With
-  `istio.failOpen` a request that extproc cannot decide is balanced by Istio and
-  still goes through the mesh's own authorization, so it reaches only what the
-  client could reach anyway.
+  `istio.failOpen` a request that extproc cannot decide (or refuses to a
+  caller) is balanced by Istio and still goes through the mesh's own
+  authorization, so it reaches only what the client could reach anyway.
 
 ### Kubernetes operator (`ranger operator`)
 
