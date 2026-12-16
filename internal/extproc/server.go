@@ -27,6 +27,8 @@ import (
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
+	"github.com/reliant-labs/forge/pkg/observe"
+
 	"github.com/reliant-labs/ranger/internal/metrics"
 	"github.com/reliant-labs/ranger/pkg/keyspace"
 	"github.com/reliant-labs/ranger/pkg/rangerclient"
@@ -130,15 +132,16 @@ type Options struct {
 // pod's loopback (Istio's default status port, 15021).
 const IstioSidecarReadyURL = "http://127.0.0.1:15021/healthz/ready"
 
+// sidecarProbeClient probes the sidecar's readiness endpoint.
+var sidecarProbeClient = observe.NewHTTPClient(observe.HTTPClientOptions{Timeout: 2 * time.Second})
+
 // istioSidecarReady is the default ReadyGate under forwarded-client-cert.
 func istioSidecarReady(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, IstioSidecarReadyURL, nil)
 	if err != nil {
 		return err
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := sidecarProbeClient.Do(req)
 	if err != nil {
 		return fmt.Errorf("no Istio sidecar answers at %s: %w", IstioSidecarReadyURL, err)
 	}
