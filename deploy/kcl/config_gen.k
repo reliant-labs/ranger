@@ -283,7 +283,7 @@ appConfigEnvMap = lambda c: AppConfig, config_secrets: [str] -> {str: str | forg
 }
 
 # forge:section schema ExtprocConfig
-# forge:hash=970d26427a9f0b015e1e1a4d3626daef7fa246b21f1e38b5e6ed27db6d8a8a3f
+# forge:hash=c2e333bda3f4c6435e4abfdc79121b0f6743f2f5d7498007772ffa29046f5fb5
 schema ExtprocConfig:
     # Address the ext_proc gRPC server (envoy.service.ext_proc.v3.ExternalProcessor and grpc.health.v1) listens on.
     listen_addr: str = ":9002"
@@ -313,7 +313,7 @@ schema ExtprocConfig:
     max_concurrent_streams: int = 1024
     # How long readiness waits for every job's first assignment. Past it the process is ready with the jobs it has; a job still waiting is logged as an error and reported by ranger_extproc_jobs_waiting, and its routes fall back. A job that does not exist or the key may not read fails startup instead.
     ready_timeout: str = "30s"
-    # Where the caller of each ext_proc stream is learned, so routes' allowed_callers can be enforced: none; forwarded-client-cert (the x-forwarded-client-cert header set by extproc's own Istio sidecar with forwardedClientCert SANITIZE_SET on an mTLS-only port; never use it without that sidecar, since a direct caller could forge the header); or tls-client-cert (the URI SAN of the client certificate this listener verifies; needs --tls-client-ca). A route with allowed_callers is refused under none.
+    # Where the caller of each ext_proc stream is learned, so routes' allowed_callers can be enforced: none; forwarded-client-cert (the x-forwarded-client-cert header set by extproc's own Istio sidecar with forwardedClientCert SANITIZE_SET on an mTLS-only port, trusted only on connections from loopback, as the sidecar's are in Istio's REDIRECT interception; readiness also waits for the sidecar at 127.0.0.1:15021; cannot be combined with --tls-cert); or tls-client-cert (the URI SAN of the client certificate this listener verifies; needs --tls-client-ca). A route with allowed_callers is refused under none.
     caller_identity: str = "none"
 
     check:

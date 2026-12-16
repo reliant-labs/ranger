@@ -50,8 +50,11 @@ routes:
 type harness struct {
 	fake   *rangertest.Server
 	srv    *Server
-	client extprocv3.ExternalProcessorClient
+	client extprocv3.ExternalProcessorClient // over bufconn: the peer is not a loopback address
 	health healthpb.HealthClient
+	// loopClient reaches the same server over TCP on 127.0.0.1, as Istio's
+	// sidecar does (set when the harness has a caller identity source).
+	loopClient extprocv3.ExternalProcessorClient
 }
 
 func newHarness(t *testing.T) *harness {
@@ -83,6 +86,7 @@ func newHarnessIdentity(t *testing.T, routes string, identity CallerIdentity, op
 		},
 		CheckJob:       func(context.Context, string, string) error { return nil }, // the fake has no JobsService
 		CallerIdentity: identity,
+		ReadyGate:      func(context.Context) error { return nil }, // no Istio sidecar here
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -106,7 +110,22 @@ func newHarnessIdentity(t *testing.T, routes string, identity CallerIdentity, op
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = conn.Close() })
-	return &harness{fake: fake, srv: srv, client: extprocv3.NewExternalProcessorClient(conn), health: healthpb.NewHealthClient(conn)}
+	h := &harness{fake: fake, srv: srv, client: extprocv3.NewExternalProcessorClient(conn), health: healthpb.NewHealthClient(conn)}
+	if identity != CallerIdentityNone {
+		var lc net.ListenConfig
+		tcp, err := lc.Listen(ctx, "tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		go func() { _ = g.Serve(tcp) }()
+		loop, err := grpc.NewClient(tcp.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = loop.Close() })
+		h.loopClient = extprocv3.NewExternalProcessorClient(loop)
+	}
+	return h
 }
 
 func testCtx(t *testing.T) context.Context {
@@ -488,6 +507,9 @@ func TestRouteCallerBinding(t *testing.T) {
 		{"no identity", "bound", "/kv/k1", nil, codes.PermissionDenied},
 		{"selected by match, still bound", "", "/kv/k1", []string{xfcc("spiffe://cluster.local/ns/other/sa/default")}, codes.PermissionDenied},
 		{"unbound route admits anyone", "open", "/open/k1", nil, codes.OK},
+		// Review H1: not through the sidecar (here: not loopback), a valid
+		// header is the caller's own claim.
+		{"valid header from a non-loopback peer", "bound", "/kv/k1", []string{xfcc("spiffe://cluster.local/ns/shop/sa/client")}, codes.PermissionDenied},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := testCtx(t)
@@ -497,7 +519,11 @@ func TestRouteCallerBinding(t *testing.T) {
 			for _, v := range tc.xfcc {
 				ctx = metadata.AppendToOutgoingContext(ctx, ForwardedClientCertHeader, v)
 			}
-			st, err := h.client.Process(ctx)
+			client := h.loopClient
+			if strings.Contains(tc.name, "non-loopback") {
+				client = h.client
+			}
+			st, err := client.Process(ctx)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -524,6 +550,69 @@ func TestBoundRoutesNeedAnIdentitySource(t *testing.T) {
 	}
 	if _, err := New(Options{Routes: f}); err == nil || !strings.Contains(err.Error(), "allowed_callers") {
 		t.Fatalf("New = %v, want a refusal naming allowed_callers", err)
+	}
+}
+
+// TestReadyGate: under forwarded-client-cert the server is unready while
+// its gate (by default: the Istio sidecar answers) fails, and says why.
+func TestReadyGate(t *testing.T) {
+	f, err := ParseFile([]byte(boundRoutes))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fake := rangertest.New(t)
+	var open atomic.Bool
+	srv, err := New(Options{
+		Routes: f, Ranger: fake.Config(), Logger: slog.New(slog.DiscardHandler), ResolveInterval: time.Hour,
+		CheckJob:       func(context.Context, string, string) error { return nil },
+		CallerIdentity: CallerIdentityForwardedClientCert,
+		ReadyGate: func(context.Context) error {
+			if open.Load() {
+				return nil
+			}
+			return errors.New("no Istio sidecar answers")
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	if err := srv.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(srv.Close)
+	fake.Publish(ipAssignment(1, "10.0.0.1:80"))
+	admin := httptest.NewServer(srv.adminHandler(nil, false))
+	t.Cleanup(admin.Close)
+	readyz := func() (int, string) {
+		resp, err := http.Get(admin.URL + "/readyz") //nolint:noctx // test
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(b)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		code, body := readyz()
+		if code != http.StatusServiceUnavailable {
+			t.Fatalf("readyz = %d %q while the gate fails", code, body)
+		}
+		if strings.Contains(body, "no Istio sidecar answers") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("readyz never named the gate: %q", body)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	open.Store(true)
+	rctx, rcancel := context.WithTimeout(ctx, 5*time.Second)
+	defer rcancel()
+	if err := srv.Ready(rctx); err != nil {
+		t.Fatalf("not ready once the gate passed: %v", err)
 	}
 }
 

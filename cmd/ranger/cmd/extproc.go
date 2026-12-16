@@ -65,12 +65,9 @@ its key. The API key comes from RANGER_API_KEY only. See docs/envoy.md.`,
 				defer func() { _ = flush(context.Background()) }()
 			}
 
-			identity, err := extproc.ParseCallerIdentity(cfg.GetCallerIdentity())
+			identity, err := extprocCallerIdentity(cfg.GetCallerIdentity(), cfg.GetTlsCertPath(), cfg.GetTlsClientCaPath())
 			if err != nil {
 				return err
-			}
-			if identity == extproc.CallerIdentityTLSClientCert && cfg.GetTlsClientCaPath() == "" {
-				return errors.New("extproc: --caller-identity tls-client-cert needs --tls-client-ca: only a verified client certificate identifies the caller")
 			}
 			srv, err := extproc.New(extproc.Options{
 				CallerIdentity: identity,
@@ -110,6 +107,25 @@ its key. The API key comes from RANGER_API_KEY only. See docs/envoy.md.`,
 	}
 	config.RegisterExtprocConfigFlags(c)
 	return c
+}
+
+// extprocCallerIdentity validates --caller-identity against the listener's
+// TLS settings: tls-client-cert needs a client CA (only a verified
+// certificate identifies anyone), and forwarded-client-cert needs a
+// plaintext listener behind extproc's own Istio sidecar, which terminates
+// mTLS and sets the header; with TLS of its own, extproc is not behind one.
+func extprocCallerIdentity(value, tlsCert, clientCA string) (extproc.CallerIdentity, error) {
+	identity, err := extproc.ParseCallerIdentity(value)
+	if err != nil {
+		return "", err
+	}
+	switch {
+	case identity == extproc.CallerIdentityTLSClientCert && clientCA == "":
+		return "", errors.New("extproc: --caller-identity tls-client-cert needs --tls-client-ca: only a verified client certificate identifies the caller")
+	case identity == extproc.CallerIdentityForwardedClientCert && tlsCert != "":
+		return "", errors.New("extproc: --caller-identity forwarded-client-cert cannot be combined with --tls-cert: the header is trusted only from extproc's own Istio sidecar, which terminates mTLS and connects in plaintext; with TLS of its own, extproc is not behind one (use tls-client-cert)")
+	}
+	return identity, nil
 }
 
 // extprocTLS builds the ext_proc listener's TLS config: nil (plaintext h2c)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"slices"
 	"strings"
 
@@ -21,7 +22,8 @@ const (
 	CallerIdentityNone CallerIdentity = "none"
 	// CallerIdentityForwardedClientCert reads the x-forwarded-client-cert
 	// header that extproc's own Istio sidecar sets from the mTLS peer it
-	// verified. Sound only behind that sidecar, with the port mTLS-only and
+	// verified, and only on a connection from loopback (the sidecar's; see
+	// identify). Sound only behind that sidecar, with the port mTLS-only and
 	// the sidecar's forwardedClientCert set to SANITIZE_SET (the chart does
 	// all three); see forwardedIdentity for what is accepted.
 	CallerIdentityForwardedClientCert CallerIdentity = "forwarded-client-cert"
@@ -52,33 +54,83 @@ type caller struct {
 	namespace string
 }
 
+// Why a caller identity was not accepted (metrics.ExtprocIdentityRefusals).
+const (
+	refusedNoHeader       = "no_header"
+	refusedInvalidHeader  = "invalid_header"
+	refusedNonLoopback    = "non_loopback_peer"
+	refusedInvalidCertTLS = "invalid_certificate"
+)
+
 // identify returns the stream's caller under source c; ok is false when
-// the caller has no identity the source accepts.
-func (c CallerIdentity) identify(ctx context.Context) (caller, bool) {
+// the caller has no identity the source accepts, and refused then says why
+// ("" under CallerIdentityNone, which identifies no one by design).
+func (c CallerIdentity) identify(ctx context.Context) (who caller, ok bool, refused string) {
 	switch c {
 	case CallerIdentityForwardedClientCert:
+		// Only a connection from extproc's own sidecar carries a header that
+		// sidecar set. In Istio's default REDIRECT interception the sidecar
+		// connects to the app from 127.0.0.6; a peer elsewhere reached the
+		// port directly: no sidecar in the pod (injection disabled, no
+		// webhook matched), or interception bypassed. Its header is the
+		// caller's own words, so it identifies no one. (Under TPROXY
+		// interception the sidecar keeps the client's source address, so no
+		// stream passes this check: routes with allowed_callers then refuse
+		// every caller, and the proxies fail open to their own balancer.)
+		if p, has := peer.FromContext(ctx); !has || !isLoopback(p.Addr) {
+			return caller{}, false, refusedNonLoopback
+		}
 		md, _ := metadata.FromIncomingContext(ctx)
 		v := md.Get(ForwardedClientCertHeader)
-		if len(v) != 1 { // a repeated header is as suspect as a repeated element
-			return caller{}, false
+		switch len(v) {
+		case 0:
+			return caller{}, false, refusedNoHeader
+		case 1:
+		default: // a repeated header is as suspect as a repeated element
+			return caller{}, false, refusedInvalidHeader
 		}
-		return forwardedIdentity(v[0])
+		if who, ok = forwardedIdentity(v[0]); !ok {
+			return caller{}, false, refusedInvalidHeader
+		}
+		return who, true, ""
 	case CallerIdentityTLSClientCert:
-		p, ok := peer.FromContext(ctx)
-		if !ok {
-			return caller{}, false
+		p, has := peer.FromContext(ctx)
+		if !has {
+			return caller{}, false, refusedInvalidCertTLS
 		}
-		info, ok := p.AuthInfo.(credentials.TLSInfo)
-		if !ok || len(info.State.VerifiedChains) == 0 || len(info.State.VerifiedChains[0]) == 0 {
-			return caller{}, false
+		info, isTLS := p.AuthInfo.(credentials.TLSInfo)
+		if !isTLS || len(info.State.VerifiedChains) == 0 || len(info.State.VerifiedChains[0]) == 0 {
+			return caller{}, false, refusedInvalidCertTLS
 		}
-		for _, u := range info.State.VerifiedChains[0][0].URIs {
-			if id, ok := parseSPIFFE(u.String()); ok {
-				return id, true
-			}
+		// A SPIFFE X.509-SVID has exactly one URI SAN; a certificate with
+		// several is not one, and choosing among them would be a guess.
+		uris := info.State.VerifiedChains[0][0].URIs
+		if len(uris) != 1 {
+			return caller{}, false, refusedInvalidCertTLS
 		}
+		if who, ok = parseSPIFFE(uris[0].String()); !ok {
+			return caller{}, false, refusedInvalidCertTLS
+		}
+		return who, true, ""
 	}
-	return caller{}, false
+	return caller{}, false, ""
+}
+
+// isLoopback reports whether a peer address is a loopback IP.
+func isLoopback(a net.Addr) bool {
+	switch a := a.(type) {
+	case *net.TCPAddr:
+		return a.IP.IsLoopback()
+	case nil:
+		return false
+	default:
+		host, _, err := net.SplitHostPort(a.String())
+		if err != nil {
+			return false
+		}
+		ip := net.ParseIP(host)
+		return ip != nil && ip.IsLoopback()
+	}
 }
 
 // forwardedIdentity reads an x-forwarded-client-cert value set by a sidecar

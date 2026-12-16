@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	extprocfilterv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/ext_proc/v3"
@@ -116,6 +117,36 @@ type Options struct {
 	// enforce routes' allowed_callers. Empty means CallerIdentityNone, with
 	// which a route that sets allowed_callers is refused.
 	CallerIdentity CallerIdentity
+	// ReadyGate, when set, must return nil before the server turns ready;
+	// it is retried every second, with no deadline. With
+	// CallerIdentityForwardedClientCert and no gate, New installs one that
+	// waits for the Istio sidecar's readiness endpoint (IstioSidecarReadyURL),
+	// so an extproc whose sidecar was never injected stays unready instead
+	// of serving callers it cannot identify.
+	ReadyGate func(ctx context.Context) error
+}
+
+// IstioSidecarReadyURL is the Istio sidecar's readiness endpoint, on the
+// pod's loopback (Istio's default status port, 15021).
+const IstioSidecarReadyURL = "http://127.0.0.1:15021/healthz/ready"
+
+// istioSidecarReady is the default ReadyGate under forwarded-client-cert.
+func istioSidecarReady(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, IstioSidecarReadyURL, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("no Istio sidecar answers at %s: %w", IstioSidecarReadyURL, err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("the Istio sidecar is not ready (%s answered %d)", IstioSidecarReadyURL, resp.StatusCode)
+	}
+	return nil
 }
 
 // Server is the Envoy ext_proc endpoint picker: the
@@ -136,6 +167,10 @@ type Server struct {
 
 	readyTimeout time.Duration
 	checkJob     func(ctx context.Context, namespace, name string) error
+	readyGate    func(ctx context.Context) error
+	gateWaiting  atomic.Pointer[string] // why the ready gate holds readiness, nil once it passed
+
+	refusedLogged sync.Map // identity refusal reasons already logged
 
 	readyMu   sync.Mutex
 	notReady  map[string]bool // jobs without an assignment yet
@@ -176,9 +211,25 @@ func New(opts Options) (*Server, error) {
 			return routing.New(cfg)
 		}
 	}
+	if identity == CallerIdentityForwardedClientCert && opts.ReadyGate == nil {
+		opts.ReadyGate = istioSidecarReady
+	}
+	// A named route's match applies since the Istio integration (it was
+	// ignored before): say so once, for route tables written before.
+	var matched []string
+	for _, rc := range opts.Routes.Routes {
+		if rc.Match != nil {
+			matched = append(matched, rc.Name)
+		}
+	}
+	if len(matched) > 0 {
+		log.Warn("routes with a match: the match also applies when Envoy names the route (x-ranger-route); a named request it does not match is passed through unrouted",
+			"routes", matched)
+	}
 	s := &Server{
 		log:          log,
 		identity:     identity,
+		readyGate:    opts.ReadyGate,
 		health:       health.NewServer(),
 		readyTimeout: opts.ReadyTimeout,
 		checkJob:     opts.CheckJob,
@@ -320,6 +371,9 @@ func (s *Server) becomeReady(ctx context.Context) {
 	rctx, cancel := context.WithTimeout(ctx, firstResolveTimeout)
 	_ = s.resolver.waitPass(rctx)
 	cancel()
+	if s.readyGate != nil && !s.passGate(ctx) {
+		return
+	}
 	s.readyMu.Lock()
 	defer s.readyMu.Unlock()
 	if ctx.Err() == nil && !s.isReady {
@@ -327,6 +381,44 @@ func (s *Server) becomeReady(ctx context.Context) {
 		s.setReadiness(healthpb.HealthCheckResponse_SERVING)
 		close(s.ready)
 	}
+}
+
+// passGate retries the ready gate every second until it passes (true) or
+// ctx ends (false), logging why it holds readiness every 30 seconds.
+func (s *Server) passGate(ctx context.Context) bool {
+	var lastLog time.Time
+	for {
+		err := s.readyGate(ctx)
+		if err == nil {
+			s.gateWaiting.Store(nil)
+			return true
+		}
+		why := err.Error()
+		s.gateWaiting.Store(&why)
+		if time.Since(lastLog) >= 30*time.Second {
+			s.log.ErrorContext(ctx, "not ready: the readiness gate holds", "error", err)
+			lastLog = time.Now()
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(time.Second):
+		}
+	}
+}
+
+// identityRefused counts a stream whose caller identity was not accepted,
+// and logs the first of each reason (a misdeployment refuses every stream).
+func (s *Server) identityRefused(ctx context.Context, reason string) {
+	metrics.RecordExtprocIdentityRefused(ctx, reason)
+	if _, seen := s.refusedLogged.LoadOrStore(reason, true); seen {
+		return
+	}
+	msg := "a caller's identity was not accepted; routes with allowed_callers refuse it (logged once per reason; see ranger_extproc_caller_identity_refused)"
+	if reason == refusedNonLoopback {
+		msg = "a stream did not come through extproc's own Istio sidecar, so its x-forwarded-client-cert is not trusted: is the sidecar injected, and is interception REDIRECT (TPROXY keeps the caller's address)? Routes with allowed_callers refuse such callers (logged once; see ranger_extproc_caller_identity_refused)"
+	}
+	s.log.WarnContext(ctx, msg, "reason", reason, "caller_identity", string(s.identity))
 }
 
 func (s *Server) jobReady(name string) {
@@ -410,7 +502,10 @@ func (s *Server) Process(stream extprocv3.ExternalProcessor_ProcessServer) error
 			routeName = v[0]
 		}
 	}
-	who, known := s.identity.identify(ctx)
+	who, known, refused := s.identity.identify(ctx)
+	if refused != "" {
+		s.identityRefused(ctx, refused)
+	}
 	decided := false
 	// Body send modes, from the protocol_config Envoy puts on the stream's
 	// first message (absent from older Envoys, which then use no
@@ -600,7 +695,11 @@ func (s *Server) adminHandler(metricsHandler http.Handler, withPprof bool) http.
 		ready := s.isReady
 		s.readyMu.Unlock()
 		w8 := s.waiting()
+		gate := s.gateWaiting.Load()
 		switch {
+		case !ready && gate != nil:
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = io.WriteString(w, "waiting: "+*gate+"\n")
 		case !ready:
 			w.WriteHeader(http.StatusServiceUnavailable)
 			_, _ = io.WriteString(w, "waiting for an assignment: "+strings.Join(w8, ", ")+"\n")

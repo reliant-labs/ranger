@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"net"
+	"net/netip"
 	"net/url"
 	"strings"
 	"testing"
@@ -47,33 +49,64 @@ func TestForwardedIdentity(t *testing.T) {
 	}
 }
 
+// fromPeer is a stream context from addr carrying the given headers.
+func fromPeer(addr string, xfcc ...string) context.Context {
+	md := metadata.MD{}
+	for _, s := range xfcc {
+		md.Append(ForwardedClientCertHeader, s)
+	}
+	ctx := metadata.NewIncomingContext(context.Background(), md)
+	ap := netip.MustParseAddrPort(addr)
+	return peer.NewContext(ctx, &peer.Peer{Addr: net.TCPAddrFromAddrPort(ap)})
+}
+
 func TestIdentifySources(t *testing.T) {
-	withXFCC := func(v ...string) context.Context {
-		md := metadata.MD{}
-		for _, s := range v {
-			md.Append(ForwardedClientCertHeader, s)
-		}
-		return metadata.NewIncomingContext(context.Background(), md)
+	xfcc := CallerIdentityForwardedClientCert
+	// Istio's REDIRECT interception: the sidecar connects from 127.0.0.6.
+	if c, ok, why := xfcc.identify(fromPeer("127.0.0.6:40000", shopXFCC)); !ok || c.namespace != "shop" || why != "" {
+		t.Errorf("forwarded-client-cert from the sidecar: %+v, %v, %q", c, ok, why)
 	}
-	if c, ok := CallerIdentityForwardedClientCert.identify(withXFCC(shopXFCC)); !ok || c.namespace != "shop" {
-		t.Errorf("forwarded-client-cert: %+v, %v", c, ok)
+	if _, ok, _ := xfcc.identify(fromPeer("[::1]:40000", shopXFCC)); !ok {
+		t.Error("forwarded-client-cert from IPv6 loopback refused")
 	}
-	if _, ok := CallerIdentityForwardedClientCert.identify(withXFCC(shopXFCC, shopXFCC)); ok {
-		t.Error("a repeated x-forwarded-client-cert header identified a caller")
+	// Review H1: without a sidecar in front, anyone reaches the port and
+	// writes the header; a peer that is not loopback identifies no one.
+	if _, ok, why := xfcc.identify(fromPeer("10.42.0.17:40000", shopXFCC)); ok || why != refusedNonLoopback {
+		t.Errorf("a forwarded-client-cert from a pod address was accepted (%v, %q)", ok, why)
 	}
-	// Under none, a header identifies no one.
-	if _, ok := CallerIdentityNone.identify(withXFCC(shopXFCC)); ok {
-		t.Error("caller identity none read the header")
+	noPeer := metadata.NewIncomingContext(context.Background(), metadata.Pairs(ForwardedClientCertHeader, shopXFCC))
+	if _, ok, why := xfcc.identify(noPeer); ok || why != refusedNonLoopback {
+		t.Errorf("a stream without a peer address was identified (%v, %q)", ok, why)
 	}
-	// tls-client-cert reads the verified chain's URI SAN, never the header.
+	if _, ok, why := xfcc.identify(fromPeer("127.0.0.6:40000", shopXFCC, shopXFCC)); ok || why != refusedInvalidHeader {
+		t.Errorf("a repeated x-forwarded-client-cert header: %v, %q", ok, why)
+	}
+	if _, ok, why := xfcc.identify(fromPeer("127.0.0.6:40000")); ok || why != refusedNoHeader {
+		t.Errorf("no header: %v, %q", ok, why)
+	}
+	// Under none, a header identifies no one, and nothing is refused.
+	if _, ok, why := CallerIdentityNone.identify(fromPeer("127.0.0.6:40000", shopXFCC)); ok || why != "" {
+		t.Errorf("caller identity none: %v, %q", ok, why)
+	}
+
+	// tls-client-cert reads the verified chain's single URI SAN, never the header.
 	u, _ := url.Parse("spiffe://td/ns/web/sa/gw")
-	state := tls.ConnectionState{VerifiedChains: [][]*x509.Certificate{{{URIs: []*url.URL{u}}}}}
-	ctx := peer.NewContext(withXFCC(shopXFCC), &peer.Peer{AuthInfo: credentials.TLSInfo{State: state}})
-	if c, ok := CallerIdentityTLSClientCert.identify(ctx); !ok || c.principal != "td/ns/web/sa/gw" {
+	other, _ := url.Parse("spiffe://td/ns/shop/sa/client")
+	tlsCtx := func(state tls.ConnectionState) context.Context {
+		return peer.NewContext(fromPeer("10.0.0.1:1", shopXFCC), &peer.Peer{AuthInfo: credentials.TLSInfo{State: state}})
+	}
+	verified := func(uris ...*url.URL) tls.ConnectionState {
+		return tls.ConnectionState{VerifiedChains: [][]*x509.Certificate{{{URIs: uris}}}}
+	}
+	if c, ok, _ := CallerIdentityTLSClientCert.identify(tlsCtx(verified(u))); !ok || c.principal != "td/ns/web/sa/gw" {
 		t.Errorf("tls-client-cert: %+v, %v", c, ok)
 	}
+	// Review L-a: a SPIFFE SVID has exactly one URI SAN.
+	if _, ok, why := CallerIdentityTLSClientCert.identify(tlsCtx(verified(u, other))); ok || why != refusedInvalidCertTLS {
+		t.Errorf("a certificate with two URI SANs was accepted (%v, %q)", ok, why)
+	}
 	unverified := tls.ConnectionState{PeerCertificates: []*x509.Certificate{{URIs: []*url.URL{u}}}}
-	if _, ok := CallerIdentityTLSClientCert.identify(peer.NewContext(context.Background(), &peer.Peer{AuthInfo: credentials.TLSInfo{State: unverified}})); ok {
+	if _, ok, _ := CallerIdentityTLSClientCert.identify(tlsCtx(unverified)); ok {
 		t.Error("tls-client-cert trusted an unverified certificate")
 	}
 }

@@ -678,7 +678,7 @@ message ExtprocConfig {
     env_var: "RANGER_EXTPROC_CALLER_IDENTITY"
     flag: "caller-identity"
     default_value: "none"
-    description: "Where the caller of each ext_proc stream is learned, so routes' allowed_callers can be enforced: none; forwarded-client-cert (the x-forwarded-client-cert header set by extproc's own Istio sidecar with forwardedClientCert SANITIZE_SET on an mTLS-only port; never use it without that sidecar, since a direct caller could forge the header); or tls-client-cert (the URI SAN of the client certificate this listener verifies; needs --tls-client-ca). A route with allowed_callers is refused under none."
+    description: "Where the caller of each ext_proc stream is learned, so routes' allowed_callers can be enforced: none; forwarded-client-cert (the x-forwarded-client-cert header set by extproc's own Istio sidecar with forwardedClientCert SANITIZE_SET on an mTLS-only port, trusted only on connections from loopback, as the sidecar's are in Istio's REDIRECT interception; readiness also waits for the sidecar at 127.0.0.1:15021; cannot be combined with --tls-cert); or tls-client-cert (the URI SAN of the client certificate this listener verifies; needs --tls-client-ca). A route with allowed_callers is refused under none."
   }];
 }
 
