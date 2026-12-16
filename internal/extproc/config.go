@@ -25,6 +25,7 @@ const (
 	maxNameLen         = 253
 	maxEndpointsLimit  = 16
 	maxPathSegmentSpec = 64
+	maxCallers         = 64
 )
 
 // Policy is what a route does when it cannot name a destination.
@@ -70,8 +71,11 @@ type RouteConfig struct {
 	Name string `json:"name"`
 	// Job is the JobConfig.Name that routes this route's requests.
 	Job string `json:"job"`
-	// Match selects the route when Envoy names none. Routes are tried in
-	// order; a route without Match matches every request.
+	// Match selects the route when Envoy names none (routes are tried in
+	// order; a route without Match matches every request), and must also
+	// hold when Envoy names the route: a request it does not match is not
+	// this route's (passthrough), so a route enabled on a wildcard Envoy
+	// virtual host still only routes its own authority.
 	Match *MatchConfig `json:"match,omitempty"`
 	// Key lists where the key may be found, tried in order; the first
 	// source that yields a non-empty value wins.
@@ -94,6 +98,22 @@ type RouteConfig struct {
 	// that header; it is off by default because both supported cluster
 	// kinds read the header at host selection, after ext_proc.
 	ClearRouteCache bool `json:"clear_route_cache,omitempty"`
+	// AllowedCallers restricts which callers may use the route; nil admits
+	// any caller that reaches extproc. Enforcing it needs a caller identity
+	// source (Options.CallerIdentity, --caller-identity); a route table
+	// with it and no source is refused at startup.
+	AllowedCallers *CallersConfig `json:"allowed_callers,omitempty"`
+}
+
+// CallersConfig lists the identities admitted to a route: a caller whose
+// SPIFFE namespace is in Namespaces, or whose principal is in Principals,
+// may use it.
+type CallersConfig struct {
+	// Namespaces are Kubernetes namespaces (the ns of spiffe://td/ns/…/sa/…).
+	Namespaces []string `json:"namespaces,omitempty"`
+	// Principals are "<trust domain>/ns/<ns>/sa/<sa>", as in Istio's
+	// AuthorizationPolicy; a "spiffe://" prefix is accepted and dropped.
+	Principals []string `json:"principals,omitempty"`
 }
 
 // MatchConfig selects a route by request properties; every set condition
@@ -222,6 +242,26 @@ func (r *RouteConfig) validate(jobs map[string]bool) error {
 				return errors.New("match.header.name is required")
 			}
 			h.Name = strings.ToLower(h.Name)
+		}
+	}
+	if a := r.AllowedCallers; a != nil {
+		if len(a.Namespaces)+len(a.Principals) == 0 {
+			return errors.New("allowed_callers admits no one: list namespaces or principals, or remove it")
+		}
+		if len(a.Namespaces) > maxCallers || len(a.Principals) > maxCallers {
+			return fmt.Errorf("allowed_callers lists more than %d namespaces or principals", maxCallers)
+		}
+		for _, ns := range a.Namespaces {
+			if ns == "" || len(ns) > maxNameLen || strings.Contains(ns, "/") {
+				return fmt.Errorf("allowed_callers.namespaces: %q is not a namespace", ns)
+			}
+		}
+		for i, p := range a.Principals {
+			p = strings.TrimPrefix(p, "spiffe://")
+			if _, ok := parseSPIFFE("spiffe://" + p); !ok {
+				return fmt.Errorf("allowed_callers.principals: %q must be <trust domain>/ns/<namespace>/sa/<service account>", a.Principals[i])
+			}
+			a.Principals[i] = p
 		}
 	}
 	if len(r.Key) == 0 {

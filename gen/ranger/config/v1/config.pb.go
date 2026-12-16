@@ -711,6 +711,7 @@ type ExtprocConfig struct {
 	AdminPprof           bool                   `protobuf:"varint,12,opt,name=admin_pprof,json=adminPprof,proto3" json:"admin_pprof,omitempty"`
 	MaxConcurrentStreams int32                  `protobuf:"varint,13,opt,name=max_concurrent_streams,json=maxConcurrentStreams,proto3" json:"max_concurrent_streams,omitempty"`
 	ReadyTimeout         *durationpb.Duration   `protobuf:"bytes,14,opt,name=ready_timeout,json=readyTimeout,proto3" json:"ready_timeout,omitempty"`
+	CallerIdentity       string                 `protobuf:"bytes,15,opt,name=caller_identity,json=callerIdentity,proto3" json:"caller_identity,omitempty"`
 	unknownFields        protoimpl.UnknownFields
 	sizeCache            protoimpl.SizeCache
 }
@@ -841,6 +842,13 @@ func (x *ExtprocConfig) GetReadyTimeout() *durationpb.Duration {
 		return x.ReadyTimeout
 	}
 	return nil
+}
+
+func (x *ExtprocConfig) GetCallerIdentity() string {
+	if x != nil {
+		return x.CallerIdentity
+	}
+	return ""
 }
 
 // SidecarConfig is `ranger sidecar`'s own surface: heartbeat-only membership
@@ -1380,7 +1388,7 @@ const file_ranger_config_v1_config_proto_rawDesc = "" +
 	"\n" +
 	"kubeconfig\x18\x16 \x01(\tB\xf8\x01\x82\xce\x18\xf3\x01\n" +
 	"\x11RANGER_KUBECONFIG\x12\x11ranger-kubeconfig*\xca\x01Kubeconfig file the kubernetes membership source uses, for development outside a cluster. Empty uses the in-cluster ServiceAccount ($KUBECONFIG is not read). Read only when kubernetes_namespaces is set.R\n" +
-	"kubeconfig\"\x9b\x1a\n" +
+	"kubeconfig\"\xe4\x1f\n" +
 	"\rExtprocConfig\x12\xc6\x01\n" +
 	"\vlisten_addr\x18\x01 \x01(\tB\xa4\x01\x82\xce\x18\x9f\x01\n" +
 	"\x1aRANGER_EXTPROC_LISTEN_ADDR\x12\vlisten-addr\x1a\x05:9002*mAddress the ext_proc gRPC server (envoy.service.ext_proc.v3.ExternalProcessor and grpc.health.v1) listens on.R\n" +
@@ -1418,7 +1426,9 @@ const file_ranger_config_v1_config_proto_rawDesc = "" +
 	"\x16max_concurrent_streams\x18\r \x01(\x05B\x85\x02\x82\xce\x18\x80\x02\n" +
 	"%RANGER_EXTPROC_MAX_CONCURRENT_STREAMS\x12\x16max-concurrent-streams\x1a\x041024*\xb8\x01Most ext_proc streams (in-flight requests) one Envoy connection may hold, 1 to 65536. Envoy opens another connection at the limit, so this bounds per-connection memory, not throughput.R\x14maxConcurrentStreams\x12\xa2\x03\n" +
 	"\rready_timeout\x18\x0e \x01(\v2\x19.google.protobuf.DurationB\xe1\x02\x82\xce\x18\xdc\x02\n" +
-	"\x1cRANGER_EXTPROC_READY_TIMEOUT\x12\rready-timeout\x1a\x0330s*\xa7\x02How long readiness waits for every job's first assignment. Past it the process is ready with the jobs it has; a job still waiting is logged as an error and reported by ranger_extproc_jobs_waiting, and its routes fall back. A job that does not exist or the key may not read fails startup instead.R\freadyTimeout:\x15\xca\xc1\x18\x11\n" +
+	"\x1cRANGER_EXTPROC_READY_TIMEOUT\x12\rready-timeout\x1a\x0330s*\xa7\x02How long readiness waits for every job's first assignment. Past it the process is ready with the jobs it has; a job still waiting is logged as an error and reported by ranger_extproc_jobs_waiting, and its routes fall back. A job that does not exist or the key may not read fails startup instead.R\freadyTimeout\x12\xc6\x05\n" +
+	"\x0fcaller_identity\x18\x0f \x01(\tB\x9c\x05\x82\xce\x18\x97\x05\n" +
+	"\x1eRANGER_EXTPROC_CALLER_IDENTITY\x12\x0fcaller-identity\x1a\x04none*\xdd\x04Where the caller of each ext_proc stream is learned, so routes' allowed_callers can be enforced: none; forwarded-client-cert (the x-forwarded-client-cert header set by extproc's own Istio sidecar with forwardedClientCert SANITIZE_SET on an mTLS-only port, trusted only on connections from loopback, as the sidecar's are in Istio's REDIRECT interception; readiness also waits for the sidecar at 127.0.0.1:15021; cannot be combined with --tls-cert); or tls-client-cert (the URI SAN of the client certificate this listener verifies; needs --tls-client-ca). A route with allowed_callers is refused under none.R\x0ecallerIdentity:\x15\xca\xc1\x18\x11\n" +
 	"\x06ranger\x12\aextproc\"\xf9\x16\n" +
 	"\rSidecarConfig\x12`\n" +
 	"\n" +

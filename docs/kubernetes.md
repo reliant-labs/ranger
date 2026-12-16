@@ -120,7 +120,7 @@ containers:
           name: cart-ranger-proxy
 ```
 
-[examples/kubernetes](../examples/kubernetes) has the full manifests (route table, extproc Deployment and Service, Envoy).
+[examples/kubernetes](../examples/kubernetes) has the full manifests (route table, extproc Deployment and Service, Envoy). In an Istio mesh, the chart's `istio` values wire `ranger extproc` into the sidecars and gateways for you: [Ranger in an Istio mesh](istio.md).
 
 **Credentials.** Roles are `dataplane` (servers that heartbeat: a Rangelet or `ranger sidecar`), `routing` (read-only routers) and `proxy` (routers that report load). Each key is scoped to the job and named `rangerjob/<operator instance>/<resource uid>/<secretName>` in `ranger apikey list`. A deleted Secret, or a key revoked with `ranger apikey revoke`, is re-minted within seconds; a Secret that exists and was not created by this resource is never overwritten (`CredentialConflict`). To rotate every key, change an annotation:
 

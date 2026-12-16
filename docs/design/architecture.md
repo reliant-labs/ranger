@@ -173,6 +173,10 @@ tokens (cannot express load-driven split/merge).
   `router` load source with a `proxy` key. `ranger sidecar` is a heartbeat-only
   Rangelet for an unmodified app: membership, readiness gating and drain. It
   refuses LEASED jobs, because exclusivity needs the app's own `Owns` checks.
+  In an Istio mesh the same picker runs inside the clients' sidecars and the
+  gateways, wired by chart-rendered `EnvoyFilter`s (or by Gateway API
+  `InferencePool` natively), with mesh mTLS and an `AuthorizationPolicy` in
+  place of extproc's own TLS ([istio.md](istio.md)).
 - **Kubernetes operator** (`internal/operator`; [operator.md](operator.md)).
   `ranger operator` reconciles `RangerJob` custom resources
   (`ranger.reliantlabs.io/v1alpha1`) into Ranger jobs, and mints job-scoped
@@ -285,6 +289,8 @@ Kubernetes is first-class through the Helm chart (`charts/ranger`,
 [docs/kubernetes.md](../kubernetes.md)), with an optional operator that turns
 `RangerJob` resources into jobs and credential Secrets, but nothing requires it — heartbeat membership works on VMs, Nomad,
 or a laptop; on Kubernetes a job can take its members from a Service instead.
+In an Istio mesh the chart can also wire `ranger extproc` into the sidecars and
+gateways that call the app ([istio.md](istio.md)).
 
 ## Roadmap beyond v0.1
 
@@ -297,5 +303,8 @@ or a laptop; on Kubernetes a job can take its members from a Service instead.
 5. ~~Envoy integration: an `ext_proc` route-by-key endpoint picker fed by a
    router, load reported by the proxy, and a membership sidecar.~~ Done in
    v0.2 (see Components and [envoy.md](envoy.md)).
+   ~~Istio: key-affinity routing for mesh clients, Istio gateways and Gateway
+   API `InferencePool`.~~ Done (see Components and [istio.md](istio.md));
+   ambient waypoints are deferred.
 6. Router SDKs in other languages (spec'd hash makes them interoperable).
 7. Hosted multi-tenant Ranger (namespaces already in the schema).

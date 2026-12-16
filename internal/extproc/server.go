@@ -13,8 +13,10 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	extprocfilterv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/ext_proc/v3"
 	extprocv3 "github.com/envoyproxy/go-control-plane/envoy/service/ext_proc/v3"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -24,6 +26,8 @@ import (
 	"google.golang.org/grpc/keepalive"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
+
+	"github.com/reliant-labs/forge/pkg/observe"
 
 	"github.com/reliant-labs/ranger/internal/metrics"
 	"github.com/reliant-labs/ranger/pkg/keyspace"
@@ -111,6 +115,41 @@ type Options struct {
 	NewRouter func(cfg routing.Config) (Router, error)
 	// Lookup resolves host names. Nil uses the system resolver.
 	Lookup lookupFunc
+	// CallerIdentity is where the caller of each stream is learned, to
+	// enforce routes' allowed_callers. Empty means CallerIdentityNone, with
+	// which a route that sets allowed_callers is refused.
+	CallerIdentity CallerIdentity
+	// ReadyGate, when set, must return nil before the server turns ready;
+	// it is retried every second, with no deadline. With
+	// CallerIdentityForwardedClientCert and no gate, New installs one that
+	// waits for the Istio sidecar's readiness endpoint (IstioSidecarReadyURL),
+	// so an extproc whose sidecar was never injected stays unready instead
+	// of serving callers it cannot identify.
+	ReadyGate func(ctx context.Context) error
+}
+
+// IstioSidecarReadyURL is the Istio sidecar's readiness endpoint, on the
+// pod's loopback (Istio's default status port, 15021).
+const IstioSidecarReadyURL = "http://127.0.0.1:15021/healthz/ready"
+
+// sidecarProbeClient probes the sidecar's readiness endpoint.
+var sidecarProbeClient = observe.NewHTTPClient(observe.HTTPClientOptions{Timeout: 2 * time.Second})
+
+// istioSidecarReady is the default ReadyGate under forwarded-client-cert.
+func istioSidecarReady(ctx context.Context) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, IstioSidecarReadyURL, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := sidecarProbeClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("no Istio sidecar answers at %s: %w", IstioSidecarReadyURL, err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("the Istio sidecar is not ready (%s answered %d)", IstioSidecarReadyURL, resp.StatusCode)
+	}
+	return nil
 }
 
 // Server is the Envoy ext_proc endpoint picker: the
@@ -122,6 +161,7 @@ type Server struct {
 	extprocv3.UnimplementedExternalProcessorServer
 
 	log      *slog.Logger
+	identity CallerIdentity
 	jobs     []*job
 	routers  []Router
 	proc     *processor
@@ -130,6 +170,10 @@ type Server struct {
 
 	readyTimeout time.Duration
 	checkJob     func(ctx context.Context, namespace, name string) error
+	readyGate    func(ctx context.Context) error
+	gateWaiting  atomic.Pointer[string] // why the ready gate holds readiness, nil once it passed
+
+	refusedLogged sync.Map // identity refusal reasons already logged
 
 	readyMu   sync.Mutex
 	notReady  map[string]bool // jobs without an assignment yet
@@ -148,6 +192,17 @@ func New(opts Options) (*Server, error) {
 	if err := opts.Routes.Validate(); err != nil {
 		return nil, fmt.Errorf("extproc: %w", err)
 	}
+	identity, err := ParseCallerIdentity(string(opts.CallerIdentity))
+	if err != nil {
+		return nil, fmt.Errorf("extproc: %w", err)
+	}
+	if identity == CallerIdentityNone {
+		for _, rc := range opts.Routes.Routes {
+			if rc.AllowedCallers != nil {
+				return nil, fmt.Errorf("extproc: route %q sets allowed_callers, but no caller identity source is configured (--caller-identity), so it could not be enforced", rc.Name)
+			}
+		}
+	}
 	log := opts.Logger
 	if log == nil {
 		log = slog.Default()
@@ -159,8 +214,25 @@ func New(opts Options) (*Server, error) {
 			return routing.New(cfg)
 		}
 	}
+	if identity == CallerIdentityForwardedClientCert && opts.ReadyGate == nil {
+		opts.ReadyGate = istioSidecarReady
+	}
+	// A named route's match applies since the Istio integration (it was
+	// ignored before): say so once, for route tables written before.
+	var matched []string
+	for _, rc := range opts.Routes.Routes {
+		if rc.Match != nil {
+			matched = append(matched, rc.Name)
+		}
+	}
+	if len(matched) > 0 {
+		log.Warn("routes with a match: the match also applies when Envoy names the route (x-ranger-route); a named request it does not match is passed through unrouted",
+			"routes", matched)
+	}
 	s := &Server{
 		log:          log,
+		identity:     identity,
+		readyGate:    opts.ReadyGate,
 		health:       health.NewServer(),
 		readyTimeout: opts.ReadyTimeout,
 		checkJob:     opts.CheckJob,
@@ -302,6 +374,9 @@ func (s *Server) becomeReady(ctx context.Context) {
 	rctx, cancel := context.WithTimeout(ctx, firstResolveTimeout)
 	_ = s.resolver.waitPass(rctx)
 	cancel()
+	if s.readyGate != nil && !s.passGate(ctx) {
+		return
+	}
 	s.readyMu.Lock()
 	defer s.readyMu.Unlock()
 	if ctx.Err() == nil && !s.isReady {
@@ -309,6 +384,44 @@ func (s *Server) becomeReady(ctx context.Context) {
 		s.setReadiness(healthpb.HealthCheckResponse_SERVING)
 		close(s.ready)
 	}
+}
+
+// passGate retries the ready gate every second until it passes (true) or
+// ctx ends (false), logging why it holds readiness every 30 seconds.
+func (s *Server) passGate(ctx context.Context) bool {
+	var lastLog time.Time
+	for {
+		err := s.readyGate(ctx)
+		if err == nil {
+			s.gateWaiting.Store(nil)
+			return true
+		}
+		why := err.Error()
+		s.gateWaiting.Store(&why)
+		if time.Since(lastLog) >= 30*time.Second {
+			s.log.ErrorContext(ctx, "not ready: the readiness gate holds", "error", err)
+			lastLog = time.Now()
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(time.Second):
+		}
+	}
+}
+
+// identityRefused counts a stream whose caller identity was not accepted,
+// and logs the first of each reason (a misdeployment refuses every stream).
+func (s *Server) identityRefused(ctx context.Context, reason string) {
+	metrics.RecordExtprocIdentityRefused(ctx, reason)
+	if _, seen := s.refusedLogged.LoadOrStore(reason, true); seen {
+		return
+	}
+	msg := "a caller's identity was not accepted; routes with allowed_callers refuse it (logged once per reason; see ranger_extproc_caller_identity_refused)"
+	if reason == refusedNonLoopback {
+		msg = "a stream did not come through extproc's own Istio sidecar, so its x-forwarded-client-cert is not trusted: is the sidecar injected, and is interception REDIRECT (TPROXY keeps the caller's address)? Routes with allowed_callers refuse such callers (logged once; see ranger_extproc_caller_identity_refused)"
+	}
+	s.log.WarnContext(ctx, msg, "reason", reason, "caller_identity", string(s.identity))
 }
 
 func (s *Server) jobReady(name string) {
@@ -380,7 +493,8 @@ func (s *Server) Register(g *grpc.Server) {
 // each, in order. Only request_headers carries a decision; any other phase
 // Envoy is configured to send (a body for a later key source, response
 // headers) is acknowledged unchanged, so a broader processing_mode never
-// stalls requests. After an immediate response the stream is over.
+// stalls requests; a FULL_DUPLEX_STREAMED body is echoed (bodyResponse).
+// After an immediate response the stream is over.
 func (s *Server) Process(stream extprocv3.ExternalProcessor_ProcessServer) error {
 	ctx := stream.Context()
 	metrics.AddExtprocStreams(ctx, 1)
@@ -391,7 +505,16 @@ func (s *Server) Process(stream extprocv3.ExternalProcessor_ProcessServer) error
 			routeName = v[0]
 		}
 	}
-	for {
+	who, known, refused := s.identity.identify(ctx)
+	if refused != "" {
+		s.identityRefused(ctx, refused)
+	}
+	decided := false
+	// Body send modes, from the protocol_config Envoy puts on the stream's
+	// first message (absent from older Envoys, which then use no
+	// streamed mode we must echo).
+	var streamedRequestBody, streamedResponseBody bool
+	for first := true; ; first = false {
 		req, err := stream.Recv()
 		if errors.Is(err, io.EOF) || status.Code(err) == codes.Canceled {
 			return nil
@@ -399,18 +522,32 @@ func (s *Server) Process(stream extprocv3.ExternalProcessor_ProcessServer) error
 		if err != nil {
 			return err
 		}
+		if first {
+			pc := req.GetProtocolConfig()
+			streamedRequestBody = streamedMode(pc.GetRequestBodyMode())
+			streamedResponseBody = streamedMode(pc.GetResponseBodyMode())
+		}
 		var resp *extprocv3.ProcessingResponse
 		switch r := req.GetRequest().(type) {
 		case *extprocv3.ProcessingRequest_RequestHeaders:
-			resp = s.proc.handleHeaders(ctx, routeName, r.RequestHeaders, req.GetMetadataContext())
+			// Envoy sends one request_headers per stream (a stream is one
+			// HTTP request). A second is not Envoy, and would let a direct
+			// caller record load for many requests on one stream.
+			if decided {
+				return status.Error(codes.InvalidArgument, "extproc: one request_headers per stream")
+			}
+			decided = true
+			if resp = s.proc.handleHeaders(ctx, routeName, r.RequestHeaders, req.GetMetadataContext(), who, known); resp == nil {
+				return status.Error(codes.PermissionDenied, "extproc: the caller may not use this route")
+			}
 		case *extprocv3.ProcessingRequest_RequestBody:
-			resp = &extprocv3.ProcessingResponse{Response: &extprocv3.ProcessingResponse_RequestBody{RequestBody: &extprocv3.BodyResponse{}}}
+			resp = &extprocv3.ProcessingResponse{Response: &extprocv3.ProcessingResponse_RequestBody{RequestBody: bodyResponse(r.RequestBody, streamedRequestBody)}}
 		case *extprocv3.ProcessingRequest_RequestTrailers:
 			resp = &extprocv3.ProcessingResponse{Response: &extprocv3.ProcessingResponse_RequestTrailers{RequestTrailers: &extprocv3.TrailersResponse{}}}
 		case *extprocv3.ProcessingRequest_ResponseHeaders:
 			resp = &extprocv3.ProcessingResponse{Response: &extprocv3.ProcessingResponse_ResponseHeaders{ResponseHeaders: &extprocv3.HeadersResponse{}}}
 		case *extprocv3.ProcessingRequest_ResponseBody:
-			resp = &extprocv3.ProcessingResponse{Response: &extprocv3.ProcessingResponse_ResponseBody{ResponseBody: &extprocv3.BodyResponse{}}}
+			resp = &extprocv3.ProcessingResponse{Response: &extprocv3.ProcessingResponse_ResponseBody{ResponseBody: bodyResponse(r.ResponseBody, streamedResponseBody)}}
 		case *extprocv3.ProcessingRequest_ResponseTrailers:
 			resp = &extprocv3.ProcessingResponse{Response: &extprocv3.ProcessingResponse_ResponseTrailers{ResponseTrailers: &extprocv3.TrailersResponse{}}}
 		default:
@@ -426,6 +563,40 @@ func (s *Server) Process(stream extprocv3.ExternalProcessor_ProcessServer) error
 			return nil
 		}
 	}
+}
+
+// bodyResponse acknowledges a body chunk unchanged. In FULL_DUPLEX_STREAMED
+// mode Envoy forwards only what the processor streams back, and treats an
+// empty BodyResponse as a spurious message (a local 500, whatever
+// failure_mode_allow says), so the chunk is echoed as a streamed_response
+// with its end_of_stream. Istio's InferencePool programs this mode for the
+// request and response bodies; in every other mode an empty response means
+// "continue unchanged". The chunk is echoed as it arrives, never buffered.
+func bodyResponse(b *extprocv3.HttpBody, streamed bool) *extprocv3.BodyResponse {
+	if !streamed {
+		return &extprocv3.BodyResponse{}
+	}
+	return &extprocv3.BodyResponse{Response: &extprocv3.CommonResponse{
+		BodyMutation: &extprocv3.BodyMutation{Mutation: &extprocv3.BodyMutation_StreamedResponse{
+			StreamedResponse: &extprocv3.StreamedBodyResponse{
+				Body: b.GetBody(), EndOfStream: b.GetEndOfStream(),
+				EndOfStreamWithoutMessage: b.GetEndOfStreamWithoutMessage(),
+			},
+		}},
+	}}
+}
+
+// streamedMode reports whether a body send mode expects every body message
+// answered with a streamed_response: FULL_DUPLEX_STREAMED, and GRPC (one
+// de-framed gRPC message per body message; still not implemented in Envoy
+// 1.40, but it has the same contract, so a message echoed one for one,
+// including a half-close without a message, is correct when it arrives).
+// In every other mode an empty BodyResponse means "continue unchanged".
+// When trailers end the body, the last chunk arrives without end_of_stream
+// and the trailers message follows; echoing the chunk as it came is right
+// there too.
+func streamedMode(m extprocfilterv3.ProcessingMode_BodySendMode) bool {
+	return m == extprocfilterv3.ProcessingMode_FULL_DUPLEX_STREAMED || m == extprocfilterv3.ProcessingMode_GRPC
 }
 
 // Listeners are where Run serves.
@@ -527,7 +698,11 @@ func (s *Server) adminHandler(metricsHandler http.Handler, withPprof bool) http.
 		ready := s.isReady
 		s.readyMu.Unlock()
 		w8 := s.waiting()
+		gate := s.gateWaiting.Load()
 		switch {
+		case !ready && gate != nil:
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = io.WriteString(w, "waiting: "+*gate+"\n")
 		case !ready:
 			w.WriteHeader(http.StatusServiceUnavailable)
 			_, _ = io.WriteString(w, "waiting for an assignment: "+strings.Join(w8, ", ")+"\n")

@@ -34,7 +34,10 @@ const (
 )
 
 // ExtprocReasons is every reason a request was not simply routed.
-var ExtprocReasons = []string{"none", "missing_key", "no_assignment", "unresolvable", "subset", "empty_subset", "no_route", "unknown_route"}
+var ExtprocReasons = []string{"none", "missing_key", "no_assignment", "unresolvable", "subset", "empty_subset", "no_route", "unknown_route", "forbidden"}
+
+// ExtprocIdentityRefusals is every reason a caller identity is not accepted.
+var ExtprocIdentityRefusals = []string{"no_header", "invalid_header", "non_loopback_peer", "invalid_certificate"}
 
 var (
 	extprocRequestsSpec = metrics.Spec{
@@ -73,16 +76,27 @@ var (
 		Since:       "v0.2.0",
 	}
 
+	extprocIdentityRefusedSpec = metrics.Spec{
+		Name:        "ranger_extproc_caller_identity_refused",
+		Type:        metrics.Counter,
+		Unit:        "{stream}",
+		Description: "ext_proc streams whose caller identity was not accepted under --caller-identity, by why: no_header, invalid_header, non_loopback_peer (a forwarded-client-cert from a connection that did not come through extproc's own sidecar), invalid_certificate. Such a caller may use only routes without allowed_callers.",
+		Attributes:  []metrics.Attribute{{Key: "reason", Values: ExtprocIdentityRefusals}},
+		Since:       "v0.6.0",
+	}
+
 	extprocWaitingMu sync.Mutex
 	extprocWaiting   = map[string]bool{}
 
 	extprocRequests metric.Int64Counter
 	extprocDuration metric.Float64Histogram
 	extprocStreams  metric.Int64UpDownCounter
+	extprocRefused  metric.Int64Counter
+	refusedSets     = map[string]metric.MeasurementOption{}
 )
 
 func init() {
-	for _, s := range []metrics.Spec{extprocRequestsSpec, extprocDurationSpec, extprocStreamsSpec, extprocJobsWaitingSpec} {
+	for _, s := range []metrics.Spec{extprocRequestsSpec, extprocDurationSpec, extprocStreamsSpec, extprocJobsWaitingSpec, extprocIdentityRefusedSpec} {
 		if err := metrics.Default().Describe(s); err != nil {
 			panic(err)
 		}
@@ -98,7 +112,13 @@ func init() {
 		metric.WithUnit(extprocStreamsSpec.Unit), metric.WithDescription(extprocStreamsSpec.Description))
 	waiting, err4 := meter.Int64ObservableGauge(extprocJobsWaitingSpec.Name,
 		metric.WithUnit(extprocJobsWaitingSpec.Unit), metric.WithDescription(extprocJobsWaitingSpec.Description))
-	if err := errors.Join(err1, err2, err3, err4); err != nil {
+	var err5 error
+	extprocRefused, err5 = meter.Int64Counter(extprocIdentityRefusedSpec.Name,
+		metric.WithUnit(extprocIdentityRefusedSpec.Unit), metric.WithDescription(extprocIdentityRefusedSpec.Description))
+	for _, r := range ExtprocIdentityRefusals {
+		refusedSets[r] = metric.WithAttributeSet(attribute.NewSet(attribute.String("reason", r)))
+	}
+	if err := errors.Join(err1, err2, err3, err4, err5); err != nil {
 		panic(err)
 	}
 	if _, err := meter.RegisterCallback(func(_ context.Context, o metric.Observer) error {
@@ -156,3 +176,11 @@ func RecordExtprocDecision(ctx context.Context, o ExtprocOutcome, j ExtprocJob, 
 
 // AddExtprocStreams moves the open-streams gauge by delta.
 func AddExtprocStreams(ctx context.Context, delta int64) { extprocStreams.Add(ctx, delta) }
+
+// RecordExtprocIdentityRefused counts one stream whose caller identity was
+// not accepted; reason is one of ExtprocIdentityRefusals.
+func RecordExtprocIdentityRefused(ctx context.Context, reason string) {
+	if set, ok := refusedSets[reason]; ok {
+		extprocRefused.Add(ctx, 1, set)
+	}
+}

@@ -51,6 +51,7 @@ const (
 	reasonEmptySubset
 	reasonNoRoute
 	reasonUnknownRoute
+	reasonForbidden
 	numReasons
 )
 
@@ -86,6 +87,7 @@ type route struct {
 	onUnroutable    Policy
 	recordLoad      bool
 	clearRouteCache bool
+	callers         *CallersConfig // nil: any caller
 
 	routed    metrics.ExtprocOutcome
 	fallback  [numReasons]metrics.ExtprocOutcome
@@ -103,6 +105,7 @@ func compileRoute(rc RouteConfig, j *job) *route {
 		onUnroutable:    rc.OnUnroutable,
 		recordLoad:      rc.RecordLoad == nil || *rc.RecordLoad,
 		clearRouteCache: rc.ClearRouteCache,
+		callers:         rc.AllowedCallers,
 		routed:          metrics.NewExtprocOutcome(j.name, metrics.ExtprocRouted, reasonNone.String()),
 		jobMetric:       metrics.NewExtprocJob(j.name),
 	}
@@ -124,6 +127,7 @@ const (
 	outcomeRouted                     // dest names the endpoints
 	outcomeFallback                   // no destination: Envoy's fallback LB picks
 	outcomeRejected                   // 503
+	outcomeForbidden                  // the caller may not use the route: the stream ends with PermissionDenied
 )
 
 // decision is the picker's verdict on one request.
@@ -159,14 +163,19 @@ func newProcessor(routes []*route, resolve func(string) (string, bool)) *process
 	return p
 }
 
-// selectRoute finds the request's route: the one Envoy named, else the
-// first whose match holds.
+// selectRoute finds the request's route: the one Envoy named, provided its
+// match holds (a route enabled on a wildcard virtual host routes only its
+// own requests), else the first whose match holds.
 func (p *processor) selectRoute(routeName string, h headers) (*route, reason) {
 	if routeName != "" {
-		if r, ok := p.byName[routeName]; ok {
-			return r, reasonNone
+		r, ok := p.byName[routeName]
+		if !ok {
+			return nil, reasonUnknownRoute
 		}
-		return nil, reasonUnknownRoute
+		if !r.match.matches(h) {
+			return nil, reasonNoRoute
+		}
+		return r, reasonNone
 	}
 	for _, r := range p.routes {
 		if r.match.matches(h) {
@@ -176,12 +185,18 @@ func (p *processor) selectRoute(routeName string, h headers) (*route, reason) {
 	return nil, reasonNoRoute
 }
 
-// decide picks the destination of one request. It does no I/O and takes no
+// decide picks the destination of one request for caller c (known is false
+// when the stream's caller has no identity). It does no I/O and takes no
 // lock: the Router and resolver are read through atomic snapshots.
-func (p *processor) decide(routeName string, h headers, md *corev3.Metadata) decision {
+func (p *processor) decide(routeName string, h headers, md *corev3.Metadata, c caller, known bool) decision {
 	r, why := p.selectRoute(routeName, h)
 	if r == nil {
 		return decision{outcome: outcomePassthrough, reason: why}
+	}
+	if !r.callers.allows(c, known) {
+		// Before any key is read or load recorded: a caller the route does
+		// not admit learns nothing and counts for nothing.
+		return decision{route: r, outcome: outcomeForbidden, reason: reasonForbidden}
 	}
 	subset, hinted := subsetHint(md)
 	if hinted && len(subset) == 0 {
@@ -333,10 +348,12 @@ func contains(list []string, s string) bool {
 
 // handleHeaders decides one request and builds Envoy's answer, recording
 // the decision's metrics.
-func (p *processor) handleHeaders(ctx context.Context, routeName string, hh *extprocv3.HttpHeaders, md *corev3.Metadata) *extprocv3.ProcessingResponse {
+// A nil response means the caller may not use the route; the stream must
+// end with PermissionDenied.
+func (p *processor) handleHeaders(ctx context.Context, routeName string, hh *extprocv3.HttpHeaders, md *corev3.Metadata, c caller, known bool) *extprocv3.ProcessingResponse {
 	start := time.Now()
 	h := headers(hh.GetHeaders().GetHeaders())
-	d := p.decide(routeName, h, md)
+	d := p.decide(routeName, h, md, c, known)
 	elapsed := time.Since(start).Seconds()
 	switch {
 	case d.route == nil && d.reason == reasonUnknownRoute:
@@ -349,6 +366,9 @@ func (p *processor) handleHeaders(ctx context.Context, routeName string, hh *ext
 		metrics.RecordExtprocDecision(ctx, d.route.fallback[d.reason], d.route.jobMetric, elapsed)
 	default:
 		metrics.RecordExtprocDecision(ctx, d.route.rejected[d.reason], d.route.jobMetric, elapsed)
+	}
+	if d.outcome == outcomeForbidden {
+		return nil
 	}
 	return respond(d, isGRPC(h))
 }

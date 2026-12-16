@@ -22,6 +22,8 @@ jobs:
     name: Build & Push
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    outputs:
+      image: ${{ steps.image.outputs.name }}@${{ steps.push.outputs.digest }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
@@ -127,3 +129,47 @@ jobs:
         env:
           IMAGE: ${{ steps.image.outputs.name }}@${{ steps.push.outputs.digest }}
         run: forge vuln scan --image "$IMAGE"
+
+  # Istio's install adds minutes, so its suite runs as its own job after the
+  # image is published, in parallel with nothing it could slow down.
+  istio-k3d:
+    name: Istio e2e (k3d)
+    needs: build-push
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Install k3d
+        env:
+          K3D_VERSION: v5.9.0
+        run: |
+          set -euo pipefail
+          work=$(mktemp -d)
+          trap 'rm -rf "$work"' EXIT
+          cd "$work"
+          base="https://github.com/k3d-io/k3d/releases/download/$K3D_VERSION"
+          curl --retry 3 -fsSLO "$base/k3d-linux-amd64"
+          curl --retry 3 -fsSLO "$base/checksums.txt"
+          awk '$2 == "_dist/k3d-linux-amd64" {print $1, " k3d-linux-amd64"}' checksums.txt | sha256sum --check --strict
+          sudo install -m 0755 k3d-linux-amd64 /usr/local/bin/k3d
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.19.0
+      - uses: azure/setup-kubectl@v4
+        with:
+          version: v1.35.5
+      - name: Test Istio routing of the published digest in k3d
+        env:
+          RANGER_TEST_IMAGE: ${{ needs.build-push.outputs.image }}
+        run: scripts/test-istio-k3d.sh
