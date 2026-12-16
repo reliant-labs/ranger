@@ -9,6 +9,53 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Ranger from any language: `ranger adapter`.** A local process beside an
+  application (a sidecar container, or a daemon on the same host) runs the Go
+  Router and/or Rangelet and serves them over a local gRPC API,
+  `ranger.adapter.v1` (`proto/ranger/adapter/v1`, generated Go in the `gen`
+  module). Any language uses stubs generated from the proto; no per-language
+  SDK. `--mode router` serves `RouterService`: `Route`, `RouteBatch`,
+  `WatchAssignment` (the routing table as a stream, for routing in process),
+  `RecordLoad` (the `router` load source, with `--report-load` and a `proxy`
+  key) and `GetStatus`. `--mode rangelet` makes the application a task of the
+  job and also serves `RangeletService`: `Start`, `Owns`,
+  `AcquireHandle`/`CheckHandle`/`ReleaseHandles` (continuity handles held in
+  the adapter, bounded by `--max-handles` and `--handle-ttl`),
+  `OwnedRanges`, `WatchOwnership`, `RecordLoad` and `Drain`. LEASED jobs are
+  supported: lease-aware ownership, `AcquireHandle{wait}` (`WaitOwns`) and
+  fencing tokens. Keys may be raw bytes or text (hashed in the adapter) or
+  pre-hashed slice keys; a PREHASHED job, read from the job at startup,
+  refuses raw keys. The API is served by connect-go (gRPC, gRPC-Web and
+  Connect, so `curl` with JSON works too) on a unix socket whose file
+  permissions are the access control (`--socket`, `--socket-mode 0660`);
+  `--listen-tcp` adds a loopback-only TCP listener. The socket is created in
+  a private directory and moved into place, so a permissive umask never
+  exposes it, and a socket directory others may write without the sticky
+  bit is refused unless `--allow-shared-socket-dir` (a Kubernetes
+  `emptyDir`). The loopback TCP listener refuses a `Host` that is not a
+  loopback name or address (DNS rebinding). SIGTERM drains (ranges
+  move away while the app keeps serving), lingers and deregisters, sharing
+  the sequence with `ranger sidecar`. `/healthz`, `/readyz` and `/metrics`
+  (`ranger_adapter_*`) on `--admin-addr`. See `docs/adapter.md` and
+  `docs/design/adapter.md`.
+- **A thin Python client, `clients/python` (`ranger-adapter`, import
+  `ranger_adapter`).** Generated stubs plus `RouterClient`, `LocalRouter`
+  (routes in process from the streamed table, failing static) and
+  `RangeletClient` (ownership calls raise when the adapter is unreachable,
+  never answer "owned"; handles as context managers; buffered load). Depends
+  only on `grpcio` and `protobuf` (`[fast]` adds `xxhash`). Not on PyPI yet.
+  Tested in CI (`python-client.yml`), including conformance vectors
+  generated from the Go adapter.
+- **`examples/python-kvcache`**: a Python cache server and client on the
+  adapter, with a docker compose stack; **`e2e/adapter`**: three Python
+  backends behind adapters and a Python client against a real control plane.
+- **`rangelet.OnChangeAt`**: `OnChange` with the generation each ownership
+  change was computed against (reading `Generation` in an `OnChange`
+  callback may already see a newer assignment).
+- **`routing.Rendezvous` and `routing.RendezvousScore`**: the rendezvous
+  picker `ranger extproc` used, now public and specified with test vectors so
+  routers in other languages choose the same replica, and
+  `routing.RoutableReplicas`, the Router's per-range replica filter.
 - **Istio integration: key-affinity routing for an app in an Istio mesh, with
   no code in the app and no Ranger container in its pods.** Mesh clients (in
   sidecar mode) and Istio gateways call `ranger extproc` from inside their own
@@ -89,6 +136,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`ranger extproc` accepts one `request_headers` message per ext_proc stream**,
   as Envoy sends; a second ends the stream with `InvalidArgument`. This is
   protocol hygiene, not a load limit: `allowed_callers` controls who may add load.
+- `ranger sidecar` and `ranger adapter` share the drain sequence
+  (`internal/drain`) and the job read (`internal/jobinfo`); the sidecar's
+  behavior is unchanged.
 
 ### Fixed
 

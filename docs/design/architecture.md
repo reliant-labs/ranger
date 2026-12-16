@@ -177,6 +177,18 @@ tokens (cannot express load-driven split/merge).
   gateways, wired by chart-rendered `EnvoyFilter`s (or by Gateway API
   `InferencePool` natively), with mesh mTLS and an `AuthorizationPolicy` in
   place of extproc's own TLS ([istio.md](istio.md)).
+- **Language-neutral adapter** (`internal/adapter`; [adapter.md](adapter.md)).
+  `ranger adapter` runs the Go Router (`--mode router`) and/or Rangelet
+  (`--mode rangelet`) beside an application in any language and serves them
+  over a local gRPC API, `ranger.adapter.v1` (connect-go: gRPC, gRPC-Web and
+  Connect on a unix socket whose file permissions are the access control).
+  Keys are hashed in the adapter or pre-hashed by the client; handles are
+  held in the adapter, bounded; ownership changes and the routing table are
+  streams, and the replica choice (`routing.Rendezvous`) is specified so a
+  client can route in process from the table. It shares the drain sequence
+  (`internal/drain`) and the job read (`internal/jobinfo`) with `ranger
+sidecar`, and supports LEASED jobs, since its application can check
+  ownership. Rejected: per-language SDKs, a cgo shared library, grpc-go.
 - **Kubernetes operator** (`internal/operator`; [operator.md](operator.md)).
   `ranger operator` reconciles `RangerJob` custom resources
   (`ranger.reliantlabs.io/v1alpha1`) into Ranger jobs, and mints job-scoped
@@ -306,5 +318,7 @@ gateways that call the app ([istio.md](istio.md)).
    ~~Istio: key-affinity routing for mesh clients, Istio gateways and Gateway
    API `InferencePool`.~~ Done (see Components and [istio.md](istio.md));
    ambient waypoints are deferred.
-6. Router SDKs in other languages (spec'd hash makes them interoperable).
+6. ~~Router SDKs in other languages (spec'd hash makes them interoperable).~~
+   Done through `ranger adapter` and generated stubs, with a thin Python
+   client ([adapter.md](adapter.md)); more thin clients next.
 7. Hosted multi-tenant Ranger (namespaces already in the schema).

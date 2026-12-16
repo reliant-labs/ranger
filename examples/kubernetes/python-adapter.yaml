@@ -1,0 +1,92 @@
+# A Python application on Ranger through `ranger adapter` (docs/adapter.md):
+# each pod runs the app and the adapter side by side, sharing the adapter's
+# unix socket through an emptyDir. The adapter registers the pod as a task of
+# job shop/cart-py (rangelet mode, heartbeat membership) with the dataplane
+# key the RangerJob below mints into a Secret.
+#
+#   kubectl apply -f examples/kubernetes/python-adapter.yaml
+#   kubectl -n shop get rangerjob cart-py
+#
+# The operator must watch namespace shop (README.md, step 1).
+apiVersion: ranger.reliantlabs.io/v1alpha1
+kind: RangerJob
+metadata:
+  name: cart-py
+  namespace: shop
+spec:
+  description: Shopping carts served by a Python app through ranger adapter.
+  # The adapter heartbeats for the pod: the default heartbeat membership.
+  loadSource: rangelet
+  credentials:
+    # For the adapters in the pods (register, heartbeat, report load).
+    - role: dataplane
+      secretName: cart-py-ranger-dataplane
+    # For clients that route to the pods through a router-mode adapter.
+    - role: routing
+      secretName: cart-py-ranger-routing
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cart-py
+  namespace: shop
+spec:
+  replicas: 3
+  selector:
+    matchLabels: { app: cart-py }
+  template:
+    metadata:
+      labels: { app: cart-py }
+    spec:
+      # Longer than the adapter's drain timeout (30s) + linger (2s) + the app's
+      # own shutdown, so a pod hands its ranges off before it is killed.
+      terminationGracePeriodSeconds: 60
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        fsGroup: 65532 # both containers can open the 0660 socket
+      volumes:
+        - name: ranger-socket
+          emptyDir: { medium: Memory }
+      containers:
+        - name: app
+          image: example/cart-python:latest # uses clients/python: RangeletClient("unix:///run/ranger/adapter.sock")
+          ports: [{ name: http, containerPort: 8000 }]
+          volumeMounts: [{ name: ranger-socket, mountPath: /run/ranger }]
+          readinessProbe: { httpGet: { path: /healthz, port: http } }
+        - name: ranger-adapter
+          # A regular container, not a native sidecar: a native sidecar is
+          # stopped only after the app exits, so it could not drain first.
+          image: ghcr.io/reliant-labs/ranger:v0.6.0
+          args:
+            - adapter
+            - --mode=rangelet
+            - --app-port=8000
+            # An emptyDir is world-writable, but only this pod mounts it.
+            - --allow-shared-socket-dir
+          envFrom:
+            # RANGER_URL, RANGER_NAMESPACE, RANGER_JOB, RANGER_API_KEY
+            - secretRef: { name: cart-py-ranger-dataplane }
+          env:
+            - name: POD_NAME
+              valueFrom: { fieldRef: { fieldPath: metadata.name } }
+            - name: POD_IP
+              valueFrom: { fieldRef: { fieldPath: status.podIP } }
+          ports: [{ name: adapter-admin, containerPort: 9005 }]
+          volumeMounts: [{ name: ranger-socket, mountPath: /run/ranger }]
+          # Ready once the app called Start, the task registered and an
+          # assignment is held; unready while draining.
+          readinessProbe: { httpGet: { path: /readyz, port: adapter-admin } }
+          livenessProbe: { httpGet: { path: /healthz, port: adapter-admin } }
+          resources:
+            requests: { cpu: 50m, memory: 32Mi }
+            limits: { memory: 128Mi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: cart-py
+  namespace: shop
+spec:
+  selector: { app: cart-py }
+  ports: [{ name: http, port: 8000, targetPort: http }]

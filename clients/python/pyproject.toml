@@ -1,0 +1,44 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ranger-adapter"
+version = "0.6.0.dev0"
+description = "Thin Python client for Ranger's language-neutral adapter (`ranger adapter`): key routing and ownership over a local gRPC socket."
+readme = "README.md"
+license = { text = "Apache-2.0" }
+requires-python = ">=3.9"
+authors = [{ name = "Reliant Labs" }]
+keywords = ["ranger", "sharding", "routing", "slicer", "grpc"]
+classifiers = [
+  "License :: OSI Approved :: Apache Software License",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.9",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Typing :: Typed",
+]
+dependencies = [
+  "grpcio>=1.60",
+  "protobuf>=4.25",
+]
+
+[project.optional-dependencies]
+# A C implementation of XXH64, ~50x faster than the built-in pure-Python one.
+fast = ["xxhash>=3"]
+
+[project.urls]
+Homepage = "https://github.com/reliant-labs/ranger"
+Source = "https://github.com/reliant-labs/ranger/tree/main/clients/python"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+ranger_adapter = ["py.typed", "_gen/*.pyi"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

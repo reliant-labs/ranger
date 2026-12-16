@@ -123,14 +123,10 @@ import (
 	"sync/atomic"
 	"time"
 
-	connect "connectrpc.com/connect/v2"
-	"connectrpc.com/connect/v2/connecthttp"
-
 	"github.com/reliant-labs/forge/pkg/observe"
 
-	jobsv1 "github.com/reliant-labs/ranger/gen/services/jobs/v1"
-	"github.com/reliant-labs/ranger/gen/services/jobs/v1/jobsv1connect"
-	sharedv1 "github.com/reliant-labs/ranger/gen/shared/v1"
+	"github.com/reliant-labs/ranger/internal/drain"
+	"github.com/reliant-labs/ranger/internal/jobinfo"
 	"github.com/reliant-labs/ranger/pkg/keyspace"
 	"github.com/reliant-labs/ranger/pkg/rangelet"
 	"github.com/reliant-labs/ranger/pkg/rangerclient"
@@ -147,23 +143,16 @@ var ErrAppUnready = errors.New("sidecar: application stayed unready; drained and
 var ErrLeasedJob = errors.New("sidecar: refusing a LEASED job")
 
 // ErrJobAccess is wrapped by the errors of a job check that no retry can fix:
-// the API key is missing, wrong or not valid for the job. Run returns it.
-var ErrJobAccess = errors.New("sidecar: the API key cannot read the job")
+// the API key is missing, wrong or not valid for the job. Run returns it. It
+// is jobinfo.ErrAccess.
+var ErrJobAccess = jobinfo.ErrAccess
 
 // Defaults for zero Config values.
 const (
 	DefaultAppReadyInterval = time.Second
 	DefaultProbeTimeout     = 2 * time.Second
-	// closeTimeout bounds the final deregistration (and the Drain request
-	// itself) on top of the drain wait and linger.
-	closeTimeout = 10 * time.Second
 	// healthShutdownTimeout bounds closing the health listener.
 	healthShutdownTimeout = 2 * time.Second
-	// checkJobTimeout bounds one consistency check (and is the default HTTP
-	// client's timeout for it).
-	checkJobTimeout = 10 * time.Second
-	// statusReadMax bounds the GetJobStatus response (it lists every task).
-	statusReadMax = 16 << 20
 	// leasedRecheck is the backstop interval of the post-registration LEASED
 	// check; the OnChange callback is the prompt path. One atomic load per
 	// tick.
@@ -396,7 +385,7 @@ func Run(ctx context.Context, cfg Config, log *slog.Logger) error {
 			log.ErrorContext(ctx, "the job is LEASED; deregistering", "job", label)
 			stopMon()
 			st.stopping.Store(true)
-			deregister(context.WithoutCancel(ctx), sl, log)
+			drain.Deregister(context.WithoutCancel(ctx), sl, log)
 			return leasedError(label)
 		case <-sl.Done():
 			if err := sl.Err(); err != nil {
@@ -418,7 +407,7 @@ func Run(ctx context.Context, cfg Config, log *slog.Logger) error {
 	st.stopping.Store(true)
 	stopMon()
 	<-dr.start()
-	deregister(context.WithoutCancel(ctx), sl, log)
+	drain.Deregister(context.WithoutCancel(ctx), sl, log)
 	return cause
 }
 
@@ -431,10 +420,7 @@ func checkJob(ctx context.Context, cfg Config, log *slog.Logger) (label string, 
 	if check == nil {
 		check = newJobCheck(cfg)
 	}
-	label = cfg.Namespace + "/" + cfg.Name
-	if cfg.Namespace == "" {
-		label = "default/" + cfg.Name
-	}
+	label = jobinfo.Label(cfg.Namespace, cfg.Name)
 	leased, err := checkConsistency(ctx, check, cfg.Rangelet.Backoff, label, log)
 	switch {
 	case ctx.Err() != nil:
@@ -452,7 +438,7 @@ func checkJob(ctx context.Context, cfg Config, log *slog.Logger) (label string, 
 // off), and Close skips deregistering, so the newer incarnation is not
 // disturbed.
 func closeSuperseded(ctx context.Context, sl *rangelet.Rangelet, taskID string, err error) error {
-	stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), closeTimeout)
+	stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), drain.CloseTimeout)
 	defer cancel()
 	_ = sl.Close(stopCtx)
 	return fmt.Errorf("sidecar: task %q: %w", taskID, err)
@@ -464,69 +450,31 @@ func leasedError(label string) error {
 }
 
 // checkConsistency asks check whether the job is LEASED until it gets an
-// answer. An error wrapping ErrJobAccess is final; any other (the control
-// plane unreachable or overloaded, the job not created yet) is logged and
-// retried with the Rangelet's backoff, so the sidecar neither registers
-// blind nor crash-loops. It returns early with ctx's error when ctx ends.
+// answer (jobinfo.Wait): an error wrapping ErrJobAccess is final; any other
+// (the control plane unreachable or overloaded, the job not created yet) is
+// logged and retried with the Rangelet's backoff, so the sidecar neither
+// registers blind nor crash-loops. It returns early with ctx's error when ctx
+// ends.
 func checkConsistency(ctx context.Context, check func(context.Context) (bool, error), backoff rangerclient.Backoff, label string, log *slog.Logger) (bool, error) {
-	for attempt := 0; ; attempt++ {
+	info, err := jobinfo.Wait(ctx, func(ctx context.Context) (jobinfo.Info, error) {
 		leased, err := check(ctx)
-		if err == nil {
-			return leased, nil
-		}
-		if ctx.Err() != nil {
-			return false, ctx.Err()
-		}
-		if errors.Is(err, ErrJobAccess) {
-			return false, err
-		}
-		delay := backoff.Delay(attempt)
-		log.WarnContext(ctx, "cannot read the job's consistency mode yet; not registering", "job", label, "err", err, "retry_in", delay)
-		t := time.NewTimer(delay)
-		select {
-		case <-t.C:
-		case <-ctx.Done():
-			t.Stop()
-			return false, ctx.Err()
-		}
-	}
+		return jobinfo.Info{Leased: leased}, err
+	}, backoff, label, "cannot read the job's consistency mode yet; not registering", log)
+	return info.Leased, err
 }
 
 // newJobCheck returns the default Config.CheckJob: one
-// JobsService.GetJobStatus call, which every key that can follow a job may
-// make, reading the job's consistency mode off the returned spec.
-// Unauthenticated and PermissionDenied wrap ErrJobAccess.
+// JobsService.GetJobStatus call (jobinfo.New), which every key that can
+// follow a job may make, reading the job's consistency mode off the returned
+// spec. Unauthenticated and PermissionDenied wrap ErrJobAccess.
 func newJobCheck(cfg Config) func(context.Context) (bool, error) {
-	hc := cfg.Rangelet.HTTPClient
-	if hc == nil {
-		hc = observe.NewHTTPClient(observe.HTTPClientOptions{Timeout: checkJobTimeout})
-	}
-	var interceptors []connect.ClientInterceptor
-	if cfg.APIKey != "" {
-		interceptors = append(interceptors, func(next connect.ClientFunc) connect.ClientFunc {
-			return func(ctx context.Context, spec connect.Spec) (connect.ClientStream, error) {
-				if info, ok := connect.CallInfoForClientContext(ctx); ok {
-					info.RequestHeader().Set(rangerclient.APIKeyHeader, cfg.APIKey)
-				}
-				return next(ctx, spec)
-			}
-		})
-	}
-	client := jobsv1connect.NewJobsServiceClient(connect.NewClient(
-		connecthttp.NewTransport(hc, cfg.Target, connecthttp.WithReadMaxBytes(statusReadMax)), interceptors...))
-	ref := &sharedv1.JobRef{Namespace: cfg.Namespace, Name: cfg.Name}
+	fetch := jobinfo.New(jobinfo.Source{
+		Target: cfg.Target, APIKey: cfg.APIKey, Namespace: cfg.Namespace, Name: cfg.Name,
+		HTTPClient: cfg.Rangelet.HTTPClient,
+	})
 	return func(ctx context.Context) (bool, error) {
-		ctx, cancel := context.WithTimeout(ctx, checkJobTimeout)
-		defer cancel()
-		resp, err := client.GetJobStatus(ctx, &jobsv1.GetJobStatusRequest{Job: ref})
-		if err != nil {
-			switch connect.CodeOf(err) {
-			case connect.CodeUnauthenticated, connect.CodePermissionDenied:
-				return false, fmt.Errorf("%w: %w", ErrJobAccess, err)
-			}
-			return false, err
-		}
-		return resp.GetJob().GetSpec().GetConsistency() == sharedv1.ConsistencyMode_CONSISTENCY_MODE_LEASED, nil
+		info, err := fetch(ctx)
+		return info.Leased, err
 	}
 }
 
@@ -560,52 +508,9 @@ func (d *drainer) start() <-chan struct{} {
 }
 
 func (d *drainer) run() {
-	ctx, cancel := context.WithTimeout(d.ctx, d.cfg.DrainTimeout+d.cfg.Linger+closeTimeout)
+	ctx, cancel := context.WithTimeout(d.ctx, d.cfg.DrainTimeout+d.cfg.Linger+drain.CloseTimeout)
 	defer cancel()
-	log, cfg := d.log, d.cfg
-
-	log.InfoContext(ctx, "phase: drain", "task", cfg.TaskID)
-	if err := d.sl.Drain(ctx); err != nil {
-		log.WarnContext(ctx, "drain request failed; heartbeats will retry it", "err", err)
-	}
-	if cfg.DrainTimeout <= 0 {
-		return
-	}
-	// WaitReleased answers "released" before the first assignment arrives,
-	// and registration (which is all /readyz waits for) can precede it: a
-	// shutdown in that gap would take an unknown ownership for "everything
-	// moved away" and linger behind a release that never happened. So the
-	// first assignment is waited for too, inside the same DrainTimeout; if it
-	// never comes, that is a drain timeout like any other.
-	waitCtx, stopWaiting := context.WithTimeout(ctx, cfg.DrainTimeout)
-	err := d.sl.Ready(waitCtx)
-	if err == nil {
-		err = d.sl.WaitReleased(waitCtx)
-	}
-	stopWaiting()
-	if err != nil {
-		d.timedOut = true
-		log.WarnContext(ctx, "phase: wait released: ranges were not all released in time; deregistering anyway", "timeout", cfg.DrainTimeout, "err", err)
-		return
-	}
-	log.InfoContext(ctx, "phase: wait released: all ranges moved away", "lingering", cfg.Linger)
-	// Routers learn of the new generation a moment after we do.
-	t := time.NewTimer(cfg.Linger)
-	defer t.Stop()
-	select {
-	case <-t.C:
-	case <-ctx.Done():
-	}
-}
-
-// deregister is the last step of leaving: Close, bounded.
-func deregister(ctx context.Context, sl *rangelet.Rangelet, log *slog.Logger) {
-	ctx, cancel := context.WithTimeout(ctx, closeTimeout)
-	defer cancel()
-	log.InfoContext(ctx, "phase: deregister")
-	if err := sl.Close(ctx); err != nil {
-		log.WarnContext(ctx, "deregister failed; ranger will drop the task when its heartbeats stop", "err", err)
-	}
+	d.timedOut = !drain.Run(ctx, d.sl, d.cfg.DrainTimeout, d.cfg.Linger, d.log.With("task", d.cfg.TaskID)) && d.cfg.DrainTimeout > 0
 }
 
 // drainCallerAllowed reports whether a /drain caller may drain the task:

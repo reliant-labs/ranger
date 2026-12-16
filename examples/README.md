@@ -1,13 +1,15 @@
 # Examples
 
-Runnable examples of building on Ranger. They live in the main module, so
-`go build ./...` and `task test` cover them and they cannot rot unnoticed.
+Runnable examples of building on Ranger. The Go ones live in the main module,
+so `go build ./...` and `task test` cover them and they cannot rot unnoticed;
+the Python one is exercised by `clients/python`'s tests and `e2e/adapter`.
 
-| Example                    | Shows                                                                                                                                                                                        |
-| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [`kvcache`](kvcache)       | A sharded in-memory key-value cache: servers embed a Rangelet, a load generator routes with a Router.                                                                                        |
-| [`envoy`](envoy)           | The same idea with NO Ranger code in the app: Envoy + `ranger extproc` route, `ranger sidecar` registers. See its [README](envoy/README.md).                                                 |
-| [`kubernetes`](kubernetes) | A `RangerJob` (the operator creates the job and its API-key Secrets) and an Envoy + `ranger extproc` Deployment taking the minted key via `envFrom`. See its [README](kubernetes/README.md). |
+| Example                            | Shows                                                                                                                                                                                        |
+| ---------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [`kvcache`](kvcache)               | A sharded in-memory key-value cache: servers embed a Rangelet, a load generator routes with a Router.                                                                                        |
+| [`envoy`](envoy)                   | The same idea with NO Ranger code in the app: Envoy + `ranger extproc` route, `ranger sidecar` registers. See its [README](envoy/README.md).                                                 |
+| [`python-kvcache`](python-kvcache) | The kvcache idea in Python: servers own keys and clients route through `ranger adapter`, with a docker compose stack. See its [README](python-kvcache/README.md).                            |
+| [`kubernetes`](kubernetes)         | A `RangerJob` (the operator creates the job and its API-key Secrets) and an Envoy + `ranger extproc` Deployment taking the minted key via `envFrom`. See its [README](kubernetes/README.md). |
 
 ## kvcache
 

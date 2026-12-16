@@ -39,6 +39,15 @@ jobs:
         with:
           go-version-file: go.mod
 
+      # e2e/adapter runs Python backends behind `ranger adapter`; it skips
+      # when grpcio and ranger_adapter are not importable.
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install the Python adapter client
+        run: pip install ./clients/python[fast]
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
 

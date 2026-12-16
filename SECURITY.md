@@ -236,6 +236,34 @@ true`). Do not add the header as an OverrideHost source.
   restrict the port with a NetworkPolicy), since anyone who can call it can
   drain the task.
 
+### The language-neutral adapter (`ranger adapter`)
+
+The adapter ([design](docs/design/adapter.md)) serves Ranger's router and
+rangelet to an application beside it over a local gRPC API.
+
+- **The socket's file permissions are the access control.** The API has no
+  authentication of its own: whoever can open the unix socket (default
+  `/run/ranger/adapter.sock`, mode `0660`) can route, read ownership, record
+  load and drain the task — the same trust as a library linked into the app.
+  Keep the socket in a directory only the pod's containers mount (an
+  `emptyDir`). Nothing else is reachable through it: the adapter exposes no
+  job, key or assignment writes.
+- **TCP is opt-in and loopback-only.** `--listen-tcp` refuses a non-loopback
+  address unless `--listen-tcp-allow-remote` is set; then restrict the port
+  with a NetworkPolicy, since any peer could drain the task.
+- **The adapter holds the job-scoped key; the app never sees it.** It comes
+  from `RANGER_API_KEY` only (no flag). Use a `dataplane` key for
+  `--mode rangelet`, a `routing` key for `--mode router`, and a `proxy` key
+  only with `--report-load`. A key that cannot read the job stops the
+  adapter at startup.
+- **Bounded.** Requests are capped at 4 MiB and 10,000 keys or samples;
+  handles (`--max-handles`, `--handle-ttl`) and streams (`--max-watchers`)
+  are bounded, and a forgotten handle is never reported continuous.
+- **LEASED jobs:** the adapter's lease is the application's. An application
+  that cannot reach its adapter must treat itself as owning nothing (the
+  Python client raises rather than answer "owned"), and side effects that
+  must be exclusive need the fencing token, as with the Go SDK.
+
 ### Istio integration
 
 The chart's Istio values ([guide](docs/istio.md), [design](docs/design/istio.md))

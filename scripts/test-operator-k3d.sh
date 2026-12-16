@@ -312,6 +312,7 @@ echo "operator running; leader: $(kubectl -n ranger get lease $release-ranger-op
 
 # The shipped example is a valid RangerJob (admission, with the CEL rules).
 kubectl apply --dry-run=server -f examples/kubernetes/rangerjob-cart.yaml >/dev/null
+kubectl apply --dry-run=server -f examples/kubernetes/python-adapter.yaml >/dev/null
 
 # --- the RangerJob -------------------------------------------------------------
 cat <<EOF | kubectl apply -f -

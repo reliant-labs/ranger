@@ -386,10 +386,24 @@ func (s *Rangelet) OwnedRanges() []keyspace.Range {
 // If the Rangelet is superseded (see Err) every range it served is reported
 // released, once.
 func (s *Rangelet) OnChange(fn func(acquired, released []keyspace.Range)) (cancel func()) {
+	return s.OnChangeAt(func(_ uint64, acquired, released []keyspace.Range) { fn(acquired, released) })
+}
+
+// OnChangeAt is OnChange that also passes the generation of the assignment
+// each change was computed against: the generation at which the task gained
+// and lost those ranges. Reading Generation inside an OnChange callback is not
+// the same thing — a newer assignment may already have been installed by the
+// time the callback runs. A change caused by a LEASED task's lease running out
+// or being renewed carries the generation of the assignment held at the time.
+func (s *Rangelet) OnChangeAt(fn func(generation uint64, acquired, released []keyspace.Range)) (cancel func()) {
 	return s.subscribe(func(old, cur *keyspace.Assignment) {
 		acquired, released := ownershipDelta(s.id, old, cur)
 		if old == nil || len(acquired) > 0 || len(released) > 0 {
-			fn(acquired, released)
+			var gen uint64
+			if cur != nil {
+				gen = cur.Generation
+			}
+			fn(gen, acquired, released)
 		}
 	})
 }

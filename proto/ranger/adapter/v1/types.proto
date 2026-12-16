@@ -1,0 +1,81 @@
+syntax = "proto3";
+
+// ranger.adapter.v1 is the local API of `ranger adapter`: a process beside
+// an application (a sidecar container, or a daemon on the same host) that
+// runs Ranger's Go Router and/or Rangelet on the application's behalf, so an
+// application in any language gets routing and ownership from stubs generated
+// from these files. It is served over a unix socket (or loopback TCP) with
+// the gRPC, gRPC-Web and Connect protocols. Design: docs/design/adapter.md.
+//
+// These files import nothing but well-known types, so they can be copied into
+// another repository and compiled with any protoc toolchain.
+package ranger.adapter.v1;
+
+option go_package = "github.com/reliant-labs/ranger/gen/ranger/adapter/v1;adapterv1";
+
+// Key is one application key. Set exactly one field.
+//
+// The adapter hashes raw and text keys with the job's hash function
+// (XXH64_63: the low 63 bits of XXH64 with seed 0 over the key's bytes; see
+// docs/concepts.md), so a client needs no hash implementation. A client that
+// hashes for itself, and every client of a PREHASHED job, sends slice_key.
+message Key {
+  oneof value {
+    // raw is the key's bytes.
+    bytes raw = 1;
+    // text is a string key, hashed as its UTF-8 bytes; identical to raw with
+    // those bytes. Convenient from JSON and from languages whose strings
+    // are not bytes.
+    string text = 2;
+    // slice_key is a ready-made position in the key space, [0, 2^63). A
+    // value at or above 2^63 is refused (INVALID_ARGUMENT), never masked.
+    uint64 slice_key = 3;
+  }
+}
+
+// ReplicaState mirrors Ranger's replica states. Outside LEASED jobs every
+// replica is ACTIVE.
+enum ReplicaState {
+  REPLICA_STATE_UNSPECIFIED = 0;
+  // REPLICA_STATE_ACTIVE serves the range.
+  REPLICA_STATE_ACTIVE = 1;
+  // REPLICA_STATE_PENDING is the incoming owner of a LEASED range mid
+  // handoff: it serves once the outgoing owner is released (WaitOwns).
+  REPLICA_STATE_PENDING = 2;
+  // REPLICA_STATE_REVOKING is the outgoing owner of a LEASED range. Routes
+  // never name one.
+  REPLICA_STATE_REVOKING = 3;
+}
+
+// Replica is one task serving a range.
+message Replica {
+  // task_id names the task within the job.
+  string task_id = 1;
+  // address is where the task serves (host:port), as the task registered it.
+  string address = 2;
+  // zone is the task's failure domain, if it declared one.
+  string zone = 3;
+  // since is the generation from which the task has continuously held the
+  // range.
+  uint64 since = 4;
+  // state is the replica's state (always ACTIVE outside LEASED jobs).
+  ReplicaState state = 5;
+}
+
+// KeyRange is the half-open key-space interval [start, end). end is at most
+// 2^63 (9223372036854775808), the end of the key space.
+message KeyRange {
+  uint64 start = 1;
+  uint64 end = 2;
+}
+
+// LoadSample is the cost of one request (or of several, if the caller
+// aggregates) on one key.
+message LoadSample {
+  // key is the key the request was for.
+  Key key = 1;
+  // cost is the request's cost in any application-defined unit (1 per
+  // request measures request rate). Zero counts as 1; negative, NaN and
+  // infinite costs are ignored.
+  double cost = 2;
+}

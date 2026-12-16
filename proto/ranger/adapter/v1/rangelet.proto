@@ -1,0 +1,248 @@
+syntax = "proto3";
+
+package ranger.adapter.v1;
+
+import "google/protobuf/timestamp.proto";
+import "ranger/adapter/v1/types.proto";
+
+option go_package = "github.com/reliant-labs/ranger/gen/ranger/adapter/v1;adapterv1";
+
+// forge:unmanaged — served by `ranger adapter` (internal/adapter) on a local socket, not by `ranger server`.
+
+// RangeletService makes the application beside the adapter a task of the
+// job: the Go rangelet.Rangelet (the Slicer paper's Slicelet), run by the
+// adapter in `--mode rangelet`. The application calls Start once it can
+// serve; the adapter then registers the task (--task-id, --address),
+// heartbeats, follows the assignment and reports the load recorded here.
+//
+// Ownership answers come from the adapter's copy of the assignment and never
+// wait on the network. Like the Go SDK they fail static — except in a LEASED
+// job, where a task serves only while its lease is renewed. In a LEASED job
+// the adapter's lease IS the application's: an application that cannot reach
+// the adapter must treat itself as owning nothing.
+service RangeletService {
+  // Start registers the task with Ranger and begins heartbeating and
+  // following the assignment. It returns at once (registration completes
+  // in the background; GetStatus reports it) and is idempotent: a second
+  // call, or a call after the adapter started on its own (--auto-start),
+  // changes nothing.
+  // forge:lint-disable-next-line forgeconv-activity-declared: served by `ranger adapter`, not forge; nothing records activity for the local API
+  rpc Start(StartRequest) returns (StartResponse);
+
+  // GetStatus reports the task's state. With wait_ready it first blocks
+  // until the first assignment arrives, bounded by the call's deadline.
+  rpc GetStatus(RangeletServiceGetStatusRequest) returns (RangeletServiceGetStatusResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+
+  // Owns reports whether this task serves each key now (the paper's
+  // isAffinitizedKey), in request order; at most 10,000 keys. In a LEASED
+  // job a key is owned only by an ACTIVE replica under a covering lease.
+  rpc Owns(OwnsRequest) returns (OwnsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+
+  // AcquireHandle takes a proof of ownership of a key when a request
+  // arrives (the paper's getSliceKeyHandle), held by the adapter until
+  // released or expired. Check it with CheckHandle before externalizing a
+  // result computed from the key's state. A key this task does not serve
+  // gets owned = false and no handle. With wait (LEASED jobs), it first
+  // waits, bounded by the call's deadline, while the key is about to
+  // become this task's (WaitOwns).
+  // forge:lint-disable-next-line forgeconv-activity-declared: served by `ranger adapter`, not forge; nothing records activity for the local API
+  rpc AcquireHandle(AcquireHandleRequest) returns (AcquireHandleResponse);
+
+  // CheckHandle reports whether the handle's key has stayed with this task
+  // without interruption since the handle was taken (the paper's
+  // isAssignedContinuously). An unknown handle — released, expired,
+  // evicted, or taken by an earlier adapter process — is never continuous.
+  // forge:lint-disable-next-line forgeconv-activity-declared: served by `ranger adapter`, not forge; nothing records activity for the local API
+  // forge:mutation: with release, the handle is forgotten
+  rpc CheckHandle(CheckHandleRequest) returns (CheckHandleResponse);
+
+  // ReleaseHandles forgets handles. Unknown ids are ignored.
+  // forge:lint-disable-next-line forgeconv-activity-declared: served by `ranger adapter`, not forge; nothing records activity for the local API
+  rpc ReleaseHandles(ReleaseHandlesRequest) returns (ReleaseHandlesResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+
+  // OwnedRanges lists the key ranges this task serves now, adjacent ranges
+  // merged.
+  rpc OwnedRanges(OwnedRangesRequest) returns (OwnedRangesResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+
+  // WatchOwnership streams the ranges this task gains and loses (the
+  // paper's onChangedSlices). The first message reports everything the
+  // task serves as acquired (possibly nothing); later messages only
+  // changes. A slow reader gets changes combined: each message is the net
+  // difference since the previous one. The stream is long-lived; a client
+  // that redials receives a fresh first message.
+  rpc WatchOwnership(WatchOwnershipRequest) returns (stream WatchOwnershipResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+
+  // RecordLoad adds request costs to the load this task reports with its
+  // heartbeats; at most 10,000 samples per call. Batch samples: one call
+  // every few tens of milliseconds costs far less than one per request.
+  // forge:lint-disable-next-line forgeconv-activity-declared: served by `ranger adapter`, not forge; nothing records activity for the local API
+  rpc RecordLoad(RangeletServiceRecordLoadRequest) returns (RangeletServiceRecordLoadResponse);
+
+  // Drain tells Ranger this task is about to shut down, so its ranges move
+  // elsewhere while it keeps serving; the adapter's readiness fails from
+  // then on. With wait it blocks, bounded by the call's deadline, until the
+  // task serves no range. Draining is one-way and shared with the
+  // adapter's own shutdown (SIGTERM): every caller joins the same drain.
+  // forge:lint-disable-next-line forgeconv-activity-declared: served by `ranger adapter`, not forge; nothing records activity for the local API
+  rpc Drain(DrainRequest) returns (DrainResponse);
+}
+
+message StartRequest {}
+
+message StartResponse {}
+
+message RangeletServiceGetStatusRequest {
+  // wait_ready blocks until the first assignment arrives, bounded by the
+  // call's deadline.
+  bool wait_ready = 1;
+}
+
+message RangeletServiceGetStatusResponse {
+  // started is true once Start was called (or --auto-start ran).
+  bool started = 1;
+  // registered is true once a heartbeat succeeded: Ranger knows the task.
+  bool registered = 2;
+  // ready is true once an assignment is held.
+  bool ready = 3;
+  // draining is true once Drain was called or the adapter is shutting down.
+  bool draining = 4;
+  // superseded is true when a newer process registered under this task id;
+  // the task then owns nothing and the adapter exits.
+  bool superseded = 5;
+  string task_id = 6;
+  string address = 7;
+  // job is "namespace/name".
+  string job = 8;
+  string job_id = 9;
+  uint64 generation = 10;
+  bool leased = 11;
+  bool prehashed = 12;
+  // lease_expiry is when the task's lease runs out unless renewed (LEASED
+  // jobs; unset without a lease), on the adapter's clock.
+  google.protobuf.Timestamp lease_expiry = 13;
+  // owned_fraction is the fraction of the key space this task serves.
+  double owned_fraction = 14;
+  // misrouted counts the RecordLoad samples for keys this task does not
+  // serve: requests that reached the wrong task, e.g. through a stale route.
+  uint64 misrouted = 15;
+  // adapter_incarnation is random per adapter process: it changes when the
+  // adapter restarts (and every handle is forgotten).
+  string adapter_incarnation = 16;
+}
+
+message OwnsRequest {
+  repeated Key keys = 1;
+}
+
+message OwnsResponse {
+  // owned[i] answers keys[i].
+  repeated bool owned = 1;
+  // generation is the assignment generation the answers come from.
+  uint64 generation = 2;
+}
+
+message AcquireHandleRequest {
+  Key key = 1;
+  // wait waits out a handoff to this task (WaitOwns), bounded by the
+  // call's deadline. Only LEASED jobs ever wait on a lease or a PENDING
+  // replica; elsewhere it waits only for the first assignment.
+  bool wait = 2;
+}
+
+message AcquireHandleResponse {
+  // owned is whether this task served the key when the handle was taken.
+  bool owned = 1;
+  // handle_id names the handle for CheckHandle and ReleaseHandles; 0 when
+  // not owned (no handle is kept).
+  uint64 handle_id = 2;
+  uint64 slice_key = 3;
+  // generation is the assignment generation the handle was taken at.
+  uint64 generation = 4;
+  // token is the key's fencing token (LEASED jobs): pass it with every write
+  // to storage shared between tasks, and have the storage refuse a write
+  // carrying a lower token than one it has accepted for the key. Unset when
+  // not owned.
+  FencingToken token = 5;
+  // expires_at is when the adapter forgets the handle unless released
+  // first (--handle-ttl).
+  google.protobuf.Timestamp expires_at = 6;
+}
+
+// FencingToken orders the holders of a key over time: within one job_id, a
+// later holder always has a larger generation than every earlier one.
+// Compare tokens only within one job_id.
+message FencingToken {
+  string job_id = 1;
+  uint64 generation = 2;
+}
+
+message CheckHandleRequest {
+  uint64 handle_id = 1;
+  // release forgets the handle after answering, saving a ReleaseHandles
+  // call on the common path.
+  bool release = 2;
+}
+
+message CheckHandleResponse {
+  // continuous is true iff the key has stayed with this task, without
+  // interruption, since the handle was taken.
+  bool continuous = 1;
+  // known is false for a handle the adapter does not hold (released,
+  // expired, evicted, or from an earlier adapter process).
+  bool known = 2;
+}
+
+message ReleaseHandlesRequest {
+  repeated uint64 handle_ids = 1;
+}
+
+message ReleaseHandlesResponse {}
+
+message OwnedRangesRequest {}
+
+message OwnedRangesResponse {
+  repeated KeyRange ranges = 1;
+  uint64 generation = 2;
+}
+
+message WatchOwnershipRequest {}
+
+message WatchOwnershipResponse {
+  repeated KeyRange acquired = 1;
+  repeated KeyRange released = 2;
+  // generation is the assignment generation the change was observed at.
+  uint64 generation = 3;
+  // initial marks the first message of the stream.
+  bool initial = 4;
+}
+
+message RangeletServiceRecordLoadRequest {
+  repeated LoadSample samples = 1;
+}
+
+message RangeletServiceRecordLoadResponse {
+  // accepted counts the samples recorded (those with a usable cost).
+  uint32 accepted = 1;
+}
+
+message DrainRequest {
+  // wait blocks until the task serves no range, bounded by the call's
+  // deadline.
+  bool wait = 1;
+}
+
+message DrainResponse {
+  // released is true when the task served no range when the call returned
+  // (always false without wait, unless it already served nothing).
+  bool released = 1;
+}
