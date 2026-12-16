@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
@@ -296,5 +297,30 @@ func TestRangeletServiceOnlyInRangeletMode(t *testing.T) {
 	h := newHarness(t, harnessOpts{mode: adapter.ModeRouter})
 	if _, err := h.rangelet.Owns(context.Background(), &adapterv1.OwnsRequest{}); code(err) != connect.CodeUnimplemented {
 		t.Fatalf("RangeletService in router mode = %v, want UNIMPLEMENTED", err)
+	}
+}
+
+// TestResponsesAreNeverCompressed: a client that accepts gzip (grpcio does by
+// default) still receives uncompressed messages, large ones included — gzip
+// on a local socket costs CPU for nothing, and grpcio clients saw rare
+// responses arrive as undecoded gzip bytes when it was on.
+func TestResponsesAreNeverCompressed(t *testing.T) {
+	h := newHarness(t, harnessOpts{mode: adapter.ModeRouter})
+	h.fake.Publish(rangertest.Even(1, 1, "a", "b", "c"))
+	keys := make([]*adapterv1.Key, 2000) // a response of ~100 kB
+	for i := range keys {
+		keys[i] = text("k" + strconv.Itoa(i))
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if _, err := h.router.GetStatus(ctx, &adapterv1.RouterServiceGetStatusRequest{WaitReady: true}); err != nil {
+		t.Fatal(err)
+	}
+	cctx, info := connect.NewClientContext(ctx)
+	if _, err := h.router.RouteBatch(cctx, &adapterv1.RouteBatchRequest{Keys: keys}); err != nil {
+		t.Fatal(err)
+	}
+	if info.ReceiveStats.Size < 10_000 || info.ReceiveStats.CompressedSize != 0 {
+		t.Fatalf("response stats %+v (encoding %q): want a large, uncompressed message", info.ReceiveStats, info.ResponseEncoding)
 	}
 }

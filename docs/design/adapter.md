@@ -36,7 +36,7 @@ Alternatives, and why not:
   re-derives watch/backoff/fail-static, the lease state machine and the load
   window algorithm, and must be kept in lockstep with the Go SDK's semantics
   forever. Rejected as the first step; the hash and routing rule are spec'd
-  (below, and [concepts.md](../concepts.md)) so a native *router* remains
+  (below, and [concepts.md](../concepts.md)) so a native _router_ remains
   possible, and the adapter's routing-table stream already makes one a ~100
   line client (Decision 6).
 - **A C shared library (cgo `c-shared`) with per-language FFI bindings.** One
@@ -73,28 +73,28 @@ service (each service's `GetStatus` answers for its own role).
 
 `RouterService`:
 
-| RPC               | What                                                                                                                                    |
-| ----------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| `Route`           | key → chosen replica (task id, address), every routable replica, generation, slice key. UNAVAILABLE before the first assignment.       |
-| `RouteBatch`      | ≤ 10,000 keys per call, answered in order.                                                                                              |
-| `WatchAssignment` | server stream of the routing table (or generation-only summaries): the current one at once, then the newest after every change.        |
-| `RecordLoad`      | batched load samples for the `router` load source (needs `--report-load` and a `proxy` key).                                            |
-| `GetStatus`       | ready, job, job id, generation, leased, prehashed, picker; `wait_ready` blocks (bounded by the deadline) for the first assignment.     |
+| RPC               | What                                                                                                                               |
+| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `Route`           | key → chosen replica (task id, address), every routable replica, generation, slice key. UNAVAILABLE before the first assignment.   |
+| `RouteBatch`      | ≤ 10,000 keys per call, answered in order.                                                                                         |
+| `WatchAssignment` | server stream of the routing table (or generation-only summaries): the current one at once, then the newest after every change.    |
+| `RecordLoad`      | batched load samples for the `router` load source (needs `--report-load` and a `proxy` key).                                       |
+| `GetStatus`       | ready, job, job id, generation, leased, prehashed, picker; `wait_ready` blocks (bounded by the deadline) for the first assignment. |
 
 `RangeletService`:
 
-| RPC                    | What                                                                                                                                |
-| ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| `Start`                | register and begin heartbeating; idempotent.                                                                                        |
-| `GetStatus`            | started, registered, ready, draining, superseded, generation, leased, lease expiry, owned fraction, misrouted, adapter incarnation. |
-| `Owns`                 | ≤ 10,000 keys → owned flags, one generation.                                                                                        |
-| `AcquireHandle`        | proof of ownership (handle id, generation, fencing token); `wait` = `WaitOwns`.                                                     |
-| `CheckHandle`          | `Continuous()`; `release` forgets it in the same call.                                                                              |
-| `ReleaseHandles`       | forget handles.                                                                                                                     |
-| `OwnedRanges`          | the ranges served now, merged.                                                                                                      |
-| `WatchOwnership`       | server stream of acquired/released ranges (`OnChange`), the first message being everything owned.                                  |
-| `RecordLoad`           | batched load samples, reported with the heartbeats.                                                                                 |
-| `Drain`                | `Drain`, optionally waiting until nothing is owned; shared with the adapter's own SIGTERM drain.                                    |
+| RPC              | What                                                                                                                                |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `Start`          | register and begin heartbeating; idempotent.                                                                                        |
+| `GetStatus`      | started, registered, ready, draining, superseded, generation, leased, lease expiry, owned fraction, misrouted, adapter incarnation. |
+| `Owns`           | ≤ 10,000 keys → owned flags, one generation.                                                                                        |
+| `AcquireHandle`  | proof of ownership (handle id, generation, fencing token); `wait` = `WaitOwns`.                                                     |
+| `CheckHandle`    | `Continuous()`; `release` forgets it in the same call.                                                                              |
+| `ReleaseHandles` | forget handles.                                                                                                                     |
+| `OwnedRanges`    | the ranges served now, merged.                                                                                                      |
+| `WatchOwnership` | server stream of acquired/released ranges (`OnChange`), the first message being everything owned.                                   |
+| `RecordLoad`     | batched load samples, reported with the heartbeats.                                                                                 |
+| `Drain`          | `Drain`, optionally waiting until nothing is owned; shared with the adapter's own SIGTERM drain.                                    |
 
 **Keys: raw, text or pre-hashed — the client chooses.** `Key` is a oneof of
 `raw` (bytes), `text` (a string, hashed as its UTF-8 bytes) and `slice_key`
@@ -109,7 +109,7 @@ are base64 in JSON and awkward in some languages; it costs one oneof arm.
 **Batches, not per-key calls, for anything high-volume.** `RouteBatch`,
 `Owns` and both `RecordLoad`s take up to 10,000 entries (bounded so one call
 cannot pin unbounded memory; the adapter's read limit is 4 MiB). `RecordLoad`
-is a batched *unary* call: the Python client buffers samples and flushes every
+is a batched _unary_ call: the Python client buffers samples and flushes every
 50 ms or 512 samples, so a server doing 10k req/s makes ~20 calls/s. Rejected:
 a client-streaming `StreamLoad` — the batching already amortizes the call,
 and a long-lived client stream drags threading and reconnect logic into every
@@ -300,7 +300,7 @@ conformance tests that hold the adapter to the Go Router:
    one state, `range_states[i]`.
 4. **Pick** (`--picker rendezvous`, the default): the replica with the highest
    `score(slice_key, task_id) = mix64(XXH64(task_id UTF-8, seed 0) XOR
-   slice_key)` as an unsigned 64-bit integer, the earliest on a tie, where
+slice_key)` as an unsigned 64-bit integer, the earliest on a tie, where
    `mix64` is splitmix64's finalizer:
 
    ```
@@ -433,6 +433,15 @@ stream, and the SDKs' own logs. `GetStatus` is the application's view.
   (`WatchAssignmentResponse.prehashed`, `RoutingTable.replica_since`), so a
   client routing in process needs no `GetStatus` call and its routes equal
   `Route`'s field for field — found writing the Python client.
+- **Responses are never compressed.** connect-go gzips every response a
+  client accepts gzip for (grpcio does by default), which on a local socket
+  only costs CPU, and benchmarking the Python client found about one
+  response in 10^4 delivered to grpcio as undecoded gzip bytes (a valid gzip
+  stream handed to the application as the message; identity-only clients
+  never saw it). The adapter mounts its handlers with a compression minimum
+  no message reaches, so it still accepts compressed requests but answers
+  uncompressed; the Python client also asks for identity by default.
+  `TestResponsesAreNeverCompressed` holds it.
 - **The job read is a seam** (`Config.JobInfo`): `rangertest` serves no
   `JobsService`, so the unit tests inject the job's facts and the
   integration test (`internal/app`) exercises the real `GetJobStatus`.
@@ -450,19 +459,39 @@ Go benchmarks (`go test -run '^$' -bench . -benchtime 20000x
 ./internal/adapter/`): a router-mode adapter on a unix socket, an assignment
 of 100k ranges over 1,000 tasks with 3 replicas each, connect-go speaking
 the gRPC protocol (as grpcio does). On a shared 48-core AMD EPYC at a load
-average of ~75, the benchmark limited to 3 cores, so tails are pessimistic:
+average of ~70, the benchmark limited to 3 cores, so tails are pessimistic:
 
-| Benchmark                     | What                                      | p50     | p99     | throughput      |
-| ----------------------------- | ----------------------------------------- | ------- | ------- | --------------- |
-| `RouteUnixSocket`             | one `Route` at a time                     | 219 µs  | 0.94 ms | ≈ 3.9k calls/s  |
-| `RouteUnixSocketParallel`     | 8 concurrent callers, one connection      | 535 µs  | 2.2 ms  | ≈ 12.8k calls/s |
-| `RouteBatch100`               | 100 keys per call                         | 0.92 ms | 2.4 ms  | ≈ 100k keys/s   |
-| `RouteConnectJSON`            | Connect protocol + JSON (what curl sends) | 320 µs  | 1.8 ms  | ≈ 2.5k calls/s  |
+| Benchmark                 | What                                      | p50     | p99     | throughput      |
+| ------------------------- | ----------------------------------------- | ------- | ------- | --------------- |
+| `RouteUnixSocket`         | one `Route` at a time                     | 193 µs  | 0.66 ms | ≈ 4.5k calls/s  |
+| `RouteUnixSocketParallel` | 8 concurrent callers, one connection      | 573 µs  | 2.2 ms  | ≈ 11.9k calls/s |
+| `RouteBatch100`           | 100 keys per call                         | 0.79 ms | 4.9 ms  | ≈ 100k keys/s   |
+| `RouteConnectJSON`        | Connect protocol + JSON (what curl sends) | 264 µs  | 1.3 ms  | ≈ 3.1k calls/s  |
 
 The lookup itself is the Router's (well under a microsecond, see
 `pkg/routing`); the rest is HTTP/2 framing, protobuf and the socket. That
 is the cost the design accepts for a per-request `Route`, and the reason
-`LocalRouter` exists. Python numbers: see "Python client" below.
+`LocalRouter` exists. Python numbers are in "Python client", below.
+
+### Python client
+
+`clients/python/scripts/bench.py`, grpcio 1.86 in a container against a
+router-mode adapter beside a real `ranger server`, over the unix socket,
+20,000 calls after a 2,000-call warmup, the same loaded machine (load
+average 60–100), so an upper bound:
+
+| Scenario                                | p50     | p99     | p99.9  | Throughput           |
+| --------------------------------------- | ------- | ------- | ------ | -------------------- |
+| `RouterClient.route`, 1 thread          | 426 µs  | 1.76 ms | 3.7 ms | ≈ 2.1k calls/s       |
+| `RouterClient.route`, 8 threads         | 1.94 ms | 5.28 ms | 7.4 ms | ≈ 3.7k calls/s (GIL) |
+| `RouterClient.route_batch` (100 keys)   | 1.72 ms | 4.86 ms | 7.0 ms | 17 µs per key at p50 |
+| `LocalRouter.route`, `xxhash` installed | 8.0 µs  | 14.9 µs | 30 µs  | no RPC               |
+| `LocalRouter.route`, pure-Python XXH64  | 12.1 µs | 22.5 µs | 32 µs  | no RPC               |
+
+Python's own call path (protobuf, grpcio's GIL-bound completion queue)
+doubles the Go client's cost, and threads add little. Routing in process
+is about 50× cheaper than a `Route` call, which is why `LocalRouter` is
+part of v1 rather than a later optimization.
 
 Binary size: `go build -trimpath ./cmd/ranger` grows from 83,903,901 to
 84,378,744 bytes (+0.46 MB, +0.6%). No new module: connect-go, protobuf and

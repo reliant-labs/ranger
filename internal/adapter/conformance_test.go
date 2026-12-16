@@ -88,7 +88,7 @@ func conformanceKeys() []string {
 // Python client replays, so a change on either side fails a test.
 func TestConformanceTableRouting(t *testing.T) {
 	type tcase struct {
-		KeyText  string `json:"key_text"`
+		KeyText  string `json:"text"`
 		SliceKey string `json:"slice_key"`
 		TaskID   string `json:"task_id"`
 	}

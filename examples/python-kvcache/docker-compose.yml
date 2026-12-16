@@ -1,0 +1,178 @@
+# A Python application using Ranger through `ranger adapter`: three cache
+# backends, each a Python server with a rangelet-mode adapter beside it, and a
+# client routing through a router-mode adapter.
+#
+#   docker compose -f examples/python-kvcache/docker-compose.yml up --build
+#
+# The client prints each backend's share of the requests and its cache hit
+# rate every 5 seconds. Stop a backend (`docker compose ... stop backend-b`)
+# and watch its keys move: the backend drains through the adapter on SIGTERM.
+#
+#   postgres ─ ranger (server) ◄── watch/heartbeat/load ──────────┐
+#                                                                 │
+#   client ──(unix socket)── adapter-client (--mode router) ──────┤
+#     │                                                           │
+#     └─ GET /kv/<key> ─► backend-{a,b,c}:8000 ──(unix socket)── adapter-{a,b,c} (--mode rangelet)
+#
+# Each backend and its adapter run in one network namespace (as the containers
+# of a Kubernetes pod do) and share the adapter's socket through a volume.
+# See README.md here and docs/adapter.md.
+
+x-ranger: &ranger
+  build: { context: ../.., dockerfile: Dockerfile, target: production }
+  image: ranger-example:local
+  restart: unless-stopped
+
+x-app: &app
+  build: { context: ../.., dockerfile: examples/python-kvcache/Dockerfile }
+  image: ranger-example-python:local
+  restart: unless-stopped
+  # server.py drains on SIGTERM (up to --drain-timeout, then --linger); compose's
+  # default 10s grace would SIGKILL it mid-drain.
+  stop_grace_period: 45s
+
+# The adapter: reads its API key from /keys, serves the socket in /run/ranger.
+x-adapter: &adapter
+  <<: *ranger
+  entrypoint: ["/bin/sh", "-c"]
+  user: "65532:65532" # the same uid as the Python app, so the 0660 socket is shared
+  # The adapter's own SIGTERM drain: --drain-timeout (30s) + --linger (2s), with margin.
+  stop_grace_period: 45s
+  healthcheck:
+    test: ["CMD", "wget", "-qO-", "http://127.0.0.1:9005/readyz"]
+    interval: 5s
+  environment:
+    RANGER_URL: http://ranger:8080
+  depends_on:
+    bootstrap: { condition: service_completed_successfully }
+
+services:
+  postgres:
+    image: public.ecr.aws/docker/library/postgres:17-alpine@sha256:1bcc18d81671b02906296aad470ec9778a6b71016ce953092024b680bad007b0
+    environment:
+      { POSTGRES_USER: ranger, POSTGRES_PASSWORD: ranger, POSTGRES_DB: ranger }
+    tmpfs: [/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ranger"]
+      interval: 2s
+      retries: 20
+
+  ranger:
+    <<: *ranger
+    command: [server]
+    environment:
+      DATABASE_URL: postgres://ranger:ranger@postgres:5432/ranger?sslmode=disable
+      AUTO_MIGRATE: "true"
+      RANGER_HEARTBEAT_INTERVAL: 2s
+    ports: ["8080:8080"]
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  # One-shot: an admin key, the job default/pykv and the dataplane and routing
+  # keys, written to the shared `keys` volume, and the socket volumes handed to
+  # the uid the apps and adapters run as.
+  bootstrap:
+    <<: *ranger
+    restart: "no"
+    user: "0:0" # writes the shared key volume
+    healthcheck: { disable: true }
+    entrypoint: ["/bin/sh", "/bootstrap.sh"]
+    environment:
+      DATABASE_URL: postgres://ranger:ranger@postgres:5432/ranger?sslmode=disable
+    volumes:
+      - keys:/keys
+      - ./bootstrap.sh:/bootstrap.sh:ro
+      - socket-a:/sockets/a
+      - socket-b:/sockets/b
+      - socket-c:/sockets/c
+      - socket-client:/sockets/client
+    depends_on:
+      ranger: { condition: service_started }
+
+  # ── backend a: the app, and the adapter that makes it a task of the job ──
+  backend-a:
+    <<: *app
+    command: [server.py, --name, backend-a, --listen, ":8000"]
+    environment:
+      ADAPTER_TARGET: unix:///run/ranger/adapter.sock
+    volumes: [socket-a:/run/ranger]
+
+  adapter-a:
+    <<: *adapter
+    network_mode: service:backend-a
+    # The adapter lives in its backend's network namespace, which a backend restart
+    # replaces: restart the adapter with it.
+    depends_on:
+      bootstrap: { condition: service_completed_successfully }
+      backend-a: { condition: service_started, restart: true }
+    volumes: [keys:/keys:ro, socket-a:/run/ranger]
+    command:
+      - RANGER_API_KEY=$$(cat /keys/dataplane) exec /app/ranger adapter --mode rangelet --job pykv --task-id backend-a --address backend-a:8000
+
+  # ── backend b: the app, and the adapter that makes it a task of the job ──
+  backend-b:
+    <<: *app
+    command: [server.py, --name, backend-b, --listen, ":8000"]
+    environment:
+      ADAPTER_TARGET: unix:///run/ranger/adapter.sock
+    volumes: [socket-b:/run/ranger]
+
+  adapter-b:
+    <<: *adapter
+    network_mode: service:backend-b
+    # The adapter lives in its backend's network namespace, which a backend restart
+    # replaces: restart the adapter with it.
+    depends_on:
+      bootstrap: { condition: service_completed_successfully }
+      backend-b: { condition: service_started, restart: true }
+    volumes: [keys:/keys:ro, socket-b:/run/ranger]
+    command:
+      - RANGER_API_KEY=$$(cat /keys/dataplane) exec /app/ranger adapter --mode rangelet --job pykv --task-id backend-b --address backend-b:8000
+
+  # ── backend c: the app, and the adapter that makes it a task of the job ──
+  backend-c:
+    <<: *app
+    command: [server.py, --name, backend-c, --listen, ":8000"]
+    environment:
+      ADAPTER_TARGET: unix:///run/ranger/adapter.sock
+    volumes: [socket-c:/run/ranger]
+
+  adapter-c:
+    <<: *adapter
+    network_mode: service:backend-c
+    # The adapter lives in its backend's network namespace, which a backend restart
+    # replaces: restart the adapter with it.
+    depends_on:
+      bootstrap: { condition: service_completed_successfully }
+      backend-c: { condition: service_started, restart: true }
+    volumes: [keys:/keys:ro, socket-c:/run/ranger]
+    command:
+      - RANGER_API_KEY=$$(cat /keys/dataplane) exec /app/ranger adapter --mode rangelet --job pykv --task-id backend-c --address backend-c:8000
+
+  # ── the client: a router-mode adapter, and the app routing through it ──────
+  adapter-client:
+    <<: *adapter
+    volumes: [keys:/keys:ro, socket-client:/run/ranger]
+    command:
+      - RANGER_API_KEY=$$(cat /keys/routing) exec /app/ranger adapter --mode router --job pykv
+
+  # Routes locally from the adapter's table. Add --via-adapter to route every
+  # key with an RPC to the adapter instead.
+  client:
+    <<: *app
+    command: [client.py, --keys, "5000", --zipf, "1.1", --rate, "300"]
+    environment:
+      ADAPTER_TARGET: unix:///run/ranger/adapter.sock
+    volumes: [socket-client:/run/ranger]
+    depends_on:
+      adapter-client: { condition: service_started }
+      backend-a: { condition: service_started }
+      backend-b: { condition: service_started }
+      backend-c: { condition: service_started }
+
+volumes:
+  keys: {}
+  socket-a: {}
+  socket-b: {}
+  socket-c: {}
+  socket-client: {}

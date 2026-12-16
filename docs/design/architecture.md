@@ -183,7 +183,7 @@ tokens (cannot express load-driven split/merge).
   streams, and the replica choice (`routing.Rendezvous`) is specified so a
   client can route in process from the table. It shares the drain sequence
   (`internal/drain`) and the job read (`internal/jobinfo`) with `ranger
-  sidecar`, and supports LEASED jobs, since its application can check
+sidecar`, and supports LEASED jobs, since its application can check
   ownership. Rejected: per-language SDKs, a cgo shared library, grpc-go.
 - **Kubernetes operator** (`internal/operator`; [operator.md](operator.md)).
   `ranger operator` reconciles `RangerJob` custom resources

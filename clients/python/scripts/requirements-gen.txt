@@ -1,0 +1,4 @@
+# The toolchain the committed stubs in src/ranger_adapter/_gen were generated
+# with. Pinned so that `generate.sh --check` is deterministic; 1.62.x emits
+# protobuf 4.25 gencode, which every protobuf >= 4.25 runtime loads.
+grpcio-tools==1.62.3

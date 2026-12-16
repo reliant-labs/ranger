@@ -46,6 +46,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net"
 	"net/http"
 	"strings"
@@ -233,7 +234,11 @@ func New(cfg Config, log *slog.Logger) (*Adapter, error) {
 		adapterv1connect.RegisterRangeletServiceHandler(srv, &rangeletService{a: a})
 	}
 	mux := http.NewServeMux()
-	connecthttp.Mount(mux, srv, connecthttp.WithReadMaxBytes(MaxReadBytes))
+	// Responses are never compressed: on a local socket gzip only costs CPU,
+	// and with it on, grpcio clients (which accept gzip by default) saw about
+	// one response in 10^4 arrive as undecoded gzip bytes. Compressed requests
+	// are still accepted.
+	connecthttp.Mount(mux, srv, connecthttp.WithReadMaxBytes(MaxReadBytes), connecthttp.WithCompressMinBytes(math.MaxInt))
 	a.handler = mux
 	return a, nil
 }

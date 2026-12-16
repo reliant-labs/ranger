@@ -10,13 +10,13 @@ gRPC toolchain on [`proto/ranger/adapter/v1`](../proto/ranger/adapter/v1).
 
 Design and rejected alternatives: [design/adapter.md](design/adapter.md).
 
-| You want to…                                    | Use                                                                    |
-| ----------------------------------------------- | ---------------------------------------------------------------------- |
-| route through a proxy, with no Ranger code      | Envoy + `ranger extproc` ([envoy.md](envoy.md))                        |
-| route keys yourself (any language)              | `ranger adapter --mode router`                                         |
-| own keys: `Owns`, handles, ownership changes    | `ranger adapter --mode rangelet`                                       |
+| You want to…                                    | Use                                                                         |
+| ----------------------------------------------- | --------------------------------------------------------------------------- |
+| route through a proxy, with no Ranger code      | Envoy + `ranger extproc` ([envoy.md](envoy.md))                             |
+| route keys yourself (any language)              | `ranger adapter --mode router`                                              |
+| own keys: `Owns`, handles, ownership changes    | `ranger adapter --mode rangelet`                                            |
 | membership only, for an app that checks nothing | `ranger sidecar` ([envoy.md](envoy.md#2-run-a-sidecar-beside-each-replica)) |
-| a Go application                                | the Go SDK ([sdk-go.md](sdk-go.md)): no process hop                    |
+| a Go application                                | the Go SDK ([sdk-go.md](sdk-go.md)): no process hop                         |
 
 ## How it works
 
@@ -56,25 +56,25 @@ RANGER_API_KEY=$DATAPLANE_KEY ranger adapter --mode rangelet \
     --task-id "$POD_NAME" --address "$POD_IP:8000"
 ```
 
-| Flag                                          | Env                                                 | Default                    | Meaning                                                                                                |
-| --------------------------------------------- | --------------------------------------------------- | -------------------------- | ------------------------------------------------------------------------------------------------------ |
-| `--mode`                                      | `RANGER_ADAPTER_MODE`                               | (required)                 | `router` or `rangelet`                                                                                 |
-| `--ranger`, `--namespace`, `--job`            | `RANGER_URL`, `RANGER_NAMESPACE`, `RANGER_JOB`      | —, `default`, —            | the control plane and the job                                                                          |
-| (none)                                        | `RANGER_API_KEY`                                    |                            | the key; environment only, so it never shows in a process listing                                     |
-| `--socket`                                    | `RANGER_ADAPTER_SOCKET`                             | `/run/ranger/adapter.sock` | the API's unix socket (path under 108 bytes); empty for none                                           |
-| `--socket-mode`                               | `RANGER_ADAPTER_SOCKET_MODE`                        | `0660`                     | the socket's permissions: the access control                                                           |
-| `--listen-tcp`                                | `RANGER_ADAPTER_LISTEN_TCP`                         | (off)                      | also serve on TCP, loopback only (e.g. `127.0.0.1:9006`)                                               |
-| `--listen-tcp-allow-remote`                   | `RANGER_ADAPTER_LISTEN_TCP_ALLOW_REMOTE`            | `false`                    | allow a non-loopback TCP address                                                                       |
-| `--admin-addr`                                | `RANGER_ADAPTER_ADMIN_ADDR`                         | `:9005`                    | `/healthz`, `/readyz`, `/metrics`                                                                      |
-| `--picker`                                    | `RANGER_ADAPTER_PICKER`                             | `rendezvous`               | replica choice: `rendezvous` (a key keeps to one replica) or `random`                                  |
-| `--report-load`, `--reporter-id`              | `RANGER_ADAPTER_REPORT_LOAD`, `…_REPORTER_ID`       | `false`, hostname          | router mode: report `RecordLoad` to the router load source (proxy key)                                 |
-| `--task-id`                                   | `TASK_ID`, then `POD_NAME`                          | hostname                   | rangelet mode: the task's stable id                                                                    |
-| `--address`, or `--pod-ip` + `--app-port`     | `ADVERTISE_ADDR`, `POD_IP`, `RANGER_APP_PORT`       |                            | rangelet mode: where clients reach the **app**                                                         |
-| `--capacity`, `--zone`, `--label k=v`         | `RANGER_CAPACITY`, `RANGER_ZONE`                    | 1, —, —                    | rangelet mode: task metadata                                                                           |
-| `--auto-start`                                | `RANGER_ADAPTER_AUTO_START`                         | `false`                    | rangelet mode: register at once instead of on the app's `Start`                                        |
-| `--drain-timeout`, `--linger`                 | `RANGER_DRAIN_TIMEOUT`, `RANGER_LINGER`             | `30s`, `2s`                | rangelet mode: shutdown drain bounds                                                                   |
-| `--handle-ttl`, `--max-handles`               | `RANGER_ADAPTER_HANDLE_TTL`, `…_MAX_HANDLES`        | `10m`, `65536`             | rangelet mode: handle table bounds                                                                     |
-| `--max-watchers`                              | `RANGER_ADAPTER_MAX_WATCHERS`                       | `64`                       | most open streams of each kind                                                                         |
+| Flag                                      | Env                                            | Default                    | Meaning                                                                |
+| ----------------------------------------- | ---------------------------------------------- | -------------------------- | ---------------------------------------------------------------------- |
+| `--mode`                                  | `RANGER_ADAPTER_MODE`                          | (required)                 | `router` or `rangelet`                                                 |
+| `--ranger`, `--namespace`, `--job`        | `RANGER_URL`, `RANGER_NAMESPACE`, `RANGER_JOB` | —, `default`, —            | the control plane and the job                                          |
+| (none)                                    | `RANGER_API_KEY`                               |                            | the key; environment only, so it never shows in a process listing      |
+| `--socket`                                | `RANGER_ADAPTER_SOCKET`                        | `/run/ranger/adapter.sock` | the API's unix socket (path under 108 bytes); empty for none           |
+| `--socket-mode`                           | `RANGER_ADAPTER_SOCKET_MODE`                   | `0660`                     | the socket's permissions: the access control                           |
+| `--listen-tcp`                            | `RANGER_ADAPTER_LISTEN_TCP`                    | (off)                      | also serve on TCP, loopback only (e.g. `127.0.0.1:9006`)               |
+| `--listen-tcp-allow-remote`               | `RANGER_ADAPTER_LISTEN_TCP_ALLOW_REMOTE`       | `false`                    | allow a non-loopback TCP address                                       |
+| `--admin-addr`                            | `RANGER_ADAPTER_ADMIN_ADDR`                    | `:9005`                    | `/healthz`, `/readyz`, `/metrics`                                      |
+| `--picker`                                | `RANGER_ADAPTER_PICKER`                        | `rendezvous`               | replica choice: `rendezvous` (a key keeps to one replica) or `random`  |
+| `--report-load`, `--reporter-id`          | `RANGER_ADAPTER_REPORT_LOAD`, `…_REPORTER_ID`  | `false`, hostname          | router mode: report `RecordLoad` to the router load source (proxy key) |
+| `--task-id`                               | `TASK_ID`, then `POD_NAME`                     | hostname                   | rangelet mode: the task's stable id                                    |
+| `--address`, or `--pod-ip` + `--app-port` | `ADVERTISE_ADDR`, `POD_IP`, `RANGER_APP_PORT`  |                            | rangelet mode: where clients reach the **app**                         |
+| `--capacity`, `--zone`, `--label k=v`     | `RANGER_CAPACITY`, `RANGER_ZONE`               | 1, —, —                    | rangelet mode: task metadata                                           |
+| `--auto-start`                            | `RANGER_ADAPTER_AUTO_START`                    | `false`                    | rangelet mode: register at once instead of on the app's `Start`        |
+| `--drain-timeout`, `--linger`             | `RANGER_DRAIN_TIMEOUT`, `RANGER_LINGER`        | `30s`, `2s`                | rangelet mode: shutdown drain bounds                                   |
+| `--handle-ttl`, `--max-handles`           | `RANGER_ADAPTER_HANDLE_TTL`, `…_MAX_HANDLES`   | `10m`, `65536`             | rangelet mode: handle table bounds                                     |
+| `--max-watchers`                          | `RANGER_ADAPTER_MAX_WATCHERS`                  | `64`                       | most open streams of each kind                                         |
 
 At startup the adapter reads the job (`GetJobStatus`) to learn its hash
 function. Until that read succeeds, every call answers `UNAVAILABLE` (`adapter
@@ -228,7 +228,10 @@ spec:
       envFrom:
         - secretRef: { name: cart-ranger-dataplane } # RANGER_URL, RANGER_JOB, RANGER_API_KEY (a RangerJob credential)
       env:
-        - { name: POD_NAME, valueFrom: { fieldRef: { fieldPath: metadata.name } } }
+        - {
+            name: POD_NAME,
+            valueFrom: { fieldRef: { fieldPath: metadata.name } },
+          }
         - { name: POD_IP, valueFrom: { fieldRef: { fieldPath: status.podIP } } }
       volumeMounts: [{ name: ranger-socket, mountPath: /run/ranger }]
       ports: [{ name: adapter-admin, containerPort: 9005 }]
@@ -265,20 +268,20 @@ See [SECURITY.md](../SECURITY.md).
 
 The adapter's work for one `Route` is a binary search, well under a
 microsecond. The cost is the local RPC around it. These numbers are from a
-shared 48-core machine at a load average of about 75, with 3 cores for the
+shared 48-core machine at a load average of about 70, with 3 cores for the
 benchmark. Tails on a quiet host are lower.
 
-| Call (unix socket)                                 | p50    | p99    |
-| -------------------------------------------------- | ------ | ------ |
-| `Route`, Go gRPC client, one at a time             | 219 µs | 0.94 ms |
-| `Route`, 8 concurrent callers, one connection      | 535 µs | 2.2 ms (≈ 12.8k calls/s) |
-| `RouteBatch` of 100 keys                           | 0.92 ms | 2.4 ms |
-| `Route`, Connect protocol + JSON (curl-style)      | 320 µs | 1.8 ms |
+| Call (unix socket)                            | p50     | p99                      |
+| --------------------------------------------- | ------- | ------------------------ |
+| `Route`, Go gRPC client, one at a time        | 193 µs  | 0.66 ms                  |
+| `Route`, 8 concurrent callers, one connection | 573 µs  | 2.2 ms (≈ 11.9k calls/s) |
+| `RouteBatch` of 100 keys                      | 0.79 ms | 4.9 ms                   |
+| `Route`, Connect protocol + JSON (curl-style) | 264 µs  | 1.3 ms                   |
 
-Python numbers (`clients/python/scripts/bench.py`) are in
-[design/adapter.md](design/adapter.md#measured). Routing from the streamed
-table in process (`LocalRouter`) costs no RPC: microseconds per key in Python
-with the `xxhash` extra installed.
+From Python (grpcio), measured under the same load: `RouterClient.route` has
+a p50 of 426 µs and a p99 of 1.8 ms. `LocalRouter.route` makes no RPC and
+takes 8 µs at p50 (with the `xxhash` extra installed) and 15 µs at p99. Full
+tables are in [design/adapter.md](design/adapter.md#python-client).
 
 ## Observability
 

@@ -1,0 +1,50 @@
+# Tests the thin Python client of `ranger adapter` (clients/python): the
+# committed protobuf stubs have not drifted from proto/ranger/adapter, and the
+# suite passes with and without the native xxhash package.
+name: python-client
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "clients/python/**"
+      - "proto/ranger/adapter/**"
+      - ".github/workflows/python-client.yml"
+  pull_request:
+    paths:
+      - "clients/python/**"
+      - "proto/ranger/adapter/**"
+      - ".github/workflows/python-client.yml"
+
+permissions:
+  contents: read
+
+# Cancel a superseded run on a pull request only; a run on main always finishes.
+concurrency:
+  group: python-client-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  python-client:
+    name: python-client
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: clients/python/pyproject.toml
+      - name: Install
+        run: |
+          python -m pip install -e 'clients/python[fast]' pytest
+          python -m pip install -r clients/python/scripts/requirements-gen.txt
+      - name: Stubs match the protos
+        run: clients/python/scripts/generate.sh --check
+      - name: Tests (xxhash)
+        run: python -m pytest clients/python/tests
+      - name: Tests (pure-Python XXH64)
+        env:
+          RANGER_ADAPTER_PURE_HASH: "1"
+        run: python -m pytest clients/python/tests
