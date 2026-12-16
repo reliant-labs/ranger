@@ -28,8 +28,17 @@ istio.io's `release-1.32` branch, and kubernetes-sigs/gateway-api-inference-exte
 running Istio 1.32.1 (the e2e below). Nobody needs to re-derive these.
 
 **Target: Istio 1.32.1** (released 2026-12-02; 1.32 is supported until about
-June 2027). The integration needs Envoy ≥ 1.35 inside the proxy (OverrideHost),
-so **Istio 1.27 is the oldest release it can work on**; only 1.32 is tested.
+June 2027), **the only release tested**. Releases before it are unsupported:
+OverrideHost needs Envoy ≥ 1.35, so nothing before Istio 1.27 can work, and
+1.27–1.32.0 may work for the EnvoyFilter paths but are untested. The
+InferencePool path is claimed for **1.32.1 and later** only: 1.32.1 fixed the
+gateway sending the cluster name (`outbound|9002||…`) as the picker call's
+`:authority`, which "Endpoint pickers that validate `:authority` per RFC 9113
+... rejected every request with `PROTOCOL_ERROR`"
+([1.32.1 release notes](https://github.com/istio/istio.io/blob/release-1.32/content/en/news/releases/1.32.x/announcing-1.32.1/index.md),
+line 78). Rejected: a CI matrix over 1.27/1.28 — each Istio install adds
+minutes per run, and those releases are out of support before most users
+adopt this; the claim is narrowed instead.
 
 - **The proxy.** istio/proxy 1.32.1 pins Envoy `ff15c477` (1.40.3-dev) and
   compiles in both extensions Ranger needs:
@@ -160,18 +169,57 @@ true`**, `grpc_service` naming Istio's cluster for the `ranger extproc`
    gateway's virtual host names: `typed_per_filter_config` enabling the
    filter with an `ExtProcPerRoute` that sets `x-ranger-route` (clients cannot
    forge it), and `request_headers_to_remove: [x-gateway-destination-endpoint]`.
-3. `CLUSTER` `MERGE` on `{service: <fqdn>, portNumber: <port>}`:
-   `load_balancing_policy` = OverrideHost reading only the metadata, round
-   robin as fallback. Istio's EDS cluster already lists every ready pod as
-   `podIP:targetPort`, which is exactly the task address the `kubernetes`
-   membership source registers, so OverrideHost always finds the owner in
-   the cluster.
+3. `CLUSTER` `MERGE_AND_REPLACE_LIST` on `{service: <fqdn>, portNumber:
+<port>}`: `load_balancing_policy` = OverrideHost reading only the
+   metadata, round robin as fallback. Istio's EDS cluster already lists
+   every ready pod as `podIP:targetPort`, which is exactly the task address
+   the `kubernetes` membership source registers, so OverrideHost always
+   finds the owner in the cluster.
 
 The filter is enabled per virtual host because the sidecar's port-80 route
 configuration is shared by every HTTP service on port 80 in the mesh:
 enabling it per listener would send every request to every port-80 service
 through `ranger extproc`. A per-target filter name keeps two targets on one
 port independent.
+
+**The cluster patch replaces the policy list** (review finding M5). EnvoyFilter
+`MERGE` is proto merge, which _appends_ to repeated fields: had Istio (or
+another EnvoyFilter) already set `load_balancing_policy`, OverrideHost would
+land second, and Envoy uses the first policy in the list it supports. Istio
+1.32 does not set the field on ordinary Service clusters (it does for its own
+InferencePool clusters, which are not targets), but the patch must not depend
+on that, so it uses `MERGE_AND_REPLACE_LIST` ("when merging list fields, this
+operation replaces the entire existing list", added in Istio 1.32,
+[change notes](https://github.com/istio/istio.io/blob/release-1.32/content/en/news/releases/1.32.x/announcing-1.32/change-notes/index.md)).
+`istio.clusterPatchOperation: MERGE` restores the append behavior for older,
+untested Istio releases. The e2e reads the client's cluster back from the
+proxy and requires OverrideHost to be the first and only policy.
+
+**A rejected cluster is worse than an unbalanced one** (M5). If the target's
+DestinationRule adds settings Envoy refuses beside `load_balancing_policy`
+(`consistentHash`, locality weights), the proxy NACKs the cluster update:
+running proxies keep their last good cluster, but a proxy that starts or
+restarts afterwards never receives the cluster at all, and requests to the
+target fail with 503 (`NC`, no cluster). Ranger cannot repair that from the
+patch (MERGE cannot delete fields), so the guide documents it with its
+symptoms (`istioctl proxy-status` showing the proxy's CDS out of sync, the
+`pilot_total_xds_rejects` metric, `NC` in access logs) and the chart's values
+say which DestinationRule settings conflict.
+
+**Wildcard virtual hosts need an authority condition** (M2). A gateway
+virtual host such as `*:80` (a Gateway API listener with no hostname, or an
+Istio `Gateway` with `hosts: ["*"]`) serves every host on the port, so
+enabling the filter there sends unrelated services' requests through
+extproc, and records their load against the target's job. The chart
+refuses a virtual host containing `*` unless the target's route has a
+`match.authority`, and extproc now applies a route's `match` even when Envoy
+names the route: a named route whose `match` does not hold is passthrough
+(`reason="no_route"`), records no load and names no destination. Before,
+`match` was only consulted when Envoy named no route; a route table that
+relied on a named route ignoring its own `match` changes behavior (noted in
+the CHANGELOG). Rejected: patching individual routes (`HTTP_ROUTE` matched
+by a VirtualService route name), which needs every user to name their routes
+and does not exist for Gateway API routes in a stable form.
 
 Alternatives, and why not:
 
@@ -216,8 +264,10 @@ Service. Two changes make Ranger fit:
   change Istio's processing mode (Istio owns that config).
 - **`ranger extproc` can run in another namespace** (`extproc.namespace`):
   the picker's Service must be in the pool's namespace, and an
-  `ExternalName` alias does not work (above). The route table needs a route
-  without `match` (Istio sends no `x-ranger-route`).
+  `ExternalName` alias does not work (above). Istio sends no
+  `x-ranger-route`, so the request's route is the first whose `match` holds
+  (a route without one matches everything), and since there is no target,
+  its `allowed_callers` are written by hand (the gateway's identity).
 
 The pool's `selector` and `targetPorts` and the job's Service must select the
 same pods and port, so Ranger's members are the pool's endpoints. Ranger
@@ -235,24 +285,96 @@ grows one).
 
 ## Decision 2 — security
 
+Revised after review of PR #25 (finding M1): the first version said the
+AuthorizationPolicy admits "only the proxies"; it admits **workloads**. A
+pod's application container and its sidecar share one SPIFFE identity, so
+any container in an admitted namespace can open ext_proc streams to extproc
+directly, through its own sidecar. What such a direct caller could do, and
+what bounds it now:
+
+| A direct caller in an admitted namespace could…               | Now                                                                                                                                        |
+| ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| name any route with `x-ranger-route`                          | only routes whose `allowed_callers` admit its identity (below); any other is refused with `PermissionDenied`                               |
+| learn which pod owns a key (`x-gateway-destination-endpoint`) | still, for routes it may use: it may already send those requests through its sidecar and read which pod answered. Not a secret by design.  |
+| add load to the `router` load source without a real request   | at most one unit per stream (one `request_headers` per stream, as Envoy sends); the rate is bounded by its stream rate, as real traffic is |
+| steer a request to a pod of its choice                        | never: OverrideHost reads only the `envoy.lb` metadata the proxy's own ext_proc call returns                                               |
+
 - **Mesh mTLS replaces extproc's own TLS.** With `istio.extprocSidecar`
   (default on) the chart labels the extproc pods
-  `sidecar.istio.io/inject: "true"`, so the ext_proc stream from every proxy
-  is Istio mTLS with SPIFFE identities on both sides. `extproc.tls` must
-  then stay off: the sidecar terminates mTLS and hands the stream to the
-  process in plaintext on the pod's loopback; app-level TLS on top would
-  make Istio treat the port as opaque TLS and break the HTTP/2 cluster.
-- **An AuthorizationPolicy admits only the proxies that need it**
-  (`istio.authorizationPolicy`, on by default with the sidecar): ALLOW on
-  port 9002 from the namespaces of the configured clients and gateways
-  (derived from `istio.targets`, or listed explicitly), plus the admin port
-  for whoever `adminFrom` names (everyone by default, as before). A
-  namespace source needs an mTLS identity, so plaintext callers outside the
-  mesh are refused too. Rejected: a PeerAuthentication `STRICT` for extproc
-  (the ALLOW policy already requires a peer identity, and STRICT is a mesh
-  operator's choice); NetworkPolicy alone (it cannot name workloads by
-  identity, and stays available as `extproc.networkPolicy` for clusters
-  without Istio's CNI guarantees).
+  `sidecar.istio.io/inject: "true"`, so every ext_proc stream is Istio mTLS
+  with SPIFFE identities on both sides. Inside the pod, the sidecar hands
+  the stream to extproc in plaintext over the pod's loopback interface, so
+  nothing outside the pod sees it. `extproc.tls` is refused whenever
+  `istio.enabled` has targets (finding M3): the rendered filters call
+  extproc through Istio's cluster, which for an `appProtocol: https` port
+  is opaque TCP that Envoy's gRPC client cannot speak HTTP/2 over. Making it
+  work would need a DestinationRule with `SIMPLE` TLS per caller namespace;
+  refusing is simpler and loses nothing (mesh mTLS is stronger).
+- **A PeerAuthentication makes the ext_proc port mTLS-only** (`STRICT` on
+  9002, `PERMISSIVE` on the admin port 9003 so a non-mesh Prometheus can
+  still scrape). Rendered whenever the sidecar is, independent of the
+  AuthorizationPolicy, because the caller identity below is only meaningful
+  on a connection that has one. Reversed from v1, which left `STRICT` to
+  the mesh operator: an AuthorizationPolicy disabled (or a `from` with no
+  identity) in a `PERMISSIVE` mesh re-opened the port to plaintext callers
+  (finding L2).
+- **An AuthorizationPolicy admits workloads in the listed namespaces**
+  (`istio.authorizationPolicy`, on by default): ALLOW on 9002 from the
+  namespaces of the targets' clients, and from each gateway's `principals`
+  when the gateway entry lists them (recommended: the ingress gateway's
+  service account, not all of `istio-system`), else its namespace; plus
+  `namespaces`/`from`. Coarse by design: it keeps everyone else out at the
+  sidecar. The fine-grained check is per route, in extproc.
+- **Routes are bound to caller identities** (`allowed_callers` on a route:
+  `namespaces` and/or `principals`). extproc learns the caller from a
+  configurable identity source (`--caller-identity`):
+  - `forwarded-client-cert`, behind its own Istio sidecar. The chart sets
+    the extproc pods' `proxy.istio.io/config` to
+    `proxyHeaders.forwardedClientCert: SANITIZE_SET`, so the sidecar
+    **replaces** any `x-forwarded-client-cert` a caller sent with exactly
+    one element describing the mTLS peer it verified, and removes it on a
+    non-mTLS connection (Envoy `applyForwardClientCertConfig`: "When
+    Sanitize is set, or the connection is not mutual TLS, remove the XFCC
+    header"). Istio's default for inbound sidecars is `APPEND_FORWARD`
+    ([proxy_headers.go](https://github.com/istio/istio/blob/1.32.1/pilot/pkg/networking/util/proxy_headers.go),
+    overridable per pod), which would append the peer to whatever the
+    caller sent. extproc therefore accepts only a header with **exactly one
+    element** in Envoy's text format and reads its `URI=` SPIFFE ID
+    (`spiffe://<trust domain>/ns/<ns>/sa/<sa>`); anything else (several
+    elements, JSON, no URI, not SPIFFE) is "no identity". So a forged
+    header is either replaced (SANITIZE_SET) or makes a second element and
+    is refused (APPEND_FORWARD); only an operator who overrides the pod's
+    proxy config to `FORWARD_ONLY`/`ALWAYS_FORWARD_ONLY` could defeat it,
+    which the chart's annotation prevents and the docs warn about.
+    Combined with `STRICT` on the port, every caller extproc sees has an
+    identity its sidecar verified.
+  - `tls-client-cert`, for plain Envoy with extproc's own mutual TLS: the
+    verified client certificate's URI SAN. Requires `--tls-client-ca`.
+  - `none` (default): routes with `allowed_callers` are a startup error,
+    since they cannot be enforced.
+
+  A route without `allowed_callers` admits any caller that reaches it (the
+  behavior before). The chart renders `allowed_callers` for each target's
+  route from the same client list that feeds the EnvoyFilters (sidecar
+  namespaces, gateway principals or namespaces); a target whose clients are
+  the root namespace (the whole mesh) is left unbound. A caller refused for
+  a route gets the stream ended with `PermissionDenied` and counts as
+  `reason="forbidden"`; with `failOpen` the proxy then balances the request
+  normally, so a misconfigured binding costs affinity, never availability.
+  Rejected: an API key or shared secret in `grpc_initial_metadata` (static
+  in every EnvoyFilter, readable by anyone who can read EnvoyFilters, and
+  no better than the mesh identity); distinguishing a sidecar from its own
+  application container (impossible: one identity).
+
+- **One decision per stream.** Envoy sends exactly one `request_headers`
+  per ext_proc stream (one stream per HTTP request). extproc now refuses a
+  second one with `InvalidArgument`, so a direct caller cannot record load
+  for many requests over one stream; its load is bounded by the streams it
+  opens, which `--max-concurrent-streams` bounds per connection and which
+  cost it the same as sending real requests. Rejected: a per-caller load
+  rate limit — any threshold that a busy gateway never hits lets a direct
+  caller add that much load anyway, and real requests through the sidecar
+  add the same load with no extproc involvement at all.
 - **Forged destinations steer nothing**, exactly as with plain Envoy: the
   cluster reads only the `envoy.lb` metadata, which clients cannot set; a
   client's `x-gateway-destination-endpoint` is overwritten or removed by
@@ -283,6 +405,10 @@ istio:
         - namespace: istio-system
           selector: { istio: ingressgateway }
           virtualHosts: ["cart.example.com:80"] # the gateway's Envoy virtual host names
+          principals:
+            [
+              cluster.local/ns/istio-system/sa/istio-ingressgateway-service-account,
+            ]
 ```
 
 Alternatives, and why not:
@@ -302,28 +428,51 @@ Alternatives, and why not:
 
 The chart refuses what cannot work: `istio.enabled` without
 `extproc.enabled`, a target without `service`/`namespace`/`port`, a target
-whose `route` is not in a map-form `extproc.routes`, `extprocSidecar`
-together with `extproc.tls`, and an AuthorizationPolicy with no derivable
-source.
+whose `route` is not in `extproc.routes`, `extproc.tls` together with any
+target (M3), a wildcard virtual host without a route `match.authority` (M2),
+two targets whose resource names collide after truncation (L6), and an
+AuthorizationPolicy with no derivable source.
+
+**extproc's objects carry a `namespace:` only when `extproc.namespace` moves
+them** (M6). Writing the release namespace explicitly broke
+`helm template | kubectl apply -n <ns>`; a render test compares the extproc
+objects against the release before this change.
+
+**The route table is the user's, with `allowed_callers` added.** When there
+are targets, the chart reads `extproc.routes` (a map, or a string parsed with
+`fromYaml`), checks each target's route exists (and M2's `match.authority`),
+adds `allowed_callers` to each target's route unless the route sets its own,
+and renders the table with `toYaml`; without targets a string is used
+verbatim, as before.
 
 ## Testing
 
-- Render tests (`charts/ranger/tests`): the EnvoyFilters' three patches,
-  names, namespaces, the extproc cluster and `authority`, gateway selection,
-  the AuthorizationPolicy's derived and explicit sources, the sidecar label,
-  `extproc.namespace`, and every refusal.
-- Unit: `ranger extproc` echoes `FULL_DUPLEX_STREAMED` chunks with their
-  `end_of_stream`, and keeps answering other modes with an empty response.
+- Render tests (`charts/ranger/tests`): the EnvoyFilters' three patches
+  decoded into Envoy's protos (the cluster patch's operation and OverrideHost
+  as the only policy), names, namespaces, the extproc cluster and
+  `authority`, gateway selection, the AuthorizationPolicy's derived and
+  explicit sources (gateway principals), the PeerAuthentication, the sidecar
+  label and proxy config, the rendered `allowed_callers`, `extproc.namespace`,
+  equivalence with the previous release's extproc objects, and every refusal.
+- Unit: `FULL_DUPLEX_STREAMED` chunks are echoed with their `end_of_stream`
+  (also when trailers end the body), other modes get an empty response; XFCC
+  parsing (one element only, SPIFFE URI, quoting, forged and multi-element
+  headers); route binding by namespace and principal for both identity
+  sources; a second `request_headers` on a stream is refused; a named route's
+  `match` applies.
 - e2e (`scripts/test-istio-k3d.sh`, k3d + Istio 1.32.1 + Gateway API +
   inference CRDs): an unmodified backend with sidecars behind a ClusterIP
   Service, a mesh client, the classic ingress gateway and a Gateway API
   gateway with an InferencePool. Asserts every key lands on its owner on all
   three paths (owners read from Ranger's assignment), a request body
-  survives the InferencePool's streamed mode, deleting a pod moves its keys,
-  a forged destination is ignored, a mesh workload outside the allowed
-  namespaces is refused by the AuthorizationPolicy, and with `ranger
-extproc` scaled to zero requests still succeed (fail open) without a
-  forged header pinning them.
+  survives the InferencePool's streamed mode, OverrideHost is the client
+  cluster's only policy, deleting a pod moves its keys, a forged destination
+  is ignored; a mesh workload outside the admitted namespaces is refused by
+  the AuthorizationPolicy, a pod outside the mesh is refused by `STRICT`, and
+  a workload admitted by the AuthorizationPolicy but not a caller of the
+  route is refused by extproc even with a forged `x-forwarded-client-cert`;
+  and with `ranger extproc` scaled to zero requests still succeed (fail
+  open) without a forged header pinning them.
 
 ## Not in v1
 
