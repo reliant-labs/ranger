@@ -19,9 +19,11 @@ import (
 	extprocfilterv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/ext_proc/v3"
 	extprocv3 "github.com/envoyproxy/go-control-plane/envoy/service/ext_proc/v3"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
 
 	"github.com/reliant-labs/ranger/pkg/keyspace"
@@ -61,6 +63,12 @@ func newHarness(t *testing.T) *harness {
 // options.
 func newHarnessWith(t *testing.T, routes string, opts ...rangertest.Option) *harness {
 	t.Helper()
+	return newHarnessIdentity(t, routes, CallerIdentityNone, opts...)
+}
+
+// newHarnessIdentity is newHarnessWith with a caller identity source.
+func newHarnessIdentity(t *testing.T, routes string, identity CallerIdentity, opts ...rangertest.Option) *harness {
+	t.Helper()
 	fake := rangertest.New(t, opts...)
 	f, err := ParseFile([]byte(routes))
 	if err != nil {
@@ -73,7 +81,8 @@ func newHarnessWith(t *testing.T, routes string, opts ...rangertest.Option) *har
 			cfg.ReportInterval = 50 * time.Millisecond // report load quickly
 			return routing.New(cfg)
 		},
-		CheckJob: func(context.Context, string, string) error { return nil }, // the fake has no JobsService
+		CheckJob:       func(context.Context, string, string) error { return nil }, // the fake has no JobsService
+		CallerIdentity: identity,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -376,6 +385,148 @@ func TestProcessFullDuplexStreamedBody(t *testing.T) {
 	_ = st.CloseSend()
 }
 
+// TestFullDuplexBodyEndedByTrailers: when trailers end the body, the last
+// chunk arrives without end_of_stream and the trailers follow; each is
+// answered in kind (the chunk echoed as it came, the trailers acknowledged).
+func TestFullDuplexBodyEndedByTrailers(t *testing.T) {
+	h := newHarness(t)
+	h.fake.Publish(ipAssignment(1, "10.0.0.1:80"))
+	h.waitReady(t)
+	st, err := h.client.Process(testCtx(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := headersReq(":path", "/kv/k1", ":method", "POST", "content-type", "application/grpc")
+	first.GetRequestHeaders().EndOfStream = false
+	first.ProtocolConfig = &extprocv3.ProtocolConfiguration{RequestBodyMode: extprocfilterv3.ProcessingMode_FULL_DUPLEX_STREAMED}
+	for _, req := range []*extprocv3.ProcessingRequest{
+		first,
+		{Request: &extprocv3.ProcessingRequest_RequestBody{RequestBody: &extprocv3.HttpBody{Body: []byte("frame")}}},
+		{Request: &extprocv3.ProcessingRequest_RequestTrailers{RequestTrailers: &extprocv3.HttpTrailers{}}},
+	} {
+		if err := st.Send(req); err != nil {
+			t.Fatal(err)
+		}
+		resp, err := st.Recv()
+		if err != nil {
+			t.Fatalf("%T: %v", req.GetRequest(), err)
+		}
+		switch req.GetRequest().(type) {
+		case *extprocv3.ProcessingRequest_RequestBody:
+			sr := resp.GetRequestBody().GetResponse().GetBodyMutation().GetStreamedResponse()
+			if sr == nil || string(sr.GetBody()) != "frame" || sr.GetEndOfStream() {
+				t.Fatalf("chunk answered with %v, want it echoed without end_of_stream", resp)
+			}
+		case *extprocv3.ProcessingRequest_RequestTrailers:
+			if resp.GetRequestTrailers() == nil {
+				t.Fatalf("trailers answered with %v", resp)
+			}
+		}
+	}
+	_ = st.CloseSend()
+}
+
+// TestOneDecisionPerStream: Envoy sends one request_headers per stream. A
+// second is refused before it is decided, so a direct caller cannot record
+// load for many requests over one stream.
+func TestOneDecisionPerStream(t *testing.T) {
+	h := newHarness(t)
+	h.fake.Publish(ipAssignment(1, "10.0.0.1:80"))
+	h.waitReady(t)
+	st, err := h.client.Process(testCtx(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Send(headersReq(":path", "/kv/k1")); err != nil {
+		t.Fatal(err)
+	}
+	if resp, err := st.Recv(); err != nil || destOf(resp) == "" {
+		t.Fatalf("first request_headers: %v, %v", resp, err)
+	}
+	if err := st.Send(headersReq(":path", "/kv/k2")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Recv(); status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("second request_headers on one stream: %v, want InvalidArgument", err)
+	}
+}
+
+const boundRoutes = `
+jobs: [{name: test/job}]
+routes:
+  - name: bound
+    job: test/job
+    key: [{path_segment: 1}]
+    allowed_callers: {namespaces: [shop], principals: [cluster.local/ns/istio-system/sa/ingress]}
+  - name: open
+    job: test/job
+    match: {path_prefix: /open/}
+    key: [{path_segment: 1}]
+`
+
+// TestRouteCallerBinding drives streams the way Istio's sidecars do, with
+// the caller in x-forwarded-client-cert: a caller the route does not admit
+// gets PermissionDenied, whatever header it forges.
+func TestRouteCallerBinding(t *testing.T) {
+	h := newHarnessIdentity(t, boundRoutes, CallerIdentityForwardedClientCert)
+	h.fake.Publish(ipAssignment(1, "10.0.0.1:80"))
+	h.waitReady(t)
+	xfcc := func(uri string) string {
+		return "By=spiffe://cluster.local/ns/ranger/sa/extproc;Hash=1;Subject=\"\";URI=" + uri
+	}
+	for _, tc := range []struct {
+		name, route, path string
+		xfcc              []string
+		want              codes.Code
+	}{
+		{"admitted namespace", "bound", "/kv/k1", []string{xfcc("spiffe://cluster.local/ns/shop/sa/client")}, codes.OK},
+		{"admitted principal", "bound", "/kv/k1", []string{xfcc("spiffe://cluster.local/ns/istio-system/sa/ingress")}, codes.OK},
+		{"other principal in its namespace", "bound", "/kv/k1", []string{xfcc("spiffe://cluster.local/ns/istio-system/sa/other")}, codes.PermissionDenied},
+		{"other namespace", "bound", "/kv/k1", []string{xfcc("spiffe://cluster.local/ns/other/sa/default")}, codes.PermissionDenied},
+		// APPEND_FORWARD after a forged header: two elements, refused.
+		{"forged then appended", "bound", "/kv/k1", []string{"URI=spiffe://cluster.local/ns/shop/sa/client," + xfcc("spiffe://cluster.local/ns/other/sa/default")}, codes.PermissionDenied},
+		{"no identity", "bound", "/kv/k1", nil, codes.PermissionDenied},
+		{"selected by match, still bound", "", "/kv/k1", []string{xfcc("spiffe://cluster.local/ns/other/sa/default")}, codes.PermissionDenied},
+		{"unbound route admits anyone", "open", "/open/k1", nil, codes.OK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := testCtx(t)
+			if tc.route != "" {
+				ctx = metadata.AppendToOutgoingContext(ctx, RouteMetadata, tc.route)
+			}
+			for _, v := range tc.xfcc {
+				ctx = metadata.AppendToOutgoingContext(ctx, ForwardedClientCertHeader, v)
+			}
+			st, err := h.client.Process(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := st.Send(headersReq(":path", tc.path)); err != nil {
+				t.Fatal(err)
+			}
+			resp, err := st.Recv()
+			if status.Code(err) != tc.want {
+				t.Fatalf("got %v, %v; want %v", resp, err, tc.want)
+			}
+			if tc.want == codes.OK && destOf(resp) != "10.0.0.1:80" {
+				t.Fatalf("admitted caller not routed: %v", resp)
+			}
+		})
+	}
+}
+
+// TestBoundRoutesNeedAnIdentitySource: allowed_callers that nothing can
+// enforce fail startup instead of admitting everyone.
+func TestBoundRoutesNeedAnIdentitySource(t *testing.T) {
+	f, err := ParseFile([]byte(boundRoutes))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := New(Options{Routes: f}); err == nil || !strings.Contains(err.Error(), "allowed_callers") {
+		t.Fatalf("New = %v, want a refusal naming allowed_callers", err)
+	}
+}
+
 func TestAdminHandler(t *testing.T) {
 	h := newHarness(t)
 	ts := httptest.NewServer(h.srv.adminHandler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -492,10 +643,10 @@ routes:
 	if w := srv.waiting(); len(w) != 1 || w[0] != "test/stuck" {
 		t.Fatalf("waiting = %v, want [test/stuck]", w)
 	}
-	if d := srv.proc.decide("", hdrs(":path", "/kv/k1"), nil); d.outcome != outcomeRouted || d.dest != "10.0.0.1:80" {
+	if d := srv.proc.decide("", hdrs(":path", "/kv/k1"), nil, caller{}, false); d.outcome != outcomeRouted || d.dest != "10.0.0.1:80" {
 		t.Fatalf("healthy job's route = %+v, want routed", d)
 	}
-	if d := srv.proc.decide("", hdrs(":path", "/st/k1"), nil); d.outcome != outcomeFallback || d.reason != reasonNoAssignment {
+	if d := srv.proc.decide("", hdrs(":path", "/st/k1"), nil, caller{}, false); d.outcome != outcomeFallback || d.reason != reasonNoAssignment {
 		t.Fatalf("stuck job's route = %+v, want a fallback", d)
 	}
 	ts := httptest.NewServer(srv.adminHandler(nil, false))
@@ -664,7 +815,7 @@ func TestReadyWaitsForFirstResolve(t *testing.T) {
 	if err := srv.Ready(testCtx(t)); err != nil {
 		t.Fatalf("never ready after the resolution pass: %v", err)
 	}
-	if d := srv.proc.decide("", hdrs(":path", "/kv/k1"), nil); d.dest != "10.9.0.1:9000" {
+	if d := srv.proc.decide("", hdrs(":path", "/kv/k1"), nil, caller{}, false); d.dest != "10.9.0.1:9000" {
 		t.Fatalf("first decision after ready = %+v, want the resolved address", d)
 	}
 }

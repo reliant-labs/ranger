@@ -65,8 +65,16 @@ its key. The API key comes from RANGER_API_KEY only. See docs/envoy.md.`,
 				defer func() { _ = flush(context.Background()) }()
 			}
 
+			identity, err := extproc.ParseCallerIdentity(cfg.GetCallerIdentity())
+			if err != nil {
+				return err
+			}
+			if identity == extproc.CallerIdentityTLSClientCert && cfg.GetTlsClientCaPath() == "" {
+				return errors.New("extproc: --caller-identity tls-client-cert needs --tls-client-ca: only a verified client certificate identifies the caller")
+			}
 			srv, err := extproc.New(extproc.Options{
-				Routes: routes,
+				CallerIdentity: identity,
+				Routes:         routes,
 				Ranger: rangerclient.Config{
 					Target: cfg.GetRangerUrl(),
 					APIKey: cfg.GetApiKey(),

@@ -106,7 +106,7 @@ func TestDecideOrdersAndFiltersReplicaStates(t *testing.T) {
 	for _, r := range fx.proc.routes {
 		r.job.router = fixedRouter{rt}
 	}
-	d := fx.proc.decide("multi", hdrs(":path", "/multi/k"), nil)
+	d := fx.proc.decide("multi", hdrs(":path", "/multi/k"), nil, caller{}, false)
 	if want := "10.0.0.1:80,10.0.0.2:80,10.0.0.3:80"; d.outcome != outcomeRouted || d.dest != want {
 		t.Fatalf("decide = {outcome %d dest %q}, want dest %q (ACTIVE, then PENDING, no REVOKING)", d.outcome, d.dest, want)
 	}

@@ -112,6 +112,10 @@ type Options struct {
 	NewRouter func(cfg routing.Config) (Router, error)
 	// Lookup resolves host names. Nil uses the system resolver.
 	Lookup lookupFunc
+	// CallerIdentity is where the caller of each stream is learned, to
+	// enforce routes' allowed_callers. Empty means CallerIdentityNone, with
+	// which a route that sets allowed_callers is refused.
+	CallerIdentity CallerIdentity
 }
 
 // Server is the Envoy ext_proc endpoint picker: the
@@ -123,6 +127,7 @@ type Server struct {
 	extprocv3.UnimplementedExternalProcessorServer
 
 	log      *slog.Logger
+	identity CallerIdentity
 	jobs     []*job
 	routers  []Router
 	proc     *processor
@@ -149,6 +154,17 @@ func New(opts Options) (*Server, error) {
 	if err := opts.Routes.Validate(); err != nil {
 		return nil, fmt.Errorf("extproc: %w", err)
 	}
+	identity, err := ParseCallerIdentity(string(opts.CallerIdentity))
+	if err != nil {
+		return nil, fmt.Errorf("extproc: %w", err)
+	}
+	if identity == CallerIdentityNone {
+		for _, rc := range opts.Routes.Routes {
+			if rc.AllowedCallers != nil {
+				return nil, fmt.Errorf("extproc: route %q sets allowed_callers, but no caller identity source is configured (--caller-identity), so it could not be enforced", rc.Name)
+			}
+		}
+	}
 	log := opts.Logger
 	if log == nil {
 		log = slog.Default()
@@ -162,6 +178,7 @@ func New(opts Options) (*Server, error) {
 	}
 	s := &Server{
 		log:          log,
+		identity:     identity,
 		health:       health.NewServer(),
 		readyTimeout: opts.ReadyTimeout,
 		checkJob:     opts.CheckJob,
@@ -393,6 +410,8 @@ func (s *Server) Process(stream extprocv3.ExternalProcessor_ProcessServer) error
 			routeName = v[0]
 		}
 	}
+	who, known := s.identity.identify(ctx)
+	decided := false
 	// Body send modes, from the protocol_config Envoy puts on the stream's
 	// first message (absent from older Envoys, which then use no
 	// streamed mode we must echo).
@@ -407,13 +426,22 @@ func (s *Server) Process(stream extprocv3.ExternalProcessor_ProcessServer) error
 		}
 		if first {
 			pc := req.GetProtocolConfig()
-			streamedRequestBody = pc.GetRequestBodyMode() == extprocfilterv3.ProcessingMode_FULL_DUPLEX_STREAMED
-			streamedResponseBody = pc.GetResponseBodyMode() == extprocfilterv3.ProcessingMode_FULL_DUPLEX_STREAMED
+			streamedRequestBody = streamedMode(pc.GetRequestBodyMode())
+			streamedResponseBody = streamedMode(pc.GetResponseBodyMode())
 		}
 		var resp *extprocv3.ProcessingResponse
 		switch r := req.GetRequest().(type) {
 		case *extprocv3.ProcessingRequest_RequestHeaders:
-			resp = s.proc.handleHeaders(ctx, routeName, r.RequestHeaders, req.GetMetadataContext())
+			// Envoy sends one request_headers per stream (a stream is one
+			// HTTP request). A second is not Envoy, and would let a direct
+			// caller record load for many requests on one stream.
+			if decided {
+				return status.Error(codes.InvalidArgument, "extproc: one request_headers per stream")
+			}
+			decided = true
+			if resp = s.proc.handleHeaders(ctx, routeName, r.RequestHeaders, req.GetMetadataContext(), who, known); resp == nil {
+				return status.Error(codes.PermissionDenied, "extproc: the caller may not use this route")
+			}
 		case *extprocv3.ProcessingRequest_RequestBody:
 			resp = &extprocv3.ProcessingResponse{Response: &extprocv3.ProcessingResponse_RequestBody{RequestBody: bodyResponse(r.RequestBody, streamedRequestBody)}}
 		case *extprocv3.ProcessingRequest_RequestTrailers:
@@ -452,9 +480,25 @@ func bodyResponse(b *extprocv3.HttpBody, streamed bool) *extprocv3.BodyResponse 
 	}
 	return &extprocv3.BodyResponse{Response: &extprocv3.CommonResponse{
 		BodyMutation: &extprocv3.BodyMutation{Mutation: &extprocv3.BodyMutation_StreamedResponse{
-			StreamedResponse: &extprocv3.StreamedBodyResponse{Body: b.GetBody(), EndOfStream: b.GetEndOfStream()},
+			StreamedResponse: &extprocv3.StreamedBodyResponse{
+				Body: b.GetBody(), EndOfStream: b.GetEndOfStream(),
+				EndOfStreamWithoutMessage: b.GetEndOfStreamWithoutMessage(),
+			},
 		}},
 	}}
+}
+
+// streamedMode reports whether a body send mode expects every body message
+// answered with a streamed_response: FULL_DUPLEX_STREAMED, and GRPC (one
+// de-framed gRPC message per body message; still not implemented in Envoy
+// 1.40, but it has the same contract, so a message echoed one for one,
+// including a half-close without a message, is correct when it arrives).
+// In every other mode an empty BodyResponse means "continue unchanged".
+// When trailers end the body, the last chunk arrives without end_of_stream
+// and the trailers message follows; echoing the chunk as it came is right
+// there too.
+func streamedMode(m extprocfilterv3.ProcessingMode_BodySendMode) bool {
+	return m == extprocfilterv3.ProcessingMode_FULL_DUPLEX_STREAMED || m == extprocfilterv3.ProcessingMode_GRPC
 }
 
 // Listeners are where Run serves.

@@ -126,7 +126,7 @@ func BenchmarkDecide(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; b.Loop(); i++ {
-		if d := srv.proc.decide("", reqs[i%len(reqs)], nil); d.outcome != outcomeRouted {
+		if d := srv.proc.decide("", reqs[i%len(reqs)], nil, caller{}, false); d.outcome != outcomeRouted {
 			b.Fatalf("not routed: %+v", d)
 		}
 	}
@@ -146,7 +146,7 @@ func BenchmarkHandleHeaders(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; b.Loop(); i++ {
 		t0 := time.Now()
-		if resp := srv.proc.handleHeaders(ctx, "", reqs[i%len(reqs)], nil); resp.GetRequestHeaders() == nil {
+		if resp := srv.proc.handleHeaders(ctx, "", reqs[i%len(reqs)], nil, caller{}, false); resp.GetRequestHeaders() == nil {
 			b.Fatal("not routed")
 		}
 		if len(lat) < cap(lat) {

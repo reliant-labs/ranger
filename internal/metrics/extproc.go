@@ -34,7 +34,7 @@ const (
 )
 
 // ExtprocReasons is every reason a request was not simply routed.
-var ExtprocReasons = []string{"none", "missing_key", "no_assignment", "unresolvable", "subset", "empty_subset", "no_route", "unknown_route"}
+var ExtprocReasons = []string{"none", "missing_key", "no_assignment", "unresolvable", "subset", "empty_subset", "no_route", "unknown_route", "forbidden"}
 
 var (
 	extprocRequestsSpec = metrics.Spec{
