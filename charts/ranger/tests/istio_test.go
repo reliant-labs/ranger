@@ -50,6 +50,11 @@ istio:
 // output and error.
 func helmIstio(t *testing.T, values string, args ...string) ([]byte, error) {
 	t.Helper()
+	return helmIstioRelease(t, "t", values, args...)
+}
+
+func helmIstioRelease(t *testing.T, release, values string, args ...string) ([]byte, error) {
+	t.Helper()
 	if _, err := exec.LookPath("helm"); err != nil {
 		t.Skip("helm is not installed")
 	}
@@ -57,7 +62,7 @@ func helmIstio(t *testing.T, values string, args ...string) ([]byte, error) {
 	if err := os.WriteFile(f, []byte(values), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	return exec.CommandContext(context.Background(), "helm", append([]string{"template", "t", "..", "-f", f}, args...)...).CombinedOutput()
+	return exec.CommandContext(context.Background(), "helm", append([]string{"template", release, "..", "-f", f}, args...)...).CombinedOutput()
 }
 
 func mustHelmIstio(t *testing.T, values string, args ...string) []byte {
@@ -204,6 +209,10 @@ func checkPatches(t *testing.T, ef map[string]any, context string, listenerPort 
 	cp := ps["CLUSTER"][0]
 	if at(cp, "match", "cluster", "service") != "cart.shop.svc.cluster.local" || at(cp, "match", "cluster", "portNumber") != float64(80) {
 		t.Errorf("cluster match = %v, want cart.shop.svc.cluster.local:80", at(cp, "match", "cluster"))
+	}
+	// Replace any list already there: OverrideHost must be the first policy.
+	if op := at(cp, "patch", "operation"); op != "MERGE_AND_REPLACE_LIST" {
+		t.Errorf("cluster patch operation = %v, want MERGE_AND_REPLACE_LIST", op)
 	}
 	var c clusterv3.Cluster
 	decode(t, at(cp, "patch", "value"), &c, false)
@@ -415,15 +424,23 @@ func TestIstioOptions(t *testing.T) {
 		t.Errorf("explicit from = %v", from)
 	}
 
-	// Without the sidecar: no injection label and no AuthorizationPolicy,
-	// so extproc's own TLS is allowed.
-	out = mustHelmIstio(t, istioValues, "--set", "istio.extprocSidecar=false", "--set", "istio.authorizationPolicy.enabled=false",
-		"--set", "extproc.tls.existingSecret=tls")
+	// Without the sidecar: no injection label, no proxy config, no caller
+	// identity, no PeerAuthentication, no AuthorizationPolicy, and routes
+	// stay unbound (nothing could tell callers apart).
+	out = mustHelmIstio(t, istioValues, "--set", "istio.extprocSidecar=false", "--set", "istio.authorizationPolicy.enabled=false")
 	if _, ok := extprocPodLabels(t, out)["sidecar.istio.io/inject"]; ok {
 		t.Error("extproc labelled for injection with extprocSidecar=false")
 	}
-	if got := docs(t, out, "AuthorizationPolicy"); len(got) != 0 {
-		t.Error("AuthorizationPolicy rendered while disabled")
+	for _, kind := range []string{"AuthorizationPolicy", "PeerAuthentication"} {
+		if got := docs(t, out, kind); len(got) != 0 {
+			t.Errorf("%s rendered without the sidecar", kind)
+		}
+	}
+	if _, ok := extprocEnv(t, out)["RANGER_EXTPROC_CALLER_IDENTITY"]; ok {
+		t.Error("caller identity configured without the sidecar")
+	}
+	if rc := renderedRoute(t, out, "cart"); rc.AllowedCallers != nil {
+		t.Errorf("route bound without the sidecar: %+v", rc.AllowedCallers)
 	}
 
 	// InferencePool only: no targets, the gateway's namespace admitted.
@@ -442,10 +459,18 @@ func TestIstioRejections(t *testing.T) {
 	}{
 		{"no extproc", []string{"--set", "extproc.enabled=false"}, "istio.enabled needs extproc.enabled"},
 		{"missing port", []string{"--set-json", `istio.targets=[{"name":"cart","service":"cart","namespace":"shop"}]`}, "needs service, namespace and port"},
-		{"bad name", []string{"--set", "istio.targets[0].name=Cart_1"}, "must be a DNS label"},
+		{"bad name", []string{"--set", "istio.targets[0].name=Cart_1", "--set", "istio.targets[0].route=cart"}, "must be a DNS label"},
 		{"long name", []string{"--set", "istio.targets[0].name=" + strings.Repeat("a", 31), "--set", "istio.targets[0].route=cart"}, "longer than 30"},
 		{"unknown route", []string{"--set", "istio.targets[0].route=nope"}, `names route "nope", which extproc.routes does not define`},
 		{"sidecar and tls", []string{"--set", "extproc.tls.existingSecret=tls"}, "mutually exclusive"},
+		// The filters call extproc through Istio's cluster, opaque TCP for
+		// a TLS port: refused with targets even without the sidecar.
+		{"targets and tls", []string{"--set", "extproc.tls.existingSecret=tls", "--set", "istio.extprocSidecar=false", "--set", "istio.authorizationPolicy.enabled=false"}, "istio.targets and extproc.tls are mutually exclusive"},
+		{"wildcard virtual host", []string{"--set-json", `istio.targets[0].gateways[0].virtualHosts=["*:80"]`}, `virtual host "*:80" is a wildcard`},
+		{"wildcard authority", []string{"--set-json", `istio.targets[0].gateways[0].virtualHosts=["*:80"]`,
+			"--set-json", `extproc.routes.routes[0].match={"authority":"*.example.com"}`}, "is a wildcard"},
+		{"cluster patch operation", []string{"--set", "istio.clusterPatchOperation=REPLACE"}, "must be MERGE_AND_REPLACE_LIST"},
+
 		{"policy without sidecar", []string{"--set", "istio.extprocSidecar=false"}, "needs istio.extprocSidecar"},
 		{"policy admits no one", []string{"--set-json", "istio.targets=[]"}, "admits no one"},
 		{"gateway without virtual hosts", []string{"--set-json", `istio.targets[0].gateways=[{"namespace":"istio-system","selector":{"istio":"ingressgateway"}}]`}, "needs namespace, selector and virtualHosts"},
@@ -457,5 +482,170 @@ func TestIstioRejections(t *testing.T) {
 				t.Fatalf("rendered (err %v), want a failure containing %q:\n%s", err, tc.want, out)
 			}
 		})
+	}
+}
+
+// extprocEnv returns the extproc container's literal environment.
+func extprocEnv(t *testing.T, rendered []byte) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	c := at(extprocObject(t, rendered, "Deployment"), "spec", "template", "spec").(map[string]any)["containers"].([]any)[0].(map[string]any)
+	for _, e := range c["env"].([]any) {
+		m := e.(map[string]any)
+		v, _ := m["value"].(string)
+		out[m["name"].(string)] = v
+	}
+	return out
+}
+
+// renderedRoute parses the route table extproc will load, as extproc does,
+// and returns one route.
+func renderedRoute(t *testing.T, rendered []byte, name string) extproc.RouteConfig {
+	t.Helper()
+	cm := extprocObject(t, rendered, "ConfigMap")
+	f, err := extproc.ParseFile([]byte(at(cm, "data").(map[string]any)["routes.yaml"].(string)))
+	if err != nil {
+		t.Fatalf("rendered route table does not load: %v", err)
+	}
+	for _, r := range f.Routes {
+		if r.Name == name {
+			return r
+		}
+	}
+	t.Fatalf("no route %q in the rendered table", name)
+	return extproc.RouteConfig{}
+}
+
+// TestIstioCallerIdentity: with the sidecar, extproc reads callers from the
+// sidecar's x-forwarded-client-cert, the sidecar is set to SANITIZE_SET, the
+// ext_proc port is mTLS-only, and each target's route is bound to its
+// clients (review finding M1).
+func TestIstioCallerIdentity(t *testing.T) {
+	out := mustHelmIstio(t, istioValues)
+	if got := extprocEnv(t, out)["RANGER_EXTPROC_CALLER_IDENTITY"]; got != "forwarded-client-cert" {
+		t.Errorf("RANGER_EXTPROC_CALLER_IDENTITY = %q", got)
+	}
+	ann := at(extprocObject(t, out, "Deployment"), "spec", "template", "metadata", "annotations").(map[string]any)
+	var pc struct {
+		ProxyHeaders struct {
+			ForwardedClientCert string `json:"forwardedClientCert"`
+		} `json:"proxyHeaders"`
+	}
+	if err := json.Unmarshal([]byte(ann["proxy.istio.io/config"].(string)), &pc); err != nil || pc.ProxyHeaders.ForwardedClientCert != "SANITIZE_SET" {
+		t.Errorf("proxy.istio.io/config = %v (%v), want forwardedClientCert SANITIZE_SET", ann["proxy.istio.io/config"], err)
+	}
+	pas := docs(t, out, "PeerAuthentication")
+	if len(pas) != 1 || at(pas[0], "spec", "mtls", "mode") != "STRICT" ||
+		at(pas[0], "spec", "portLevelMtls").(map[string]any)["9003"].(map[string]any)["mode"] != "PERMISSIVE" ||
+		at(pas[0], "spec", "selector", "matchLabels", "app.kubernetes.io/component") != "extproc" {
+		t.Fatalf("PeerAuthentication = %v, want STRICT on extproc with the admin port PERMISSIVE", pas)
+	}
+	rc := renderedRoute(t, out, "cart")
+	if rc.AllowedCallers == nil || !slices.Equal(rc.AllowedCallers.Namespaces, []string{"shop", "web", "istio-system"}) || len(rc.AllowedCallers.Principals) != 0 {
+		t.Errorf("allowed_callers = %+v, want the clients' and the gateway's namespaces", rc.AllowedCallers)
+	}
+
+	// Gateway principals narrow both the policy and the route; a route's own
+	// allowed_callers win; the root namespace leaves the route unbound.
+	const gw = "cluster.local/ns/istio-system/sa/istio-ingressgateway-service-account"
+	out = mustHelmIstio(t, istioValues, "--set-json", `istio.targets[0].gateways[0].principals=["spiffe://`+gw+`"]`)
+	rc = renderedRoute(t, out, "cart")
+	if !slices.Equal(rc.AllowedCallers.Namespaces, []string{"shop", "web"}) || !slices.Equal(rc.AllowedCallers.Principals, []string{gw}) {
+		t.Errorf("allowed_callers = %+v, want the sidecar namespaces and the gateway principal", rc.AllowedCallers)
+	}
+	from, _ := grpcRule(t, authorizationPolicy(t, out))
+	if len(from) != 2 || !slices.Equal(toStrings(at(from[0].(map[string]any), "source", "namespaces")), []string{"shop", "web"}) ||
+		!slices.Equal(toStrings(at(from[1].(map[string]any), "source", "principals")), []string{gw}) {
+		t.Errorf("ext_proc port admits %v, want shop and web, and the gateway's principal (not istio-system)", from)
+	}
+	out = mustHelmIstio(t, istioValues, "--set-json", `extproc.routes.routes[0].allowed_callers={"namespaces":["mine"]}`)
+	if rc := renderedRoute(t, out, "cart"); !slices.Equal(rc.AllowedCallers.Namespaces, []string{"mine"}) {
+		t.Errorf("a route's own allowed_callers were replaced: %+v", rc.AllowedCallers)
+	}
+	out = mustHelmIstio(t, istioValues, "--set-json", `istio.targets[0].sidecars={"namespaces":["istio-system"]}`)
+	if rc := renderedRoute(t, out, "cart"); rc.AllowedCallers != nil {
+		t.Errorf("a mesh-wide target's route was bound: %+v", rc.AllowedCallers)
+	}
+
+	// A route table given as a file (a string) is bound the same way.
+	f := filepath.Join(t.TempDir(), "routes.yaml")
+	if err := os.WriteFile(f, []byte("# comment\njobs: [{name: default/cart}]\nroutes:\n  - name: cart\n    job: default/cart\n    key: [{header: x-cart-key}]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out = mustHelmIstio(t, istioValues, "--set-file", "extproc.routes="+f)
+	if rc := renderedRoute(t, out, "cart"); rc.AllowedCallers == nil || !slices.Contains(rc.AllowedCallers.Namespaces, "shop") {
+		t.Errorf("string route table not bound: %+v", rc.AllowedCallers)
+	}
+}
+
+// TestIstioWildcardVirtualHost: a wildcard virtual host is accepted only
+// with the route's match.authority, which extproc applies to named routes
+// (review finding M2).
+func TestIstioWildcardVirtualHost(t *testing.T) {
+	out := mustHelmIstio(t, istioValues, "--set-json", `istio.targets[0].gateways[0].virtualHosts=["*:80"]`,
+		"--set-json", `extproc.routes.routes[0].match={"authority":"cart.example.com"}`)
+	if rc := renderedRoute(t, out, "cart"); rc.Match == nil || rc.Match.Authority != "cart.example.com" {
+		t.Errorf("route match = %+v", rc.Match)
+	}
+	checkPatches(t, envoyFilters(t, out)["istio-system/t-ranger-cart-gw0"], "GATEWAY", nil, []string{"*:80"},
+		"outbound|9002||t-ranger-extproc.default.svc.cluster.local", "t-ranger-extproc.default.svc.cluster.local")
+}
+
+func TestIstioClusterPatchMerge(t *testing.T) {
+	out := mustHelmIstio(t, istioValues, "--set", "istio.clusterPatchOperation=MERGE")
+	for _, p := range patches(t, envoyFilters(t, out)["shop/t-ranger-cart"])["CLUSTER"] {
+		if at(p, "patch", "operation") != "MERGE" {
+			t.Errorf("cluster patch operation = %v, want MERGE", at(p, "patch", "operation"))
+		}
+	}
+}
+
+// TestIstioNamesCollide: two targets whose EnvoyFilter names are equal once
+// truncated to 63 characters are refused, not silently merged (L6).
+func TestIstioNamesCollide(t *testing.T) {
+	out, err := helmIstioRelease(t, strings.Repeat("r", 50), istioValues, "--set-json",
+		`istio.targets=[{"name":"abcdefgh1","route":"cart","service":"cart","namespace":"shop","port":80},{"name":"abcdefgh2","route":"cart","service":"cart","namespace":"shop","port":80}]`)
+	if err == nil || !strings.Contains(string(out), "target names must differ within the first 7 characters") {
+		t.Fatalf("rendered (err %v), want a collision failure:\n%s", err, out)
+	}
+}
+
+// TestExtprocRenderUnchanged: with istio off and extproc.namespace unset,
+// extproc's objects are exactly what v0.5.0 rendered (no namespace field:
+// `helm template | kubectl apply -n x` keeps working; review finding M6).
+// testdata/extproc-v0.5.0.yaml is v0.5.0's chart rendered with
+// testdata/extproc-golden-values.yaml.
+func TestExtprocRenderUnchanged(t *testing.T) {
+	if _, err := exec.LookPath("helm"); err != nil {
+		t.Skip("helm is not installed")
+	}
+	got, err := exec.CommandContext(context.Background(), "helm", "template", "t", "..",
+		"-f", "testdata/extproc-golden-values.yaml", "-s", "templates/extproc.yaml").CombinedOutput()
+	if err != nil {
+		t.Fatalf("helm template: %v\n%s", err, got)
+	}
+	want, err := os.ReadFile("testdata/extproc-v0.5.0.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	parse := func(b []byte) map[string]map[string]any {
+		out := map[string]map[string]any{}
+		for _, kind := range []string{"ConfigMap", "Deployment", "Service", "PodDisruptionBudget", "NetworkPolicy"} {
+			for _, d := range docs(t, b, kind) {
+				out[kind] = d
+			}
+		}
+		return out
+	}
+	g, w := parse(got), parse(want)
+	if len(w) != 5 {
+		t.Fatalf("golden has %d of the 5 extproc kinds", len(w))
+	}
+	for kind := range w {
+		gj, _ := json.Marshal(g[kind])
+		wj, _ := json.Marshal(w[kind])
+		if string(gj) != string(wj) {
+			t.Errorf("%s differs from v0.5.0:\n got %s\nwant %s", kind, gj, wj)
+		}
 	}
 }

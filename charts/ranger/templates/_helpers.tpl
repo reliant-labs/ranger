@@ -60,6 +60,104 @@ qualified with its namespace when extproc runs in another one.
 {{- end -}}
 {{- end -}}
 
+{{/*
+"namespace: <ns>" for an extproc object's metadata, only when
+extproc.namespace moves it out of the release namespace: an explicit release
+namespace would break `helm template | kubectl apply -n <ns>`.
+*/}}
+{{- define "ranger.extproc.metaNamespace" -}}
+{{- $ns := include "ranger.extproc.namespace" . -}}
+{{- if ne $ns .Release.Namespace -}}
+namespace: {{ $ns }}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Whether extproc learns callers from its Istio sidecar's
+x-forwarded-client-cert (docs/design/istio.md, Decision 2): only behind that
+sidecar, which the chart then configures with SANITIZE_SET on an mTLS-only
+port. "true" or "".
+*/}}
+{{- define "ranger.istio.callerIdentity" -}}
+{{- if and .Values.istio.enabled .Values.istio.extprocSidecar -}}true{{- end -}}
+{{- end -}}
+
+{{/*
+The callers of one Istio target, as allowed_callers YAML ({namespaces,
+principals}): its sidecar namespaces, and each gateway's principals (or its
+namespace when it lists none). Empty when a sidecar namespace is the root
+namespace: every mesh workload is a client, so nothing narrows the route.
+Called with (dict "t" <target> "istio" .Values.istio).
+*/}}
+{{- define "ranger.istio.callers" -}}
+{{- $t := .t -}}
+{{- $namespaces := list -}}
+{{- $principals := list -}}
+{{- $anyPeer := false -}}
+{{- $sidecars := $t.sidecars | default dict -}}
+{{- if (hasKey $sidecars "enabled" | ternary $sidecars.enabled true) -}}
+{{- range ($sidecars.namespaces | default (list $t.namespace)) -}}
+{{- if eq (toString .) (toString $.istio.rootNamespace) -}}{{- $anyPeer = true -}}{{- end -}}
+{{- $namespaces = append $namespaces (toString .) -}}
+{{- end -}}
+{{- end -}}
+{{- range $t.gateways -}}
+{{- if .principals -}}
+{{- range .principals -}}{{- $principals = append $principals (toString . | trimPrefix "spiffe://") -}}{{- end -}}
+{{- else -}}
+{{- $namespaces = append $namespaces (toString .namespace) -}}
+{{- end -}}
+{{- end -}}
+{{- if not $anyPeer -}}
+{{- $out := dict -}}
+{{- with ($namespaces | uniq) }}{{- $_ := set $out "namespaces" . -}}{{- end -}}
+{{- with ($principals | uniq) }}{{- $_ := set $out "principals" . -}}{{- end -}}
+{{- if $out }}{{ toYaml $out }}{{ end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+extproc's route table as YAML. A string (--set-file) is used verbatim and a
+map rendered with toYaml, unless Istio targets bind routes to their callers:
+then the table is parsed, each target's route gains allowed_callers (unless
+it sets its own) and the result is rendered. Fails on a target naming a
+route the table lacks.
+*/}}
+{{- define "ranger.extproc.routes" -}}
+{{- $r := .Values.extproc.routes -}}
+{{- $istio := .Values.istio -}}
+{{- if not (and $istio.enabled $istio.targets) -}}
+{{- if kindIs "string" $r }}{{ $r }}{{ else }}{{ toYaml $r }}{{ end -}}
+{{- else -}}
+{{- $m := dict -}}
+{{- if kindIs "string" $r -}}
+{{- $m = fromYaml $r -}}
+{{- if hasKey $m "Error" -}}
+{{- fail (printf "extproc.routes does not parse as YAML: %s" (get $m "Error")) -}}
+{{- end -}}
+{{- else -}}
+{{- $m = deepCopy $r -}}
+{{- end -}}
+{{- range $i, $t := $istio.targets -}}
+{{- $name := toString (default $t.name $t.route) -}}
+{{- $found := false -}}
+{{- range $m.routes -}}
+{{- if eq (toString .name) $name -}}
+{{- $found = true -}}
+{{- if and (include "ranger.istio.callerIdentity" $) (not (hasKey . "allowed_callers")) -}}
+{{- $callers := include "ranger.istio.callers" (dict "t" $t "istio" $istio) | fromYaml -}}
+{{- if $callers -}}{{- $_ := set . "allowed_callers" $callers -}}{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- if not $found -}}
+{{- fail (printf "istio.targets[%d] (%s) names route %q, which extproc.routes does not define" $i (toString $t.name) $name) -}}
+{{- end -}}
+{{- end -}}
+{{- toYaml $m -}}
+{{- end -}}
+{{- end -}}
+
 {{- define "ranger.extproc.selectorLabels" -}}
 app.kubernetes.io/name: ranger
 app.kubernetes.io/instance: {{ .Release.Name | quote }}

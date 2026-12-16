@@ -3,14 +3,10 @@
 {{- fail "extproc.routes is required when extproc.enabled (see docs/envoy.md)" }}
 {{- end }}
 {{- /* extproc.routes is a map (values file, --set-json) or a YAML string
-       (--set-file extproc.routes=routes.yaml). A string is used verbatim; a
-       map is rendered with toYaml. */ -}}
-{{- $routes := "" }}
-{{- if kindIs "string" .Values.extproc.routes }}
-{{- $routes = .Values.extproc.routes }}
-{{- else }}
-{{- $routes = toYaml .Values.extproc.routes }}
-{{- end }}
+       (--set-file extproc.routes=routes.yaml); ranger.extproc.routes says
+       how it is rendered. */ -}}
+{{- $routes := include "ranger.extproc.routes" . }}
+{{- $callerIdentity := include "ranger.istio.callerIdentity" . }}
 {{- $tls := .Values.extproc.tls }}
 {{- if and $tls.clientCASecret (not $tls.existingSecret) }}
 {{- fail "extproc.tls.clientCASecret needs extproc.tls.existingSecret (the server certificate)" }}
@@ -19,7 +15,9 @@ apiVersion: v1
 kind: ConfigMap
 metadata:
   name: {{ include "ranger.extproc.fullname" . }}
-  namespace: {{ include "ranger.extproc.namespace" . }}
+  {{- with include "ranger.extproc.metaNamespace" . }}
+  {{ . }}
+  {{- end }}
   labels: {{- include "ranger.extproc.selectorLabels" . | nindent 4 }}
 data:
   routes.yaml: |
@@ -29,7 +27,9 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: {{ include "ranger.extproc.fullname" . }}
-  namespace: {{ include "ranger.extproc.namespace" . }}
+  {{- with include "ranger.extproc.metaNamespace" . }}
+  {{ . }}
+  {{- end }}
   labels: {{- include "ranger.extproc.selectorLabels" . | nindent 4 }}
 spec:
   replicas: {{ .Values.extproc.replicaCount }}
@@ -54,6 +54,12 @@ spec:
       annotations:
         # Roll the pods when the route table changes.
         checksum/routes: {{ $routes | sha256sum }}
+        {{- if $callerIdentity }}
+        # The sidecar replaces any x-forwarded-client-cert a caller sends
+        # with the mTLS peer it verified, which extproc then trusts
+        # (--caller-identity forwarded-client-cert, docs/design/istio.md).
+        proxy.istio.io/config: '{"proxyHeaders":{"forwardedClientCert":"SANITIZE_SET"}}'
+        {{- end }}
     spec:
       automountServiceAccountToken: false
       terminationGracePeriodSeconds: 30
@@ -91,6 +97,10 @@ spec:
               value: {{ .Values.extproc.logLevel | quote }}
             - name: RANGER_EXTPROC_MAX_CONCURRENT_STREAMS
               value: {{ .Values.extproc.maxConcurrentStreams | quote }}
+            {{- if $callerIdentity }}
+            - name: RANGER_EXTPROC_CALLER_IDENTITY
+              value: forwarded-client-cert
+            {{- end }}
             {{- if $tls.existingSecret }}
             - name: RANGER_EXTPROC_TLS_CERT
               value: /etc/ranger/tls/tls.crt
@@ -107,7 +117,7 @@ spec:
                   name: {{ required "extproc.apiKey.existingSecret is required when extproc.enabled" .Values.extproc.apiKey.existingSecret | quote }}
                   key: {{ .Values.extproc.apiKey.secretKey | quote }}
             {{- range .Values.extproc.extraEnv }}
-            {{- if has .name (list "RANGER_API_KEY" "RANGER_EXTPROC_ROUTES" "RANGER_EXTPROC_TLS_CERT" "RANGER_EXTPROC_TLS_KEY" "RANGER_EXTPROC_TLS_CLIENT_CA") }}
+            {{- if has .name (list "RANGER_API_KEY" "RANGER_EXTPROC_ROUTES" "RANGER_EXTPROC_TLS_CERT" "RANGER_EXTPROC_TLS_KEY" "RANGER_EXTPROC_TLS_CLIENT_CA" "RANGER_EXTPROC_CALLER_IDENTITY") }}
             {{- fail (printf "extproc.extraEnv must not override %s" .name) }}
             {{- end }}
             - {{- toYaml . | nindent 14 }}
@@ -155,7 +165,9 @@ apiVersion: v1
 kind: Service
 metadata:
   name: {{ include "ranger.extproc.fullname" . }}
-  namespace: {{ include "ranger.extproc.namespace" . }}
+  {{- with include "ranger.extproc.metaNamespace" . }}
+  {{ . }}
+  {{- end }}
   labels: {{- include "ranger.extproc.selectorLabels" . | nindent 4 }}
 spec:
   type: ClusterIP
@@ -171,7 +183,9 @@ apiVersion: policy/v1
 kind: PodDisruptionBudget
 metadata:
   name: {{ include "ranger.extproc.fullname" . }}
-  namespace: {{ include "ranger.extproc.namespace" . }}
+  {{- with include "ranger.extproc.metaNamespace" . }}
+  {{ . }}
+  {{- end }}
 spec:
   maxUnavailable: 1
   selector:
@@ -190,7 +204,9 @@ apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
   name: {{ include "ranger.extproc.fullname" $ }}
-  namespace: {{ include "ranger.extproc.namespace" $ }}
+  {{- with include "ranger.extproc.metaNamespace" $ }}
+  {{ . }}
+  {{- end }}
   labels: {{- include "ranger.extproc.selectorLabels" $ | nindent 4 }}
 spec:
   podSelector:

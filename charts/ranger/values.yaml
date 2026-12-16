@@ -69,8 +69,9 @@ extproc:
   namespace: ""
   # Additional labels for the extproc pods.
   podLabels: {}
-  # Secret (in the release namespace) holding a proxy-role key scoped to the
-  # routed jobs: `ranger apikey create --role proxy --job <ns/name>`.
+  # Secret (in extproc's namespace: extproc.namespace, else the release's)
+  # holding a proxy-role key scoped to the routed jobs:
+  # `ranger apikey create --role proxy --job <ns/name>`.
   # A routing-role key works too when no route records load.
   apiKey:
     existingSecret: "" # Required when extproc.enabled.
@@ -132,7 +133,9 @@ extproc:
 istio:
   enabled: false
   # Give the extproc pods an Istio sidecar (label sidecar.istio.io/inject), so
-  # the ext_proc stream is mesh mTLS. Cannot be combined with extproc.tls.
+  # the ext_proc stream is mesh mTLS, the port mTLS-only (PeerAuthentication),
+  # and extproc learns each caller's identity from the sidecar. extproc.tls
+  # cannot be combined with it, nor with any target.
   extprocSidecar: true
   # Istio's root namespace: an EnvoyFilter there applies to the whole mesh.
   rootNamespace: istio-system
@@ -142,6 +145,10 @@ istio:
   failOpen: true
   # How long a proxy waits for extproc's answer per request.
   messageTimeout: 0.2s
+  # How the target cluster's load-balancing policy is patched in.
+  # MERGE_AND_REPLACE_LIST (Istio 1.32+) replaces any policy list already
+  # there, so OverrideHost is always first; MERGE appends (older Istio only).
+  clusterPatchOperation: MERGE_AND_REPLACE_LIST
   # One entry per Service whose requests are routed by key. Example:
   #   - name: cart            # a DNS label (<= 30 characters); part of resource names
   #     route: cart           # the extproc.routes route to use; default: name
@@ -158,12 +165,24 @@ istio:
   #       - namespace: istio-system
   #         selector: {istio: ingressgateway}
   #         virtualHosts: ["cart.example.com:80"]  # `istioctl proxy-config routes`
-  # A DestinationRule for the target must not set consistentHash or locality
-  # load-balancer weights: Envoy rejects them beside the OverrideHost policy.
+  #         # The gateway's identity, admitted by the AuthorizationPolicy and
+  #         # the route instead of its whole namespace (recommended):
+  #         principals: [cluster.local/ns/istio-system/sa/istio-ingressgateway-service-account]
+  # A wildcard virtual host ("*:80") serves other hosts too: the target's
+  # route must then set match.authority. With the extproc sidecar, each
+  # target's route is bound to these clients (allowed_callers) unless it
+  # sets its own. A DestinationRule for the target must not set
+  # consistentHash or locality load-balancer weights: Envoy rejects them
+  # beside the OverrideHost policy, and proxies that start afterwards never
+  # get the target's cluster (requests fail with 503, NC).
   targets: []
-  # An AuthorizationPolicy on extproc: the ext_proc port admits only the
-  # namespaces of the targets' clients and gateways (any mesh workload if a
-  # target names the root namespace), plus `namespaces`. Needs extprocSidecar.
+  # An AuthorizationPolicy on extproc: the ext_proc port admits only
+  # workloads in the namespaces of the targets' clients, the gateways'
+  # principals (or namespaces), and `namespaces` (any mesh workload if a
+  # target names the root namespace). It admits workloads, not just their
+  # proxies: an app container shares its sidecar's identity; which routes
+  # each may use is extproc's check. Needs extprocSidecar, which also renders
+  # a PeerAuthentication making the ext_proc port mTLS-only.
   authorizationPolicy:
     enabled: true
     # Also admitted, e.g. the namespace of a Gateway serving an InferencePool.

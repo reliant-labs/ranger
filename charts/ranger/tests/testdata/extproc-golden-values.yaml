@@ -1,0 +1,11 @@
+database: {existingSecret: db}
+extproc:
+  enabled: true
+  apiKey: {existingSecret: key}
+  routes:
+    jobs: [{name: default/kv}]
+    routes: [{name: kv, job: default/kv, key: [{header: x-session-id}]}]
+  networkPolicy:
+    enabled: true
+    grpcFrom: [{podSelector: {matchLabels: {app: envoy}}}]
+  tls: {existingSecret: extproc-tls, clientCASecret: envoy-ca}
