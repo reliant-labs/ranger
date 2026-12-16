@@ -6,9 +6,7 @@ from . import rangelet_pb2 as ranger_dot_adapter_dot_v1_dot_rangelet__pb2
 
 
 class RangeletServiceStub(object):
-    """forge:unmanaged — served by `ranger adapter` (internal/adapter) on a local socket, not by `ranger server`.
-
-    RangeletService makes the application beside the adapter a task of the
+    """RangeletService makes the application beside the adapter a task of the
     job: the Go rangelet.Rangelet (the Slicer paper's Slicelet), run by the
     adapter in `--mode rangelet`. The application calls Start once it can
     serve; the adapter then registers the task (--task-id, --address),
@@ -80,9 +78,7 @@ class RangeletServiceStub(object):
 
 
 class RangeletServiceServicer(object):
-    """forge:unmanaged — served by `ranger adapter` (internal/adapter) on a local socket, not by `ranger server`.
-
-    RangeletService makes the application beside the adapter a task of the
+    """RangeletService makes the application beside the adapter a task of the
     job: the Go rangelet.Rangelet (the Slicer paper's Slicelet), run by the
     adapter in `--mode rangelet`. The application calls Start once it can
     serve; the adapter then registers the task (--task-id, --address),
@@ -261,9 +257,7 @@ def add_RangeletServiceServicer_to_server(servicer, server):
 
  # This class is part of an EXPERIMENTAL API.
 class RangeletService(object):
-    """forge:unmanaged — served by `ranger adapter` (internal/adapter) on a local socket, not by `ranger server`.
-
-    RangeletService makes the application beside the adapter a task of the
+    """RangeletService makes the application beside the adapter a task of the
     job: the Go rangelet.Rangelet (the Slicer paper's Slicelet), run by the
     adapter in `--mode rangelet`. The application calls Start once it can
     serve; the adapter then registers the task (--task-id, --address),

@@ -6,9 +6,7 @@ from . import router_pb2 as ranger_dot_adapter_dot_v1_dot_router__pb2
 
 
 class RouterServiceStub(object):
-    """forge:unmanaged — served by `ranger adapter` (internal/adapter) on a local socket, not by `ranger server`.
-
-    RouterService routes application keys to the job's tasks: the Go
+    """RouterService routes application keys to the job's tasks: the Go
     routing.Router (the Slicer paper's Clerk), run by the adapter. Routing never
     waits on the network: the adapter follows the job's assignment in the
     background and answers from its copy. It fails static: when the control
@@ -50,9 +48,7 @@ class RouterServiceStub(object):
 
 
 class RouterServiceServicer(object):
-    """forge:unmanaged — served by `ranger adapter` (internal/adapter) on a local socket, not by `ranger server`.
-
-    RouterService routes application keys to the job's tasks: the Go
+    """RouterService routes application keys to the job's tasks: the Go
     routing.Router (the Slicer paper's Clerk), run by the adapter. Routing never
     waits on the network: the adapter follows the job's assignment in the
     background and answers from its copy. It fails static: when the control
@@ -146,9 +142,7 @@ def add_RouterServiceServicer_to_server(servicer, server):
 
  # This class is part of an EXPERIMENTAL API.
 class RouterService(object):
-    """forge:unmanaged — served by `ranger adapter` (internal/adapter) on a local socket, not by `ranger server`.
-
-    RouterService routes application keys to the job's tasks: the Go
+    """RouterService routes application keys to the job's tasks: the Go
     routing.Router (the Slicer paper's Clerk), run by the adapter. Routing never
     waits on the network: the adapter follows the job's assignment in the
     background and answers from its copy. It fails static: when the control

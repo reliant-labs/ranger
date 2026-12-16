@@ -136,7 +136,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`ranger extproc` accepts one `request_headers` message per ext_proc stream**,
   as Envoy sends; a second ends the stream with `InvalidArgument`. This is
   protocol hygiene, not a load limit: `allowed_callers` controls who may add load.
-
 - `ranger sidecar` and `ranger adapter` share the drain sequence
   (`internal/drain`) and the job read (`internal/jobinfo`); the sidecar's
   behavior is unchanged.
