@@ -70,6 +70,11 @@ backend = router.route("user:42").address
 router.on_change = lambda generation: print("assignment changed", generation)
 ```
 
+> **A route says where to _send_ a key, not what that replica may _serve_.**
+> Only `owns()` / `handle()` on the receiving task say that: in a LEASED job a
+> route can name a PENDING replica that does not own the key yet (it serves once
+> the outgoing owner is released). The receiver must check ownership itself.
+
 `LocalRouter` follows `WatchAssignment` in a daemon thread, redials with
 jittered backoff, and **fails static**: if the stream drops it keeps routing
 from the last table. Its `picker` must match the adapter's `--picker`; with
@@ -90,7 +95,8 @@ rl.wait_ready(timeout=30)
 
 def serve(key: str):
     if not rl.owns(key):                        # raises if the adapter is unreachable
-        return redirect(rl.router.route(key).address)
+        owner_hint = rl.router.route(key).address  # where to redirect; NOT proof the owner serves it
+        return redirect(owner_hint)
     with rl.handle(key) as h:                   # released on exit
         value = compute(key)
         if not h.continuous():                  # ownership moved while we worked
@@ -107,11 +113,17 @@ rl.drain(wait=True)             # ranges move away while you keep serving; True 
 - `h.continuous(release=True)` checks and releases in one call.
 - `h.token` is the key's fencing token `(job_id, generation)` in a LEASED job:
   send it with writes to shared storage and have the storage refuse a lower token.
-- `on_change` callbacks run on one thread, in order, the first with
-  `initial=True`. After a reconnect the client reports what changed while it
-  was away as an ordinary change (`initial=False`), so released ranges are never
-  missed. If the adapter process restarts, the client calls `Start` again
-  (when you had called it): a new adapter forgets it.
+- `on_change` callbacks run on one background thread, in order (a callback may
+  call back into the client), the first with `initial=True`. They are for **cache
+  upkeep** (dropping state of released ranges), **never for gating ownership**: gate
+  each request with `owns()` / `handle()`. When the stream to the adapter drops
+  (it died or restarted; a LEASED lease may have lapsed) everything owned is
+  delivered as `released` at once, and after it reconnects the acquisitions arrive
+  as an ordinary change (`initial=False`), so released ranges are never missed.
+- After `start()`, a small keepalive thread (`keepalive_interval`, default 1 s)
+  notices an adapter restart (a new process forgets `Start`) and sends it again.
+  `drain()` is one-way: afterwards the client never registers the task again, and
+  `start()` raises.
 - `record_load` is buffered and sent in batches (every 50 ms or 512 samples).
   Load is advisory: a full buffer drops samples (`load_dropped`) and a batch the
   adapter cannot take is counted in `load_failed`; `flush()` sends now and raises.
@@ -125,13 +137,21 @@ an application that cannot reach its adapter owns nothing: let
 no longer holds (released, expired, evicted, or taken before an adapter restart)
 is never `continuous()`.
 
+### Processes and forking
+
+The clients start daemon threads (load flusher, watchers, keepalive), and threads
+do not survive `fork()`. Create clients **after** forking: in a gunicorn
+`post_fork` hook (or per worker when using `--preload`), never at import time in
+the parent.
+
 ### Compression
 
 The client's channels advertise identity encoding only: gzip over a local socket
-costs CPU for nothing (a `Route` answer is ~100 bytes). It also avoids a defect
-seen in an adapter built on connect-go v2.0.2, which very rarely delivered a gzip body
-undecompressed (`INTERNAL: Exception deserializing response!`) to clients that
-advertised gzip. Pass your own `channel=` to `RouterClient`/`RangeletClient`
+costs CPU for nothing (a `Route` answer is ~100 bytes), and grpcio (seen with
+1.86) occasionally hands a gzip-compressed message to the application
+undecompressed (`INTERNAL: Exception deserializing response!`, about 1 call in
+10^5) although the frame is correctly flagged. The adapter no longer compresses
+responses either. Pass your own `channel=` to `RouterClient` / `RangeletClient`
 to change it.
 
 ## Errors

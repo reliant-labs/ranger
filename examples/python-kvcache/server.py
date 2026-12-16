@@ -114,10 +114,12 @@ def make_handler(name: str, rl: RangeletClient, cache: Cache) -> type:
             self.wfile.write(body.encode())
 
         def _misdirected(self, key: str) -> None:
-            # A rangelet-mode adapter also serves the router API: ask it who owns the key.
+            # A rangelet-mode adapter also serves the router API: ask it where the key lives.
+            # This is a hint for the client to retry elsewhere, not proof that address owns it.
             owner = {}
             try:
-                owner = {"X-Ranger-Owner": rl.router.route(key).address}
+                owner_hint = rl.router.route(key).address
+                owner = {"X-Ranger-Owner": owner_hint}
             except AdapterError:
                 pass
             self._send(421, "not the owner\n", owner)

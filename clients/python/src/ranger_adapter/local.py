@@ -4,6 +4,10 @@ The adapter streams the job's routing table (``WatchAssignment``); this class
 keeps the newest one and applies the routing rule of docs/design/adapter.md
 itself: hash (XXH64_63), binary search over range starts, rendezvous over the
 range's replicas. No RPC per key; the adapter only distributes the table.
+
+A route says where to SEND a key. It is not proof that the replica may SERVE it:
+only ``RangeletClient.owns()`` / ``handle()`` on that task say so (in a LEASED job a
+route can name a PENDING replica that does not own the key yet).
 """
 
 from __future__ import annotations
@@ -118,6 +122,11 @@ class LocalRouter:
     ``route`` raises :class:`~ranger_adapter.AdapterUnavailableError`.
 
     ``on_change(generation)`` runs on the watcher thread after each new table.
+
+    A route says where to send a key, not what that replica may serve: only its
+    ``owns()`` / ``handle()`` decide that (a LEASED route can name a PENDING replica
+    that does not own the key yet). Create the router after ``fork()``: its watcher
+    thread does not survive one.
     """
 
     def __init__(

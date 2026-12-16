@@ -4,8 +4,9 @@
 #   dataplane - the backends' rangelet-mode adapters
 #   routing   - the client's router-mode adapter (read-only access to the assignment)
 set -eu
-# The socket volumes are shared by an app and its adapter, both uid 65532.
-for d in /sockets/*; do chown 65532:65532 "$d"; chmod 0770 "$d"; done
+# The socket volumes are shared by an app and its adapter, both uid 65532: owner-only
+# (0700) satisfies the adapter's refusal of group/other-writable socket directories.
+for d in /sockets/*; do chown 65532:65532 "$d"; chmod 0700 "$d"; done
 until wget -qO- http://ranger:8080/readyz >/dev/null 2>&1; do sleep 1; done
 if [ -s /keys/routing ]; then echo "already bootstrapped"; exit 0; fi
 

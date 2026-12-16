@@ -52,8 +52,10 @@ here) while the hit rates climb: a key keeps reaching the backend that cached it
 [`server.py`](server.py), per `GET /kv/<key>`:
 
 1. `with rl.handle(key) as h:` takes a handle. `h.owned == False` means the key
-   is not this task's: answer `421`, with `rl.router.route(key).address` as
-   `X-Ranger-Owner` (a rangelet-mode adapter also serves the router API).
+   is not this task's: answer `421`, with `rl.router.route(key).address` as the
+   `X-Ranger-Owner` hint (a rangelet-mode adapter also serves the router API).
+   A route says where to send the key; whether that task may serve it is for
+   that task's own `handle()` to decide.
 2. Otherwise it reads or computes the value, then calls `h.continuous()`
    **before returning**: if the key's range moved away meanwhile, nothing is
    cached or returned, and the request is answered `421`.

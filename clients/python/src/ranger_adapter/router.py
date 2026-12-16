@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from typing import Iterator, List, Optional, Sequence
+import threading
+from typing import List, Optional, Sequence
 
 import grpc
 
@@ -27,6 +28,13 @@ class RouterClient:
     :class:`~ranger_adapter.SliceKey`. Every failure raises a subclass of
     :class:`~ranger_adapter.AdapterError`; routing before the adapter holds an
     assignment raises :class:`~ranger_adapter.AdapterUnavailableError`.
+
+    A route says where to **send** a key. It is not proof that the replica may
+    **serve** it: only ``RangeletClient.owns()`` / ``handle()`` on that task say so
+    (in a LEASED job a route can name a PENDING replica that does not own the key yet).
+
+    Create clients after ``fork()`` (a gunicorn ``post_fork`` hook, one per worker):
+    background threads do not survive a fork.
     """
 
     def __init__(
@@ -42,6 +50,7 @@ class RouterClient:
         self._channel = channel if channel is not None else _base.open_channel(target)
         self._stub = router_pb2_grpc.RouterServiceStub(self._channel)
         self._load = LoadBuffer(self._send_load)
+        self._closed = threading.Event()
 
     def __enter__(self) -> "RouterClient":
         return self
@@ -78,7 +87,7 @@ class RouterClient:
     def wait_ready(self, timeout: Optional[float] = 30.0) -> RouterStatus:
         """Block until the adapter holds an assignment (also riding out an adapter that is not up yet)."""
         return _base.wait_until_ready(
-            lambda t: self.status(wait_ready=True, timeout=t), timeout, "router"
+            lambda t: self.status(wait_ready=True, timeout=t), timeout, "router", self._closed.is_set
         )
 
     def record_load(self, key: KeyLike, cost: float = 1.0) -> None:
@@ -115,6 +124,7 @@ class RouterClient:
 
     def close(self) -> None:
         """Flush buffered load and close the channel."""
+        self._closed.set()
         self._load.close()
         if self._owns_channel:
             self._channel.close()

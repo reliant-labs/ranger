@@ -28,7 +28,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   refuses raw keys. The API is served by connect-go (gRPC, gRPC-Web and
   Connect, so `curl` with JSON works too) on a unix socket whose file
   permissions are the access control (`--socket`, `--socket-mode 0660`);
-  `--listen-tcp` adds a loopback-only TCP listener. SIGTERM drains (ranges
+  `--listen-tcp` adds a loopback-only TCP listener. The socket is created in
+  a private directory and moved into place, so a permissive umask never
+  exposes it, and a socket directory others may write without the sticky
+  bit is refused unless `--allow-shared-socket-dir` (a Kubernetes
+  `emptyDir`). The loopback TCP listener refuses a `Host` that is not a
+  loopback name or address (DNS rebinding). SIGTERM drains (ranges
   move away while the app keeps serving), lingers and deregisters, sharing
   the sequence with `ranger sidecar`. `/healthz`, `/readyz` and `/metrics`
   (`ranger_adapter_*`) on `--admin-addr`. See `docs/adapter.md` and
@@ -44,6 +49,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`examples/python-kvcache`**: a Python cache server and client on the
   adapter, with a docker compose stack; **`e2e/adapter`**: three Python
   backends behind adapters and a Python client against a real control plane.
+- **`rangelet.OnChangeAt`**: `OnChange` with the generation each ownership
+  change was computed against (reading `Generation` in an `OnChange`
+  callback may already see a newer assignment).
 - **`routing.Rendezvous` and `routing.RendezvousScore`**: the rendezvous
   picker `ranger extproc` used, now public and specified with test vectors so
   routers in other languages choose the same replica, and

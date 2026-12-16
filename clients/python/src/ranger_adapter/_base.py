@@ -36,10 +36,11 @@ def open_channel(target: str) -> grpc.Channel:
         target,
         options=[
             ("grpc.enable_http_proxy", 0),
-            # Identity encoding only: compressing messages of ~100 bytes over a local
-            # socket costs CPU for nothing, and an adapter built on connect-go v2.0.2
-            # was seen delivering a gzip body undecompressed (about 1 call in 10,000)
-            # to clients that advertised gzip.
+            # Identity encoding only: compressing ~100-byte messages over a local socket
+            # costs CPU for nothing, and grpcio (seen with 1.86) occasionally hands a
+            # gzip-compressed message to the application undecompressed (about 1 call in
+            # 10^5) although the frame is correctly flagged and the stream says
+            # grpc-encoding: gzip. The adapter no longer compresses responses either.
             ("grpc.compression_enabled_algorithms_bitset", 1),
             # An adapter that starts after the app, or restarts, should be found
             # again within a second or two, not after gRPC's default 2-minute backoff.
@@ -87,6 +88,10 @@ class LoadBuffer:
     counted in ``dropped``; a batch the adapter refuses or cannot receive is
     dropped and counted in ``failed``. A batch goes out 50 ms after the first
     sample of a batch, or as soon as 512 samples are waiting.
+
+    The flusher is a daemon thread that survives any exception (it logs and counts
+    the lost batch). Threads do not survive ``fork()``: create clients after forking
+    (in a gunicorn ``post_fork`` hook, or per worker), never before it.
     """
 
     def __init__(
@@ -151,7 +156,10 @@ class LoadBuffer:
             if self._stop.is_set():
                 return
             self._full.wait(self._interval)
-            self._flush(swallow=True)
+            try:
+                self._flush(swallow=True)
+            except Exception:  # noqa: BLE001 - load is advisory; the flusher must keep running
+                log.exception("ranger adapter: load flusher error (continuing)")
 
     def _flush(self, swallow: bool) -> None:
         with self._send_lock:
@@ -163,7 +171,7 @@ class LoadBuffer:
             for i, part in enumerate(parts):
                 try:
                     self._send(list(part))
-                except AdapterError as err:
+                except Exception as err:  # noqa: BLE001 - see swallow below
                     self.failed += sum(len(p) for p in parts[i:])
                     if swallow:
                         if not self._failing:
@@ -181,32 +189,37 @@ class LoadBuffer:
 
 
 def wait_until_ready(
-    fetch: Callable[[Optional[float]], Any], timeout: Optional[float], what: str
+    fetch: Callable[[Optional[float]], Any],
+    timeout: Optional[float],
+    what: str,
+    closed: Callable[[], bool] = lambda: False,
 ) -> Any:
     """Poll ``fetch(per_call_timeout)`` (a ``GetStatus`` with wait_ready) until ``.ready``.
 
-    The adapter blocks the call itself until its first assignment; this loop
-    additionally rides out an adapter that is not listening yet (UNAVAILABLE).
+    The adapter blocks each call until its first assignment; this loop also rides
+    out an adapter that is not listening yet (UNAVAILABLE) and calls that time out.
+    With ``timeout=None`` it waits for as long as it takes, until the client is closed.
     """
     deadline = None if timeout is None else time.monotonic() + timeout
     while True:
-        left = remaining(deadline, time.monotonic())
+        if closed():
+            raise AdapterError("client is closed")
+        left: Optional[float] = None
+        if deadline is not None:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise AdapterTimeoutError(f"{what} not ready within {timeout}s")
         try:
             status = fetch(left)
             if status.ready:
                 return status
         except AdapterTimeoutError:
-            raise AdapterTimeoutError(f"{what} not ready within {timeout}s") from None
+            if deadline is not None and time.monotonic() >= deadline:
+                raise AdapterTimeoutError(f"{what} not ready within {timeout}s") from None
         except AdapterUnavailableError:
             pass
+        except (AdapterError, ValueError):
+            if closed():
+                raise AdapterError("client is closed") from None
+            raise
         time.sleep(0.05)
-
-
-def remaining(deadline: Optional[float], now: float) -> Optional[float]:
-    """Seconds left until ``deadline`` (monotonic), or None for no deadline."""
-    if deadline is None:
-        return None
-    left = deadline - now
-    if left <= 0:
-        raise AdapterTimeoutError("timed out waiting for the adapter")
-    return left

@@ -162,6 +162,7 @@ def test_on_change_late_subscriber_gets_initial_state(owner):
         rl.on_change(lambda a, r, i: first.append((a, r, i)))
         assert owner.wait_for(lambda: first)
         rl.on_change(lambda a, r, i: second.append((a, r, i)))
+        assert owner.wait_for(lambda: second)  # delivered from the callback thread
         assert second == [([KeyRange(0, 1 << 62)], [], True)]
 
 
@@ -174,27 +175,29 @@ def test_on_change_reconnect_reports_the_difference(owner):
         # Ownership changes while the client is disconnected.
         owner.owned = [(0, 1 << 61), (1 << 62, (1 << 62) + 10)]
         owner.start()
-        assert owner.wait_for(lambda: len(events) == 2, timeout=10)
-        acquired, released, initial = events[1]
-        assert initial is False
-        assert acquired == [KeyRange(1 << 62, (1 << 62) + 10)]
-        assert released == [KeyRange(1 << 61, 1 << 62)]
+        # The dropped stream released everything; the new stream's set is an ordinary change.
+        assert owner.wait_for(lambda: len(events) == 3, timeout=10)
+        assert events[1] == ([], [KeyRange(0, 1 << 62)], False)
+        assert events[2] == (
+            [KeyRange(0, 1 << 61), KeyRange(1 << 62, (1 << 62) + 10)], [], False)
         # Later changes keep flowing on the new stream.
         owner.set_owned([(0, 1 << 61)])
-        assert owner.wait_for(lambda: len(events) == 3)
-        assert events[2] == ([], [KeyRange(1 << 62, (1 << 62) + 10)], False)
+        assert owner.wait_for(lambda: len(events) == 4)
+        assert events[3] == ([], [KeyRange(1 << 62, (1 << 62) + 10)], False)
 
 
-def test_on_change_reconnect_with_no_difference_is_silent(owner):
+def test_on_change_stream_cut_releases_then_reacquires(owner):
     events = []
     with RangeletClient(owner.target) as rl:
         rl.on_change(lambda a, r, i: events.append((a, r, i)))
         assert owner.wait_for(lambda: events)
         owner.cut_streams()
-        time.sleep(0.5)  # let the client redial (no ownership difference to report)
+        assert owner.wait_for(lambda: len(events) == 3, timeout=5)
+        assert events[1] == ([], [KeyRange(0, 1 << 62)], False)  # the stream dropped: all released
+        assert events[2] == ([KeyRange(0, 1 << 62)], [], False)  # redialed: reacquired
         owner.set_owned([(0, 5)])
-        assert owner.wait_for(lambda: len(events) == 2, timeout=5)
-        assert len(events) == 2 and events[1][2] is False and events[1][1] == [KeyRange(5, 1 << 62)]
+        assert owner.wait_for(lambda: len(events) == 4, timeout=5)
+        assert events[3][2] is False and events[3][1] == [KeyRange(5, 1 << 62)]
 
 
 def test_restarted_adapter_gets_start_again(adapter):

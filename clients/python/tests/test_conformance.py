@@ -21,6 +21,12 @@ PATH = pathlib.Path(__file__).parent / "testdata" / "conformance.json"
 pytestmark = pytest.mark.skipif(not PATH.exists(), reason=f"{PATH.name} not present")
 
 
+def case_text(case):
+    """The key of a case, as text (UTF-8 when hashed). The Go generator's field is
+    ``key_text``; ``text`` is accepted too."""
+    return case["text"] if "text" in case else case["key_text"]
+
+
 def _vectors():
     return json.loads(PATH.read_text()) if PATH.exists() else []
 
