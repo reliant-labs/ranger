@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -72,11 +73,25 @@ func conformanceAssignments() []*keyspace.Assignment {
 	return []*keyspace.Assignment{rangertest.Even(3, 1, "a", "b", "c"), multi, leased}
 }
 
+// conformanceKeys covers the hash vectors, every length from 0 to 100 bytes
+// (XXH64 processes 32-byte stripes, then 8-, 4- and 1-byte tails, so each
+// length takes a different path), multibyte UTF-8 (a client must hash the
+// UTF-8 bytes, not code points or UTF-16 units) and random keys.
 func conformanceKeys() []string {
 	keys := []string{"", "a", "hello", "user:42", "The quick brown fox jumps over the lazy dog"}
+	const alphabet = "abcdefghijklmnopqrstuvwxyz0123456789:-_/"
+	for n := 1; n <= 100; n++ {
+		b := make([]byte, n)
+		for i := range b {
+			b[i] = alphabet[(i*7+n)%len(alphabet)]
+		}
+		keys = append(keys, string(b))
+	}
+	keys = append(keys, "é", "naïve café", "ключ:42", "鍵", "日本語のキー", "🔑", "user:🔑:42", "😀😀😀😀😀", "a\u00e9\u4e2d\U0001f600z",
+		strings.Repeat("ü", 50), strings.Repeat("中", 33), strings.Repeat("🙂", 25))
 	rng := rand.New(rand.NewPCG(1, 2))
-	for i := 0; i < 300; i++ {
-		keys = append(keys, fmt.Sprintf("key-%d-%d", i, rng.Uint32()))
+	for i := 0; i < 200; i++ {
+		keys = append(keys, fmt.Sprintf("user:%d:%d", i, rng.Uint32()))
 	}
 	return keys
 }
