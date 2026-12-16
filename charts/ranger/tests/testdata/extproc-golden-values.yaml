@@ -1,3 +1,4 @@
+image: { tag: v0.5.0 } # pinned so a release bump (appVersion) does not change the render
 database: { existingSecret: db }
 extproc:
   enabled: true
