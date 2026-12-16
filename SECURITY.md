@@ -204,7 +204,8 @@ these hold, and several are about who may call what:
   `extproc.tls`) make it mutual TLS, so only Envoys holding a client
   certificate from your CA can connect. With `--caller-identity tls-client-cert`
   a route's `allowed_callers` then limits which of those Envoys may use it,
-  matching the SPIFFE ID in the certificate's URI SAN. Each connection may hold at most
+  matching the SPIFFE ID in the certificate's URI SAN (a certificate with more
+  than one URI SAN identifies no one). Each connection may hold at most
   `--max-concurrent-streams` (default 1024) streams.
 - **The admin port serves probes and metrics; pprof is off** unless
   `--admin-pprof` is set, because profiles reveal memory contents and the
@@ -266,12 +267,16 @@ applies; these are the differences.
   caller identities (`allowed_callers`, with `--caller-identity`; the chart sets
   both). A caller may use only routes that admit its namespace or principal; for
   any other route its stream ends with `PermissionDenied` (metric reason
-  `forbidden`). On a route it may use, it can learn which pod owns a key, which is
-  not a secret: it could send the request and see which pod answered. It can add
-  at most one unit of load per stream, because extproc accepts one
-  `request_headers` message per stream and refuses a second; that is bounded by
-  `--max-concurrent-streams` per connection and costs about what sending real
-  requests does. It can never steer a request: OverrideHost reads only the
+  `forbidden`). `namespaces` matches the namespace of the caller's SPIFFE ID in
+  any trust domain, as Istio's `source.namespaces` does; list `principals` to pin
+  the trust domain or a service account. On a route it may use, it can learn which pod owns a key, which is
+  not a secret: it could send the request and see which pod answered. It can
+  add load to the `router` load source on those routes, about as much as sending
+  real requests would, and `allowed_callers` is the control over who may.
+  (extproc accepts one `request_headers` message per stream and refuses a
+  second, but that is protocol hygiene, not a limit: a caller can open as many
+  streams as it likes, up to `--max-concurrent-streams` per connection.) It can
+  never steer a request: OverrideHost reads only the
   `envoy.lb` metadata that the proxy's own ext_proc call returns.
 - **The caller's identity comes from extproc's own sidecar.** With
   `forwarded-client-cert`, extproc trusts the `x-forwarded-client-cert` header,
@@ -281,9 +286,23 @@ applies; these are the differences.
   extproc accepts only a header with exactly one element and a SPIFFE URI. **Never
   use `--caller-identity forwarded-client-cert` without that sidecar and
   annotation, and do not override the annotation** (`FORWARD_ONLY` and
-  `ALWAYS_FORWARD_ONLY` pass a caller's header through unchanged). A route with no
-  `allowed_callers`, and a target whose clients are the whole mesh, admit every
-  caller that reaches extproc.
+  `ALWAYS_FORWARD_ONLY` pass a caller's header through unchanged). extproc also
+  trusts the header **only on a connection from a loopback address**: with Istio's
+  default `REDIRECT` interception the sidecar connects from `127.0.0.6`, and a pod
+  elsewhere cannot use a loopback source. If the sidecar is missing
+  (`istio-injection=disabled`, a revision-only webhook that does not match the
+  label, a down webhook with `failurePolicy: Ignore`), port 9002 is plain h2c any
+  pod can reach, and a header a client wrote is not believed: every such caller
+  has no identity and is refused on routes with `allowed_callers`
+  (`ranger_extproc_caller_identity_refused{reason="non_loopback_peer"}`, logged
+  once per reason). Readiness in this mode also waits for the sidecar's
+  `127.0.0.1:15021/healthz/ready`, so such a pod stays unready and the proxies
+  fail open to their own balancer. `TPROXY` interception keeps the caller's source
+  address, so it is not supported: every stream is refused (visible in the
+  metric), and the proxies fail open. `--tls-cert` with this mode is a startup
+  error. A route with no `allowed_callers`, an `InferencePool` route and a target
+  whose clients are the whole mesh get no derived binding and admit every caller
+  that reaches extproc: set `allowed_callers` on them by hand.
 - **Wildcard gateway hosts need an authority.** A gateway virtual host such as
   `*:80` serves every host on the port. The chart refuses it unless the target's
   route has a non-wildcard `match.authority`; extproc applies a route's `match`

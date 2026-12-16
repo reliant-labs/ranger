@@ -223,11 +223,13 @@ shared Envoy virtual host, such as a gateway's wildcard host, serve only its own
 authority. Before this check, a named route ignored its own `match`; a route
 table that relied on that must drop the `match` or make it hold.
 
-`allowed_callers` restricts who may use a route: a caller whose identity (the
-namespace of its SPIFFE ID, or the whole `<trust domain>/ns/<ns>/sa/<sa>`
-principal) is not listed has its stream ended with `PermissionDenied` (counted as
-reason `forbidden`), and Envoy then proceeds as if extproc were unavailable (see
-[Failure behavior](#failure-behavior)). It needs an identity source
+`allowed_callers` restricts who may use a route. A caller is admitted by the
+namespace of its SPIFFE ID (`namespaces`, matched in any trust domain, as Istio's
+`source.namespaces` does) or by its whole `<trust domain>/ns/<ns>/sa/<sa>`
+principal (`principals`, which pins the trust domain and the service account). A
+caller that is not listed has its stream ended with `PermissionDenied` (counted
+as reason `forbidden`), and Envoy then proceeds as if extproc were unavailable
+(see [Failure behavior](#failure-behavior)). It needs an identity source
 (`--caller-identity`, below); a route table with `allowed_callers` and no source
 fails at startup. A route without it admits every caller that can reach extproc.
 Anything that can open an ext_proc stream can name any route, so bind routes
@@ -262,12 +264,17 @@ RANGER_API_KEY=<proxy key> ranger extproc --ranger https://ranger:8080 --routes 
 `allowed_callers`. `none` (the default) identifies no one. `tls-client-cert`
 takes the URI SAN (a SPIFFE ID) of the client certificate extproc verified, so it
 needs `--tls-client-ca` (mutual TLS) and suits plain Envoy: give each Envoy a
-certificate whose SPIFFE ID names it. `forwarded-client-cert` reads the
-`x-forwarded-client-cert` header and trusts it, so use it only behind an Istio
+certificate whose SPIFFE ID names it. A certificate with more than one URI SAN
+identifies no one (a SPIFFE certificate has exactly one). `forwarded-client-cert`
+reads the `x-forwarded-client-cert` header, so use it only behind an Istio
 sidecar of extproc's own that sanitizes the header
 (`proxyHeaders.forwardedClientCert: SANITIZE_SET`); the chart sets it up
-([Istio](istio.md#security)). extproc accepts the header only with exactly one
-element holding a SPIFFE URI, and treats anything else as no identity.
+([Istio](istio.md#security)). extproc trusts the header only on a connection from
+a loopback address (the sidecar's own), accepts it only with exactly one element
+holding a SPIFFE URI, and treats anything else as no identity; its readiness
+waits for the sidecar's `127.0.0.1:15021/healthz/ready`. It is refused together
+with `--tls-cert`. Refusals are counted in
+`ranger_extproc_caller_identity_refused{reason}`.
 
 At startup every job in the route table is checked: a job that does not
 exist, or that the key may not read, stops the process with an error — a
@@ -545,7 +552,10 @@ covered in [Ranger in an Istio mesh](istio.md#gateway-api-inferencepool).
 - `ranger_extproc_requests{job, outcome, reason}` — `routed`, `fallback`,
   `rejected`, `passthrough`, and why;
 - `ranger_extproc_decision_duration{job}` — in-process decision time;
-- `ranger_extproc_streams` — open ext_proc streams.
+- `ranger_extproc_streams` — open ext_proc streams;
+- `ranger_extproc_caller_identity_refused{reason}` — callers whose identity
+  was not accepted (`no_header`, `invalid_header`, `non_loopback_peer`,
+  `invalid_certificate`); see `--caller-identity`.
 
 A rising `fallback` rate with reason `no_assignment` or `unresolvable` is the
 first thing to alert on.

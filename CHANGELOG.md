@@ -31,8 +31,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`allowed_callers` in the route table, `--caller-identity`; the chart derives it
   from the targets' clients and reads the identity from extproc's own sidecar,
   configured with `SANITIZE_SET`), and extproc accepts one `request_headers` per
-  stream, so a direct caller adds at most one unit of load per stream and can
-  never steer a request. A wildcard gateway virtual host (`*:80`) is refused
+  stream (protocol hygiene), and a direct caller can never steer a request;
+  `allowed_callers` is what controls who may add load to a route. A wildcard gateway virtual host (`*:80`) is refused
   unless the route has a `match.authority`. Gateway API `InferencePool` gateways
   use `ranger extproc` as their `endpointPickerRef` with no Ranger-specific Istio
   configuration. **Tested only on Istio 1.32.1.** Nothing before 1.27 can work
@@ -53,7 +53,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `forwarded-client-cert` (behind an Istio sidecar of extproc's own that sanitizes
   the header) or `tls-client-cert` (the URI SAN of a client certificate verified
   with `--tls-client-ca`, for plain Envoy); the default `none` makes a route
-  table with `allowed_callers` fail at startup.
+  table with `allowed_callers` fail at startup. `namespaces` matches the
+  namespace of the SPIFFE ID in any trust domain, as Istio's `source.namespaces`
+  does (list `principals` to pin it); a `tls-client-cert` certificate with more
+  than one URI SAN identifies no one. `forwarded-client-cert` trusts the header
+  only on a connection from a loopback address (Istio's `REDIRECT` interception
+  connects from `127.0.0.6`), so an extproc without its sidecar cannot be spoofed:
+  other callers have no identity and are refused on routes with `allowed_callers`,
+  counted in the new `ranger_extproc_caller_identity_refused{reason}` metric
+  (`no_header`, `invalid_header`, `non_loopback_peer`, `invalid_certificate`) and
+  logged once per reason. In that mode readiness also waits for the sidecar's
+  `127.0.0.1:15021/healthz/ready`, so a pod whose sidecar was never injected
+  stays unready and the proxies fail open; `TPROXY` interception is not
+  supported with it, and `--tls-cert` with it is refused at startup. The chart
+  derives no `allowed_callers` for an `InferencePool` route or a root-namespace
+  target: set them by hand.
 - **Helm: `extproc.namespace` and `extproc.podLabels`.** `ranger extproc` can
   run in a namespace other than the release's (an `InferencePool`'s
   `endpointPickerRef` names a Service in the pool's own namespace); its Secrets
@@ -64,15 +78,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **`ranger extproc` applies a route's `match` also when Envoy names the route.**
-  Before, `match` was consulted only when Envoy sent no `x-ranger-route`; a named
+- **Breaking: `ranger extproc` applies a route's `match` also when Envoy names
+  the route.** Before, `match` was consulted only when Envoy sent no `x-ranger-route`; a named
   route ignored its own `match`. Now a request that a named route's `match` does
   not hold for is passed through (reason `no_route`), records no load and names no
   destination. This lets a route enabled on a shared Envoy virtual host, such as a
   gateway's wildcard host, serve only its own authority. A route table that relied
   on a named route ignoring its `match` must remove the `match` or make it hold.
+  extproc logs a startup warning naming the routes that carry a `match`.
 - **`ranger extproc` accepts one `request_headers` message per ext_proc stream**,
-  as Envoy sends; a second ends the stream with `InvalidArgument`.
+  as Envoy sends; a second ends the stream with `InvalidArgument`. This is
+  protocol hygiene, not a load limit: `allowed_callers` controls who may add load.
 
 ### Fixed
 

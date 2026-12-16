@@ -403,7 +403,7 @@ extproc:
       - name: cart # no `match`: Istio sends no x-ranger-route
         job: default/cart
         key: [{ header: x-session-id }]
-        allowed_callers: # not derived: there is no istio.targets entry
+        allowed_callers: # set by hand, see below
           principals: [cluster.local/ns/shop/sa/cart-istio]
 istio:
   enabled: true
@@ -414,6 +414,20 @@ istio:
 One extproc release serves every path, so if you also use the sidecar and
 gateway paths, run it in `shop` for all of them; those paths work from any
 namespace.
+
+**Bind the route to the gateway yourself.** The chart derives `allowed_callers`
+only from `istio.targets`, and an `InferencePool` has no target, so its route
+gets none: without the lines above, any workload the `AuthorizationPolicy`
+admits (everything in `shop`, as configured here) may use the route. Name the
+gateway's service account as a principal. For a Gateway API gateway that Istio
+manages, the service account is `<gateway name>-istio`, so the gateway `cart` in
+`shop` is `cluster.local/ns/shop/sa/cart-istio`; confirm it with
+`kubectl -n shop get pod -l gateway.networking.k8s.io/gateway-name=cart -o jsonpath='{.items[0].spec.serviceAccountName}'`.
+The same holds for a target whose `sidecars.namespaces` includes the root
+namespace (`istio.rootNamespace`, every sidecar in the mesh): the chart leaves
+its route unbound, because it cannot name the clients, so list the real callers
+on the route yourself (`allowed_callers: { namespaces: [shop, checkout] }`, or
+`principals` for particular service accounts).
 
 **The route table needs a route without `match`.** Istio sends no
 `x-ranger-route`, so Ranger selects the route by its `match` conditions, and a
@@ -503,18 +517,22 @@ share one SPIFFE identity: **any container in an admitted namespace can open
 ext_proc streams to extproc directly.** The policy therefore keeps everyone else
 out and extproc decides the rest, per route. A direct caller can:
 
-| A direct caller in an admitted namespace…                            | What happens                                                                                                                                                  |
-| -------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| names a route with `x-ranger-route`                                  | it may use only routes whose `allowed_callers` admit its identity; for any other, extproc ends the stream with `PermissionDenied` (`reason="forbidden"`)      |
-| learns which pod owns a key                                          | yes, for the routes it may use. That is not a secret: it could send the request through its own sidecar and read which pod answered                           |
-| adds load to the `router` load source without sending a real request | at most one unit per stream: extproc accepts one `request_headers` message per stream (as Envoy sends) and ends the stream with `InvalidArgument` on a second |
-| steers a request to a pod of its choice                              | never: OverrideHost reads only the `envoy.lb` metadata that the proxy's own ext_proc call returns                                                             |
+| A direct caller in an admitted namespace…                            | What happens                                                                                                                                               |
+| -------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| names a route with `x-ranger-route`                                  | it may use only routes whose `allowed_callers` admit its identity; for any other, extproc ends the stream with `PermissionDenied` (`reason="forbidden"`)   |
+| learns which pod owns a key                                          | yes, for the routes it may use. That is not a secret: it could send the request through its own sidecar and read which pod answered                        |
+| adds load to the `router` load source without sending a real request | yes, on the routes it may use: as much as it could by sending real requests. `allowed_callers` is the control over who may do this; nothing else limits it |
+| steers a request to a pod of its choice                              | never: OverrideHost reads only the `envoy.lb` metadata that the proxy's own ext_proc call returns                                                          |
 
 **Routes are bound to callers.** A route may carry `allowed_callers` (`namespaces`
 and/or `principals`; see [Ranger behind Envoy](envoy.md#3-run-ranger-extproc)).
+`namespaces` matches the namespace of the caller's SPIFFE ID in **any** trust
+domain, as Istio's own `source.namespaces` does; list `principals`
+(`<trust domain>/ns/<ns>/sa/<sa>`) to pin the trust domain or a service account.
 extproc learns the caller from the identity source `--caller-identity`, which the
 chart sets to `forwarded-client-cert`: extproc reads the `x-forwarded-client-cert`
-header that **its own sidecar** adds. The chart sets the pod annotation
+header that **its own sidecar** adds, and trusts it only on a connection from a
+loopback address. The chart sets the pod annotation
 `proxy.istio.io/config: '{"proxyHeaders":{"forwardedClientCert":"SANITIZE_SET"}}'`
 so the sidecar replaces any value a caller sent with exactly one element
 describing the peer it verified. extproc accepts a header with exactly one
@@ -522,7 +540,38 @@ element and a SPIFFE URI, and treats anything else as no identity, so a forged
 header is replaced, or makes a second element and is refused. Do not use this
 identity source without that sidecar and annotation, and do not override the
 annotation (`FORWARD_ONLY` and `ALWAYS_FORWARD_ONLY` let a caller's header
-through). For each target the chart binds the route to its sidecar namespaces and
+through).
+
+**That holds only if the sidecar is there.** The chart requests injection with a
+pod label, but a namespace labelled `istio-injection=disabled`, a revision-only
+Istio install whose webhook does not match the label, or a webhook that is down
+with `failurePolicy: Ignore` leaves extproc without a sidecar. Then port 9002 is
+plain h2c that any pod can reach, and neither the `PeerAuthentication` nor the
+`AuthorizationPolicy` has a proxy to enforce it, so a header written by a client
+would be believed. extproc therefore trusts `x-forwarded-client-cert` only on a
+connection from a loopback address. With Istio's default `REDIRECT`
+interception, the sidecar connects to the application from `127.0.0.6`, and a
+pod elsewhere cannot send from a loopback address (the kernel drops it). Any
+other peer has no identity, and a route with `allowed_callers` refuses it with
+`PermissionDenied`. Each refusal is counted in
+`ranger_extproc_caller_identity_refused{reason}` (`no_header`, `invalid_header`,
+`non_loopback_peer`, `invalid_certificate`) and logged once per reason.
+
+In this mode extproc's readiness also waits for the sidecar's own readiness
+endpoint, `127.0.0.1:15021/healthz/ready`. A pod whose sidecar never arrived
+stays unready (`/readyz` says `waiting: no Istio sidecar answers ...`), so its
+Service has no endpoints and the proxies fail open to their own balancer instead
+of calling an extproc that would refuse them. Keep the extproc pods in
+`REDIRECT` interception: `TPROXY` (`sidecar.istio.io/interceptionMode: TPROXY`)
+preserves the caller's source address on the sidecar's connection to the
+application, so no stream passes the loopback check, every route with
+`allowed_callers` refuses every caller, and the proxies fail open (round robin,
+no affinity, visible in the metric and log). It is not supported with
+`forwarded-client-cert`. `--tls-cert` together with
+`--caller-identity forwarded-client-cert` is a startup error: an extproc that
+terminates TLS itself is not behind a sidecar that terminates mTLS for it.
+
+For each target the chart binds the route to its sidecar namespaces and
 its gateways' principals (or namespaces), unless the route sets its own
 `allowed_callers`. A target whose sidecars are in the root namespace, meaning
 every sidecar in the mesh, is left unbound. With `istio.failOpen` a caller that is
@@ -593,16 +642,18 @@ extproc is invisible to the proxies, which reconnect to another replica.
 
 ## Troubleshooting
 
-| Symptom                                                                                       | Likely cause                                                                                                                                                                                                                                              |
-| --------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| No stickiness; `fallback` outcomes or none counted                                            | The virtual host name in the filter is not the one the proxy has. `istioctl proxy-config routes <pod>.<ns>` shows `VHOST NAME`; for sidecars it is `<service>.<ns>.svc.<domain>:<port>` (`istio.clusterDomain`), for gateways `<host>:<port>`.            |
-| `Cluster not available` in the gateway or sidecar log                                         | The extproc Service is not in the proxy's scope: a `Sidecar` resource restricts egress, or (InferencePool) extproc is not in the pool's namespace.                                                                                                        |
-| `403 Forbidden` or RBAC denials on the ext_proc stream                                        | The caller's namespace is not in the `AuthorizationPolicy`: add the gateway's namespace to `istio.authorizationPolicy.namespaces`, or list the clients' namespaces in `sidecars.namespaces`.                                                              |
-| Every InferencePool request is a 500                                                          | `ranger extproc` older than the version that echoes `FULL_DUPLEX_STREAMED` bodies (`Spurious response message` in the gateway log); upgrade the image.                                                                                                    |
-| `no_route` or `unknown_route` outcomes                                                        | The route table has no route for the request. Istio sends no `x-ranger-route` on an InferencePool; the table needs a route without `match`.                                                                                                               |
-| `PermissionDenied`, or `reason="forbidden"` in `ranger_extproc_requests`                      | The caller is not in the route's `allowed_callers`: add its namespace to the target's `sidecars.namespaces`, or its principal to the gateway's `principals` (or the route's own `allowed_callers`). With `failOpen` the request still succeeds, unrouted. |
-| Requests to the target fail with 503 and response flag `NC`, after a `DestinationRule` change | Envoy rejected the target's cluster (the `DestinationRule` sets `consistentHash`, locality weights or subsets) and a proxy that started since never received it; see below.                                                                               |
-| The chart refuses a wildcard virtual host                                                     | A virtual host with `*` (such as `*:80`) serves other hosts too: give the target's route a `match.authority` (see [Gateways](#gateways)).                                                                                                                 |
+| Symptom                                                                                                                       | Likely cause                                                                                                                                                                                                                                                                                                                               |
+| ----------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| No stickiness; `fallback` outcomes or none counted                                                                            | The virtual host name in the filter is not the one the proxy has. `istioctl proxy-config routes <pod>.<ns>` shows `VHOST NAME`; for sidecars it is `<service>.<ns>.svc.<domain>:<port>` (`istio.clusterDomain`), for gateways `<host>:<port>`.                                                                                             |
+| `Cluster not available` in the gateway or sidecar log                                                                         | The extproc Service is not in the proxy's scope: a `Sidecar` resource restricts egress, or (InferencePool) extproc is not in the pool's namespace.                                                                                                                                                                                         |
+| `403 Forbidden` or RBAC denials on the ext_proc stream                                                                        | The caller's namespace is not in the `AuthorizationPolicy`: add the gateway's namespace to `istio.authorizationPolicy.namespaces`, or list the clients' namespaces in `sidecars.namespaces`.                                                                                                                                               |
+| Every InferencePool request is a 500                                                                                          | `ranger extproc` older than the version that echoes `FULL_DUPLEX_STREAMED` bodies (`Spurious response message` in the gateway log); upgrade the image.                                                                                                                                                                                     |
+| `no_route` or `unknown_route` outcomes                                                                                        | The route table has no route for the request. Istio sends no `x-ranger-route` on an InferencePool; the table needs a route without `match`.                                                                                                                                                                                                |
+| `PermissionDenied`, or `reason="forbidden"` in `ranger_extproc_requests`                                                      | The caller is not in the route's `allowed_callers`: add its namespace to the target's `sidecars.namespaces`, or its principal to the gateway's `principals` (or the route's own `allowed_callers`). With `failOpen` the request still succeeds, unrouted.                                                                                  |
+| extproc stays unready; `/readyz` says `waiting: no Istio sidecar answers ...`                                                 | The extproc pods have no sidecar: the namespace has `istio-injection=disabled`, the label does not match the revision-only webhook, or the webhook was down (`failurePolicy: Ignore`). Fix injection and restart the pods; until then the proxies balance on their own.                                                                    |
+| `ranger_extproc_caller_identity_refused{reason="non_loopback_peer"}` rises, and routes with `allowed_callers` refuse everyone | Streams are not arriving through extproc's own sidecar: the sidecar is missing, interception is `TPROXY`, or `traffic.sidecar.istio.io/excludeInboundPorts` excludes 9002. Use `REDIRECT` and do not exclude the port. Other reasons: `no_header`, `invalid_header` (not exactly one element with a SPIFFE URI) and `invalid_certificate`. |
+| Requests to the target fail with 503 and response flag `NC`, after a `DestinationRule` change                                 | Envoy rejected the target's cluster (the `DestinationRule` sets `consistentHash`, locality weights or subsets) and a proxy that started since never received it; see below.                                                                                                                                                                |
+| The chart refuses a wildcard virtual host                                                                                     | A virtual host with `*` (such as `*:80`) serves other hosts too: give the target's route a `match.authority` (see [Gateways](#gateways)).                                                                                                                                                                                                  |
 
 **A rejected target cluster.** Running proxies keep their last good cluster, so
 the first sign is often a restarted pod or a new gateway replica that cannot
