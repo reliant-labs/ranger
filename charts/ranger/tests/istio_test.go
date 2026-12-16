@@ -638,6 +638,16 @@ func TestExtprocRenderUnchanged(t *testing.T) {
 		return out
 	}
 	g, w := parse(got), parse(want)
+	// Helm 3 and 4 differ on whether a block scalar keeps its final newline,
+	// so the route table is compared without it: the golden file may have
+	// been rendered by either.
+	for _, m := range []map[string]map[string]any{g, w} {
+		if data, ok := at(m["ConfigMap"], "data").(map[string]any); ok {
+			for k, v := range data {
+				data[k] = strings.TrimRight(v.(string), "\n")
+			}
+		}
+	}
 	if len(w) != 5 {
 		t.Fatalf("golden has %d of the 5 extproc kinds", len(w))
 	}

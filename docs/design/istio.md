@@ -328,6 +328,7 @@ what bounds it now:
 - **Routes are bound to caller identities** (`allowed_callers` on a route:
   `namespaces` and/or `principals`). extproc learns the caller from a
   configurable identity source (`--caller-identity`):
+
   - `forwarded-client-cert`, behind its own Istio sidecar. The chart sets
     the extproc pods' `proxy.istio.io/config` to
     `proxyHeaders.forwardedClientCert: SANITIZE_SET`, so the sidecar
