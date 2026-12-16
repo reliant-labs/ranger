@@ -48,10 +48,11 @@ func (fixedRouter) Route(_ context.Context, req *adapterv1.RouteRequest) (*adapt
 // the response message. A failure here is a connect-go server bug; a pass
 // means the server frames correctly and the corruption is on the client.
 //
-// RANGER_GZIP_HAMMER_CALLS overrides the number of calls (default 200,000).
+// The default is 10,000 calls, which fits the race-enabled unit tier;
+// RANGER_GZIP_HAMMER_CALLS=1000000 is the run docs/design/adapter.md cites.
 func TestConnectGzipFramingUnderLoad(t *testing.T) {
-	testkit.Slow(t, "hammers a connect-go handler with hundreds of thousands of gRPC calls")
-	calls := 200_000
+	testkit.Slow(t, "hammers a connect-go handler with tens of thousands of gRPC calls")
+	calls := 10_000
 	if v := os.Getenv("RANGER_GZIP_HAMMER_CALLS"); v != "" {
 		var err error
 		if calls, err = strconv.Atoi(v); err != nil {
