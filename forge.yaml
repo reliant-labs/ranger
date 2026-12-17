@@ -18,6 +18,9 @@ harness: reliant
 # idp-steps.yaml again (migrations/v1.15.0/sign-in-opt-out).
 features:
     sign_in: false
+    # Ranger's operator docs live in docs/; forge's generated runbook pages
+    # (docs/runbooks/) describe forge-hosted operations Ranger does not use.
+    runbooks: false
 config:
     enforce_typed_access: warn
 # Ranger deploys with its own Helm chart (charts/ranger); dev is its only
