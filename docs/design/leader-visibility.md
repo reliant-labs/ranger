@@ -184,7 +184,13 @@ Two older defects showed up in the new logs, and both are fixed:
   applying the generation then reported one above what the leader held,
   which is how a restore looks. The result was a regression quarantine and
   a start-over publish. After any failed publish the leader now reloads the
-  latest generation before deciding again.
+  latest generation before deciding again. A start-over (the republish
+  after a regression) whose outcome is unknown also restarts the
+  quarantine at that reload, since it may have committed. The reload
+  cannot tell that from the stored latest: a leader that took over
+  meanwhile publishes above it, and the history is pruned. If the runner
+  loses its lease first, the quarantine it hands on runs from when it
+  stopped.
 
 On the branch with these fixes, the #31 shape did not occur in 30 runs of
 the two settings that produced it (the baseline had 1 in 21). After a

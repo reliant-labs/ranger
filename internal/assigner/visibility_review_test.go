@@ -206,3 +206,86 @@ func TestFlappingWarnRateLimited(t *testing.T) {
 		t.Errorf("flapping warnings a window later = %d, want 2", n)
 	}
 }
+
+// uncertainStartOver drives r to a start-over (a task reports a generation
+// far above the history) whose publish commits but loses its
+// acknowledgement, on a clock that moves a minute during the publish. It
+// returns the commit time and the clock's setter.
+func uncertainStartOver(t *testing.T, w *world, r *runner) (commit time.Time, clock *time.Time) {
+	t.Helper()
+	r.quarantineFrom = r.s.now().Add(-time.Hour)
+	if err := r.step(t.Context(), trigMembership); err != nil {
+		t.Fatal(err)
+	}
+	g1 := decodeLast(t, w)
+	w.tasks = []store.Task{leasedTask("a", g1.Generation+20, 0), leasedTask("b", g1.Generation, 0)}
+	now := r.s.now()
+	clock = &now
+	r.s.now = func() time.Time { return *clock }
+	publish := w.m.PublishLeasedAssignmentFunc
+	w.m.PublishLeasedAssignmentFunc = func(ctx context.Context, l store.Lease, a *sharedv1.Assignment, h int, f store.Fencing) (store.AssignmentMeta, error) {
+		*clock = clock.Add(time.Minute)
+		if _, err := publish(ctx, l, a, h, f); err != nil {
+			return store.AssignmentMeta{}, err
+		}
+		return store.AssignmentMeta{}, errTest // committed, acknowledgement lost
+	}
+	commit = clock.Add(time.Minute)
+	if err := r.step(t.Context(), trigPoll); err != nil {
+		t.Fatal(err)
+	}
+	w.m.PublishLeasedAssignmentFunc = publish
+	return commit, clock
+}
+
+// TestResumeAfterUncertainStartOver (the re-review's probe): the runner
+// loses its lease before the reload that would have restarted the
+// quarantine, and this replica takes the lease back under the same epoch.
+// The resumed quarantine must still run from (at least) the commit.
+func TestResumeAfterUncertainStartOver(t *testing.T) {
+	w, _ := leasedWorld()
+	w.tasks = []store.Task{leasedTask("a", 0, 0), leasedTask("b", 0, 0)}
+	r := newTestRunner(t, w, leasedSpec())
+	commit, clock := uncertainStartOver(t, w, r)
+	// The runner loses its lease before its next step (no reload).
+	prior := resumeStateOf(r)
+	l := store.Lease{Holder: r.s.holder, Epoch: prior.epoch}
+	r2 := newRunner(r.s, r.currentJob(), l, *clock, func() {})
+	r2.leadSince = r2.leadSince.Add(-time.Hour)
+	r2.resumeQuarantine(prior, l)
+	*clock = clock.Add(time.Second)
+	if err := r2.step(t.Context(), trigMembership); err != nil {
+		t.Fatal(err)
+	}
+	if r2.quarantineFrom.Before(commit) || r2.quarantineCause != metrics.QuarantineStartOver {
+		t.Errorf("resumed quarantine runs from %v (%s), before the unacknowledged start-over's commit %v",
+			r2.quarantineFrom, r2.quarantineCause, commit)
+	}
+}
+
+// TestTakeoverAfterUncertainStartOver: another replica leads between the
+// uncertain start-over and the reload (an epoch change), so the reload finds
+// that leader's latest, not the start-over. Whether it committed cannot be
+// told from the latest, so the quarantine restarts anyway.
+func TestTakeoverAfterUncertainStartOver(t *testing.T) {
+	w, _ := leasedWorld()
+	w.tasks = []store.Task{leasedTask("a", 0, 0), leasedTask("b", 0, 0)}
+	r := newTestRunner(t, w, leasedSpec())
+	commit, clock := uncertainStartOver(t, w, r)
+	// Another leader publishes above the start-over; this replica's lease
+	// comes back under a new epoch (keepLease hands the loop a takeover).
+	other := proto.Clone(w.latest).(*sharedv1.Assignment)
+	other.Generation++
+	other.PublishId = "another-leader"
+	w.latest = other
+	w.tasks = []store.Task{leasedTask("a", other.Generation, 0), leasedTask("b", other.Generation, 0)}
+	*clock = clock.Add(time.Second)
+	r.forgetForTakeover()
+	if err := r.step(t.Context(), trigMembership); err != nil {
+		t.Fatal(err)
+	}
+	if r.quarantineFrom.Before(commit) || r.quarantineCause != metrics.QuarantineStartOver {
+		t.Errorf("after a takeover, the uncertain start-over's quarantine runs from %v (%s), before its possible commit %v",
+			r.quarantineFrom, r.quarantineCause, commit)
+	}
+}

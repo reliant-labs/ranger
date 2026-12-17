@@ -190,4 +190,16 @@ func TestRecentLeaseLossesGauge(t *testing.T) {
 	if _, ok := gauge(t, "ranger_assigner_recent_lease_losses", job); ok {
 		t.Error("recent losses still reported long after the last loss")
 	}
+
+	// Entries are pruned when another job's losses are recorded too, so
+	// they do not pile up where nothing collects.
+	RecordRecentLeaseLosses(t.Context(), "test/old", []time.Time{now}, window)
+	now = now.Add(3 * window)
+	RecordRecentLeaseLosses(t.Context(), "test/new", []time.Time{now}, window)
+	recentLossesMu.Lock()
+	_, kept := recentLosses["test/old"]
+	recentLossesMu.Unlock()
+	if kept {
+		t.Error("an expired entry survived a later write")
+	}
 }

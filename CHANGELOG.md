@@ -48,11 +48,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   replica that took the lease back under the same epoch, meaning no other
   replica had led, restarted a full lease of quarantine at every re-take.
   It now resumes the quarantine it already had.
-- A LEASED start-over publish (after a history regression) that committed
-  but lost its acknowledgement now restarts the leader's quarantine, as a
-  successful one does. Before, the reload that followed cleared the
-  regression, and the quarantine ended one lease after detection rather
-  than one lease after the commit.
+- A LEASED start-over publish (after a history regression) whose outcome
+  is unknown, because it failed but may have committed, now restarts the
+  leader's quarantine at the next reload, as a successful one does. If the
+  leader loses its lease first, the quarantine it hands to its successor
+  on the same replica runs from when it stopped. Before, the reload cleared
+  the regression, and the quarantine could end one lease after detection
+  rather than one lease after the commit.
 - One failed read of a deleted job's lease tombstone quarantined a LEASED
   leader for about an hour. It now stays quarantined only until a read
   succeeds.

@@ -115,14 +115,19 @@ func (r *runner) loadPrevious(ctx context.Context) error {
 	// is a regress: republish it above the floor.
 	r.regressed = prev != nil && r.highWater > prev.Generation
 	r.prevLoaded = true
-	if id := r.uncertainStartOver; id != "" {
+	if r.uncertainStartOver != "" {
+		// A start-over whose outcome was unknown may have committed: as on
+		// its success path, trust no fact for one lease from now, which is
+		// after the commit if there was one (fix 14). Restarted whatever
+		// the reload finds. The stored latest carrying its publish_id says
+		// it committed, but another latest does not say it did not: a
+		// leader that took over meanwhile publishes above it, and the
+		// history it would be looked up in is pruned (history_limit). If
+		// it did not commit, the regression stands and its retry restarts
+		// the quarantine again at its own commit. The cost is one lease of
+		// quarantine after an uncertain start-over, which is rare.
 		r.uncertainStartOver = ""
-		if prev != nil && prev.PublishID == id {
-			// The start-over committed with its acknowledgement lost: as
-			// on its success path, trust no fact for one lease from now,
-			// which is after the commit (fix 14).
-			r.restartQuarantine(metrics.QuarantineStartOver)
-		}
+		r.restartQuarantine(metrics.QuarantineStartOver)
 	}
 	return nil
 }

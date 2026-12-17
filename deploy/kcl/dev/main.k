@@ -153,16 +153,22 @@ _alerts_port = plugin.resolve_port("ranger-dev-alerts", 9095) if _observability 
 # was lost at least twice within ten lease_ttl, summed over replicas
 # (ranger_assigner_recent_lease_losses, what the leader's flapping warning
 # counts). Both read gauges, so the threshold lives in one place: the code.
+#
+# A replica that stops leading a job, or stops running, stops reporting it,
+# but its last sample stays in the table. So each query only counts what was
+# reported recently: metrics are exported every 60s, and 90s covers one
+# export plus its delay. RangerJobStalled reads the newest sample of the job
+# from any replica, so the new leader's 0 replaces the old leader's 1 at its
+# first export after a failover. RangerLeaderFlapping sums each replica's
+# newest sample, counting only replicas that reported within 90s.
 _assigner_alerts = [
     forge.AlertRule {
         alert = "RangerJobStalled"
         expr = """
-SELECT job, max(v) AS value FROM (
-    SELECT Attributes['job'] AS job, ResourceAttributes['service.instance.id'] AS instance, argMax(Value, TimeUnix) AS v
-    FROM otel_metrics_gauge
-    WHERE MetricName = 'ranger_assigner_stalled' AND TimeUnix >= now() - INTERVAL 2 MINUTE
-    GROUP BY job, instance
-) GROUP BY job HAVING value >= 1"""
+SELECT Attributes['job'] AS job, argMax(Value, TimeUnix) AS value
+FROM otel_metrics_gauge
+WHERE MetricName = 'ranger_assigner_stalled' AND TimeUnix >= now() - INTERVAL 90 SECOND
+GROUP BY job HAVING value >= 1"""
         "for" = "1m"
         labels = {severity = "warning"}
         annotations = {summary = "Ranger job {{ $labels.job }}: its leader has decided nothing for longer than its stall threshold (GetJobStatus leader_status says why)"}
@@ -173,7 +179,7 @@ SELECT job, max(v) AS value FROM (
 SELECT job, sum(v) AS value FROM (
     SELECT Attributes['job'] AS job, ResourceAttributes['service.instance.id'] AS instance, argMax(Value, TimeUnix) AS v
     FROM otel_metrics_gauge
-    WHERE MetricName = 'ranger_assigner_recent_lease_losses' AND TimeUnix >= now() - INTERVAL 2 MINUTE
+    WHERE MetricName = 'ranger_assigner_recent_lease_losses' AND TimeUnix >= now() - INTERVAL 90 SECOND
     GROUP BY job, instance
 ) GROUP BY job HAVING value >= 2"""
         "for" = "1m"

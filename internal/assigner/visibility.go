@@ -312,5 +312,11 @@ func resumeStateOf(r *runner) resumeState {
 		rs.highWater = max(rs.highWater, r.prev.Generation)
 		rs.prevGeneration, rs.prevPublishID = r.prev.Generation, r.prev.PublishID
 	}
+	if r.uncertainStartOver != "" {
+		// A start-over whose outcome is unknown may have committed, at the
+		// latest before r stopped: its quarantine runs from now, as the
+		// reload r never made would have restarted it (loadPrevious).
+		rs.quarantineFrom, rs.quarantineCause = r.s.now(), metrics.QuarantineStartOver
+	}
 	return rs
 }

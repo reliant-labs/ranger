@@ -207,7 +207,7 @@ func init() {
 					n++
 				}
 			}
-			if len(lw.at) == 0 || now.Sub(lw.at[len(lw.at)-1]) >= 2*lw.window {
+			if lw.expired(now) {
 				delete(recentLosses, job)
 				continue
 			}
@@ -294,9 +294,21 @@ func leadingGauge(job string) *jobGauge {
 // the last window (the flapping detector's view); the gauge counts those
 // still within window at collection time.
 func RecordRecentLeaseLosses(_ context.Context, job string, losses []time.Time, window time.Duration) {
+	now := clock()
 	recentLossesMu.Lock()
 	recentLosses[job] = lossWindow{at: append([]time.Time(nil), losses...), window: window}
+	for j, lw := range recentLosses { // prune here too: collection may never run
+		if lw.expired(now) {
+			delete(recentLosses, j)
+		}
+	}
 	recentLossesMu.Unlock()
+}
+
+// expired reports whether the entry is past being exported: twice its
+// window after its last loss.
+func (lw lossWindow) expired(now time.Time) bool {
+	return len(lw.at) == 0 || now.Sub(lw.at[len(lw.at)-1]) >= 2*lw.window
 }
 
 // lossWindow is one job's recent lease losses on this replica.
