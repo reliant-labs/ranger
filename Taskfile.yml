@@ -212,6 +212,18 @@ tasks:
     cmds:
       - '{{.CAPTURE}} test capture --no-record{{if contains "-json" .CLI_ARGS}} --render raw{{end}} -- go test -short {{if not (regexMatch "(^|[[:space:]])--?json(=true)?([[:space:]]|$)" .CLI_ARGS)}}-json {{end}}-timeout 60s {{if .CLI_ARGS}}{{.CLI_ARGS}}{{else}}./...{{end}}'
 
+  test:32bit:
+    # The wire decoders (FromProto, ApplyDelta) turn uint32 counts and
+    # indexes off the wire into ints. On a 32-bit platform an int is 32 bits,
+    # where a careless conversion wraps negative and panics instead of
+    # refusing the message; amd64 CI cannot see that. 386 runs natively on
+    # the amd64 runners.
+    desc: "pkg/keyspace (the wire decoders) under GOARCH=386, where an int is 32 bits"
+    env:
+      GOARCH: "386"
+    cmds:
+      - go test -short -timeout 120s ./pkg/keyspace/
+
   test:integration:
     desc: Run integration tests (uses -tags=integration; may require docker compose)
     cmds:

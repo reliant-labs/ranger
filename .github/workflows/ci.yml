@@ -282,6 +282,8 @@ jobs:
         # Without the pass-through the key would go silently dead the moment
         # the test command moved out of this workflow.
         run: task test
+      - name: Wire decoders on 32-bit
+        run: task test:32bit
       # The lanes above ran through `forge test capture`, which recorded their
       # results and coverage under .forge/tests/runs/. This summarises the run
       # and uploads it to the project's control plane (results, coverage counts

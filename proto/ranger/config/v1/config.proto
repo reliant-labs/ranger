@@ -568,6 +568,13 @@ message RangerConfig {
     flag: "ranger-kubeconfig"
     description: "Kubeconfig file the kubernetes membership source uses, for development outside a cluster. Empty uses the in-cluster ServiceAccount ($KUBECONFIG is not read). Read only when kubernetes_namespaces is set."
   }];
+
+  bool disable_watch_deltas = 23 [(forge.v1.config) = {
+    env_var: "RANGER_DISABLE_WATCH_DELTAS"
+    flag: "ranger-disable-watch-deltas"
+    default_value: "false"
+    description: "Send WatchAssignment clients full assignments only. By default a client that accepts them gets deltas (the changes since the assignment it holds, verified by a digest) when they are smaller (docs/design/delta-watch.md); true makes the server behave like one that predates deltas."
+  }];
 }
 
 // ExtprocConfig is `ranger extproc`'s own surface: the Envoy ext_proc

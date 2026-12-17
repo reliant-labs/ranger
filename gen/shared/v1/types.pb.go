@@ -552,6 +552,256 @@ func (x *RangeTable) GetReplicaStates() []ReplicaState {
 	return nil
 }
 
+// AssignmentDelta is an assignment (the target) expressed as its changes
+// from another assignment of the same job (the base), sent on the watch
+// stream to callers that set WatchAssignmentRequest.accept_deltas (see
+// docs/design/delta-watch.md). A reader applies it only to an assignment
+// whose digest is base_digest, and keeps the result only if its digest is
+// digest; otherwise it discards the delta and asks for a full assignment.
+//
+// The target's ranges are the base's, with each edit of range_edits
+// replacing a run of consecutive base ranges by new ones over the same keys.
+// Its tasks are the base's, minus removed_task_ids, with upserted_tasks added
+// or replacing the task of the same id.
+type AssignmentDelta struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The job of both base and target.
+	JobId string `protobuf:"bytes,1,opt,name=job_id,json=jobId,proto3" json:"job_id,omitempty"`
+	// The base: its generation and digest.
+	BaseGeneration uint64 `protobuf:"varint,2,opt,name=base_generation,json=baseGeneration,proto3" json:"base_generation,omitempty"`
+	BaseDigest     []byte `protobuf:"bytes,3,opt,name=base_digest,json=baseDigest,proto3" json:"base_digest,omitempty"`
+	// The target's header, as in Assignment.
+	Job         *JobRef                `protobuf:"bytes,4,opt,name=job,proto3" json:"job,omitempty"`
+	Generation  uint64                 `protobuf:"varint,5,opt,name=generation,proto3" json:"generation,omitempty"`
+	CreatedAt   *timestamppb.Timestamp `protobuf:"bytes,6,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
+	Stats       *AssignmentStats       `protobuf:"bytes,7,opt,name=stats,proto3" json:"stats,omitempty"`
+	PublishId   string                 `protobuf:"bytes,8,opt,name=publish_id,json=publishId,proto3" json:"publish_id,omitempty"`
+	MinReplicas uint32                 `protobuf:"varint,9,opt,name=min_replicas,json=minReplicas,proto3" json:"min_replicas,omitempty"`
+	// Whether the target belongs to a LEASED job (an Assignment says so by
+	// carrying replica states).
+	Leased bool `protobuf:"varint,10,opt,name=leased,proto3" json:"leased,omitempty"`
+	// Tasks of the base that the target does not have.
+	RemovedTaskIds []string `protobuf:"bytes,11,rep,name=removed_task_ids,json=removedTaskIds,proto3" json:"removed_task_ids,omitempty"`
+	// Tasks the target has that the base lacks or has with other fields,
+	// whole, sorted by task id.
+	UpsertedTasks []*AssignedTask `protobuf:"bytes,12,rep,name=upserted_tasks,json=upsertedTasks,proto3" json:"upserted_tasks,omitempty"`
+	RangeEdits    *RangeEdits     `protobuf:"bytes,13,opt,name=range_edits,json=rangeEdits,proto3" json:"range_edits,omitempty"`
+	// The digest of the target: SHA-256 of its canonical encoding
+	// (keyspace.Assignment.Digest, "ranger-assignment-digest/v1").
+	Digest        []byte `protobuf:"bytes,14,opt,name=digest,proto3" json:"digest,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AssignmentDelta) Reset() {
+	*x = AssignmentDelta{}
+	mi := &file_shared_v1_types_proto_msgTypes[4]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AssignmentDelta) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AssignmentDelta) ProtoMessage() {}
+
+func (x *AssignmentDelta) ProtoReflect() protoreflect.Message {
+	mi := &file_shared_v1_types_proto_msgTypes[4]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AssignmentDelta.ProtoReflect.Descriptor instead.
+func (*AssignmentDelta) Descriptor() ([]byte, []int) {
+	return file_shared_v1_types_proto_rawDescGZIP(), []int{4}
+}
+
+func (x *AssignmentDelta) GetJobId() string {
+	if x != nil {
+		return x.JobId
+	}
+	return ""
+}
+
+func (x *AssignmentDelta) GetBaseGeneration() uint64 {
+	if x != nil {
+		return x.BaseGeneration
+	}
+	return 0
+}
+
+func (x *AssignmentDelta) GetBaseDigest() []byte {
+	if x != nil {
+		return x.BaseDigest
+	}
+	return nil
+}
+
+func (x *AssignmentDelta) GetJob() *JobRef {
+	if x != nil {
+		return x.Job
+	}
+	return nil
+}
+
+func (x *AssignmentDelta) GetGeneration() uint64 {
+	if x != nil {
+		return x.Generation
+	}
+	return 0
+}
+
+func (x *AssignmentDelta) GetCreatedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.CreatedAt
+	}
+	return nil
+}
+
+func (x *AssignmentDelta) GetStats() *AssignmentStats {
+	if x != nil {
+		return x.Stats
+	}
+	return nil
+}
+
+func (x *AssignmentDelta) GetPublishId() string {
+	if x != nil {
+		return x.PublishId
+	}
+	return ""
+}
+
+func (x *AssignmentDelta) GetMinReplicas() uint32 {
+	if x != nil {
+		return x.MinReplicas
+	}
+	return 0
+}
+
+func (x *AssignmentDelta) GetLeased() bool {
+	if x != nil {
+		return x.Leased
+	}
+	return false
+}
+
+func (x *AssignmentDelta) GetRemovedTaskIds() []string {
+	if x != nil {
+		return x.RemovedTaskIds
+	}
+	return nil
+}
+
+func (x *AssignmentDelta) GetUpsertedTasks() []*AssignedTask {
+	if x != nil {
+		return x.UpsertedTasks
+	}
+	return nil
+}
+
+func (x *AssignmentDelta) GetRangeEdits() *RangeEdits {
+	if x != nil {
+		return x.RangeEdits
+	}
+	return nil
+}
+
+func (x *AssignmentDelta) GetDigest() []byte {
+	if x != nil {
+		return x.Digest
+	}
+	return nil
+}
+
+// RangeEdits are a delta's range changes, column-wise: one entry per edit in
+// keep, remove and add, in key order. Edit i leaves keep[i] base ranges as
+// they are, then replaces the next remove[i] base ranges (at least 1) by
+// add[i] ranges (at least 1) covering the same keys; base ranges after the
+// last edit are kept. The added ranges of every edit are in `ranges`, in
+// order, as in Assignment.ranges except that:
+//
+//	start_deltas    the first range of each edit starts where the first
+//	                range it replaces started: its value is 0. Each later
+//	                one is relative to the previous range of the edit.
+//	replica_tasks   index the target's task table sorted by task id.
+//	replica_since   ages against the target's generation.
+//	replica_states  present for every replica iff the delta is leased.
+type RangeEdits struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Keep          []uint32               `protobuf:"varint,1,rep,packed,name=keep,proto3" json:"keep,omitempty"`
+	Remove        []uint32               `protobuf:"varint,2,rep,packed,name=remove,proto3" json:"remove,omitempty"`
+	Add           []uint32               `protobuf:"varint,3,rep,packed,name=add,proto3" json:"add,omitempty"`
+	Ranges        *RangeTable            `protobuf:"bytes,4,opt,name=ranges,proto3" json:"ranges,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RangeEdits) Reset() {
+	*x = RangeEdits{}
+	mi := &file_shared_v1_types_proto_msgTypes[5]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RangeEdits) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RangeEdits) ProtoMessage() {}
+
+func (x *RangeEdits) ProtoReflect() protoreflect.Message {
+	mi := &file_shared_v1_types_proto_msgTypes[5]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RangeEdits.ProtoReflect.Descriptor instead.
+func (*RangeEdits) Descriptor() ([]byte, []int) {
+	return file_shared_v1_types_proto_rawDescGZIP(), []int{5}
+}
+
+func (x *RangeEdits) GetKeep() []uint32 {
+	if x != nil {
+		return x.Keep
+	}
+	return nil
+}
+
+func (x *RangeEdits) GetRemove() []uint32 {
+	if x != nil {
+		return x.Remove
+	}
+	return nil
+}
+
+func (x *RangeEdits) GetAdd() []uint32 {
+	if x != nil {
+		return x.Add
+	}
+	return nil
+}
+
+func (x *RangeEdits) GetRanges() *RangeTable {
+	if x != nil {
+		return x.Ranges
+	}
+	return nil
+}
+
 // AssignmentStats describes how an assignment was produced.
 type AssignmentStats struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -584,7 +834,7 @@ type AssignmentStats struct {
 
 func (x *AssignmentStats) Reset() {
 	*x = AssignmentStats{}
-	mi := &file_shared_v1_types_proto_msgTypes[4]
+	mi := &file_shared_v1_types_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -596,7 +846,7 @@ func (x *AssignmentStats) String() string {
 func (*AssignmentStats) ProtoMessage() {}
 
 func (x *AssignmentStats) ProtoReflect() protoreflect.Message {
-	mi := &file_shared_v1_types_proto_msgTypes[4]
+	mi := &file_shared_v1_types_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -609,7 +859,7 @@ func (x *AssignmentStats) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AssignmentStats.ProtoReflect.Descriptor instead.
 func (*AssignmentStats) Descriptor() ([]byte, []int) {
-	return file_shared_v1_types_proto_rawDescGZIP(), []int{4}
+	return file_shared_v1_types_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *AssignmentStats) GetImbalance() float64 {
@@ -682,7 +932,7 @@ type LoadReport struct {
 
 func (x *LoadReport) Reset() {
 	*x = LoadReport{}
-	mi := &file_shared_v1_types_proto_msgTypes[5]
+	mi := &file_shared_v1_types_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -694,7 +944,7 @@ func (x *LoadReport) String() string {
 func (*LoadReport) ProtoMessage() {}
 
 func (x *LoadReport) ProtoReflect() protoreflect.Message {
-	mi := &file_shared_v1_types_proto_msgTypes[5]
+	mi := &file_shared_v1_types_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -707,7 +957,7 @@ func (x *LoadReport) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LoadReport.ProtoReflect.Descriptor instead.
 func (*LoadReport) Descriptor() ([]byte, []int) {
-	return file_shared_v1_types_proto_rawDescGZIP(), []int{5}
+	return file_shared_v1_types_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *LoadReport) GetGeneration() uint64 {
@@ -755,7 +1005,7 @@ type Range struct {
 
 func (x *Range) Reset() {
 	*x = Range{}
-	mi := &file_shared_v1_types_proto_msgTypes[6]
+	mi := &file_shared_v1_types_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -767,7 +1017,7 @@ func (x *Range) String() string {
 func (*Range) ProtoMessage() {}
 
 func (x *Range) ProtoReflect() protoreflect.Message {
-	mi := &file_shared_v1_types_proto_msgTypes[6]
+	mi := &file_shared_v1_types_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -780,7 +1030,7 @@ func (x *Range) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Range.ProtoReflect.Descriptor instead.
 func (*Range) Descriptor() ([]byte, []int) {
-	return file_shared_v1_types_proto_rawDescGZIP(), []int{6}
+	return file_shared_v1_types_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *Range) GetStart() uint64 {
@@ -847,7 +1097,35 @@ const file_shared_v1_types_proto_rawDesc = "" +
 	"\x0ereplica_counts\x18\x02 \x03(\rR\rreplicaCounts\x12#\n" +
 	"\rreplica_tasks\x18\x03 \x03(\rR\freplicaTasks\x12#\n" +
 	"\rreplica_since\x18\x04 \x03(\x04R\freplicaSince\x12>\n" +
-	"\x0ereplica_states\x18\x05 \x03(\x0e2\x17.shared.v1.ReplicaStateR\rreplicaStates\"\x9b\x02\n" +
+	"\x0ereplica_states\x18\x05 \x03(\x0e2\x17.shared.v1.ReplicaStateR\rreplicaStates\"\xb8\x04\n" +
+	"\x0fAssignmentDelta\x12\x15\n" +
+	"\x06job_id\x18\x01 \x01(\tR\x05jobId\x12'\n" +
+	"\x0fbase_generation\x18\x02 \x01(\x04R\x0ebaseGeneration\x12\x1f\n" +
+	"\vbase_digest\x18\x03 \x01(\fR\n" +
+	"baseDigest\x12#\n" +
+	"\x03job\x18\x04 \x01(\v2\x11.shared.v1.JobRefR\x03job\x12\x1e\n" +
+	"\n" +
+	"generation\x18\x05 \x01(\x04R\n" +
+	"generation\x129\n" +
+	"\n" +
+	"created_at\x18\x06 \x01(\v2\x1a.google.protobuf.TimestampR\tcreatedAt\x120\n" +
+	"\x05stats\x18\a \x01(\v2\x1a.shared.v1.AssignmentStatsR\x05stats\x12\x1d\n" +
+	"\n" +
+	"publish_id\x18\b \x01(\tR\tpublishId\x12!\n" +
+	"\fmin_replicas\x18\t \x01(\rR\vminReplicas\x12\x16\n" +
+	"\x06leased\x18\n" +
+	" \x01(\bR\x06leased\x12(\n" +
+	"\x10removed_task_ids\x18\v \x03(\tR\x0eremovedTaskIds\x12>\n" +
+	"\x0eupserted_tasks\x18\f \x03(\v2\x17.shared.v1.AssignedTaskR\rupsertedTasks\x126\n" +
+	"\vrange_edits\x18\r \x01(\v2\x15.shared.v1.RangeEditsR\n" +
+	"rangeEdits\x12\x16\n" +
+	"\x06digest\x18\x0e \x01(\fR\x06digest\"y\n" +
+	"\n" +
+	"RangeEdits\x12\x12\n" +
+	"\x04keep\x18\x01 \x03(\rR\x04keep\x12\x16\n" +
+	"\x06remove\x18\x02 \x03(\rR\x06remove\x12\x10\n" +
+	"\x03add\x18\x03 \x03(\rR\x03add\x12-\n" +
+	"\x06ranges\x18\x04 \x01(\v2\x15.shared.v1.RangeTableR\x06ranges\"\x9b\x02\n" +
 	"\x0fAssignmentStats\x12\x1c\n" +
 	"\timbalance\x18\x01 \x01(\x01R\timbalance\x12\x1b\n" +
 	"\tkey_churn\x18\x02 \x01(\x01R\bkeyChurn\x12\x1d\n" +
@@ -902,7 +1180,7 @@ func file_shared_v1_types_proto_rawDescGZIP() []byte {
 }
 
 var file_shared_v1_types_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
-var file_shared_v1_types_proto_msgTypes = make([]protoimpl.MessageInfo, 7)
+var file_shared_v1_types_proto_msgTypes = make([]protoimpl.MessageInfo, 9)
 var file_shared_v1_types_proto_goTypes = []any{
 	(HashFunction)(0),             // 0: shared.v1.HashFunction
 	(ConsistencyMode)(0),          // 1: shared.v1.ConsistencyMode
@@ -911,26 +1189,34 @@ var file_shared_v1_types_proto_goTypes = []any{
 	(*Assignment)(nil),            // 4: shared.v1.Assignment
 	(*AssignedTask)(nil),          // 5: shared.v1.AssignedTask
 	(*RangeTable)(nil),            // 6: shared.v1.RangeTable
-	(*AssignmentStats)(nil),       // 7: shared.v1.AssignmentStats
-	(*LoadReport)(nil),            // 8: shared.v1.LoadReport
-	(*Range)(nil),                 // 9: shared.v1.Range
-	(*timestamppb.Timestamp)(nil), // 10: google.protobuf.Timestamp
+	(*AssignmentDelta)(nil),       // 7: shared.v1.AssignmentDelta
+	(*RangeEdits)(nil),            // 8: shared.v1.RangeEdits
+	(*AssignmentStats)(nil),       // 9: shared.v1.AssignmentStats
+	(*LoadReport)(nil),            // 10: shared.v1.LoadReport
+	(*Range)(nil),                 // 11: shared.v1.Range
+	(*timestamppb.Timestamp)(nil), // 12: google.protobuf.Timestamp
 }
 var file_shared_v1_types_proto_depIdxs = []int32{
 	3,  // 0: shared.v1.Assignment.job:type_name -> shared.v1.JobRef
-	10, // 1: shared.v1.Assignment.created_at:type_name -> google.protobuf.Timestamp
+	12, // 1: shared.v1.Assignment.created_at:type_name -> google.protobuf.Timestamp
 	5,  // 2: shared.v1.Assignment.tasks:type_name -> shared.v1.AssignedTask
-	7,  // 3: shared.v1.Assignment.stats:type_name -> shared.v1.AssignmentStats
+	9,  // 3: shared.v1.Assignment.stats:type_name -> shared.v1.AssignmentStats
 	6,  // 4: shared.v1.Assignment.ranges:type_name -> shared.v1.RangeTable
 	2,  // 5: shared.v1.RangeTable.replica_states:type_name -> shared.v1.ReplicaState
-	10, // 6: shared.v1.LoadReport.window_start:type_name -> google.protobuf.Timestamp
-	10, // 7: shared.v1.LoadReport.window_end:type_name -> google.protobuf.Timestamp
-	9,  // 8: shared.v1.LoadReport.ranges:type_name -> shared.v1.Range
-	9,  // [9:9] is the sub-list for method output_type
-	9,  // [9:9] is the sub-list for method input_type
-	9,  // [9:9] is the sub-list for extension type_name
-	9,  // [9:9] is the sub-list for extension extendee
-	0,  // [0:9] is the sub-list for field type_name
+	3,  // 6: shared.v1.AssignmentDelta.job:type_name -> shared.v1.JobRef
+	12, // 7: shared.v1.AssignmentDelta.created_at:type_name -> google.protobuf.Timestamp
+	9,  // 8: shared.v1.AssignmentDelta.stats:type_name -> shared.v1.AssignmentStats
+	5,  // 9: shared.v1.AssignmentDelta.upserted_tasks:type_name -> shared.v1.AssignedTask
+	8,  // 10: shared.v1.AssignmentDelta.range_edits:type_name -> shared.v1.RangeEdits
+	6,  // 11: shared.v1.RangeEdits.ranges:type_name -> shared.v1.RangeTable
+	12, // 12: shared.v1.LoadReport.window_start:type_name -> google.protobuf.Timestamp
+	12, // 13: shared.v1.LoadReport.window_end:type_name -> google.protobuf.Timestamp
+	11, // 14: shared.v1.LoadReport.ranges:type_name -> shared.v1.Range
+	15, // [15:15] is the sub-list for method output_type
+	15, // [15:15] is the sub-list for method input_type
+	15, // [15:15] is the sub-list for extension type_name
+	15, // [15:15] is the sub-list for extension extendee
+	0,  // [0:15] is the sub-list for field type_name
 }
 
 func init() { file_shared_v1_types_proto_init() }
@@ -944,7 +1230,7 @@ func file_shared_v1_types_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_shared_v1_types_proto_rawDesc), len(file_shared_v1_types_proto_rawDesc)),
 			NumEnums:      3,
-			NumMessages:   7,
+			NumMessages:   9,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

@@ -45,7 +45,7 @@ type Subscription struct {
 	once    sync.Once
 
 	mu      sync.Mutex
-	latest  *sharedv1.Assignment
+	latest  *Version
 	err     error
 	endOnce sync.Once
 }
@@ -67,7 +67,12 @@ func (s *Subscription) Err() error {
 
 // Latest returns the newest assignment offered to the subscription, nil
 // before the job's first. The result is shared and must not be modified.
-func (s *Subscription) Latest() *sharedv1.Assignment {
+func (s *Subscription) Latest() *sharedv1.Assignment { return s.Version().Wire() }
+
+// Version returns the newest version offered to the subscription — the
+// assignment with its digest and the deltas that lead to it — nil before the
+// job's first. It is shared and immutable.
+func (s *Subscription) Version() *Version {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.latest
@@ -82,15 +87,15 @@ func (s *Subscription) Close() {
 	})
 }
 
-// offer replaces the slot with a unless it already holds that version, and
+// offer replaces the slot with v unless it already holds that version, and
 // signals C. It never blocks.
-func (s *Subscription) offer(a *sharedv1.Assignment) {
+func (s *Subscription) offer(v *Version) {
 	s.mu.Lock()
-	if sameAssignment(s.latest, a) {
+	if sameAssignment(s.latest.Wire(), v.Wire()) {
 		s.mu.Unlock()
 		return
 	}
-	s.latest = a
+	s.latest = v
 	s.mu.Unlock()
 	select {
 	case s.wake <- struct{}{}:

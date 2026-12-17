@@ -64,6 +64,22 @@ message WatchAssignmentRequest {
   // under the same name), the server sends the current assignment whatever
   // its generation.
   string known_job_id = 3;
+  // The caller can apply AssignmentDelta events (docs/design/delta-watch.md).
+  // A server that can send them then follows each full assignment with its
+  // digest (WatchAssignmentResponse.assignment_digest) and may send later
+  // ones as deltas against what the caller holds. Servers that predate
+  // deltas ignore it.
+  bool accept_deltas = 4;
+  // With accept_deltas: the digest of the assignment the caller holds (the
+  // assignment_digest of a full one, or the digest of an applied delta), so
+  // the server can answer with deltas against it. Empty: the first
+  // assignment sent is a full one.
+  bytes known_digest = 5;
+  // With known_digest: how many deltas the caller has applied since the
+  // last full assignment it received, across streams. The server sends a
+  // full assignment at the latest every 64 deltas counting from this value,
+  // so the periodic resync also reaches callers whose streams are recycled.
+  uint32 deltas_since_full = 6;
 }
 
 message WatchAssignmentResponse {
@@ -73,7 +89,20 @@ message WatchAssignmentResponse {
     // Sent when nothing else was sent for the server's keepalive interval.
     // A client that hears nothing for several intervals should redial.
     Keepalive keepalive = 2;
+    // A newer assignment as changes against the one the caller holds; only
+    // to callers that set accept_deltas.
+    shared.v1.AssignmentDelta delta = 3;
   }
+  // With assignment, to callers that set accept_deltas, from servers that
+  // can send deltas: the assignment's digest (AssignmentDelta.digest). Its
+  // presence is how a caller learns the server sends deltas; a caller sends
+  // it back as known_digest when it redials.
+  bytes assignment_digest = 4;
+  // With delta: more deltas follow at once that continue this one (a caller
+  // several generations behind is sent the path to the newest). The caller
+  // applies the whole path and verifies and installs only its end, so it
+  // sees one change, as with a full assignment.
+  bool more_follows = 5;
 }
 
 // Keepalive proves the stream is alive and says what the server holds.

@@ -102,7 +102,17 @@ tokens (cannot express load-driven split/merge).
   `ranger.max_watches_per_principal` streams per replica. Assignments are
   sent gzip-compressed to clients that accept it, under the assignments
   service's own send cap (`ranger.assignments_send_max_bytes`, 64 MiB).
-  Deltas are a later optimization; the message has room for them.
+  A watcher that sets `accept_deltas` (every Go SDK watcher, by default) is
+  sent the changes since the assignment it holds instead
+  ([delta-watch.md](delta-watch.md)): the distributor computes the delta from
+  the previous generation once per publish and keeps a short chain of them,
+  each identified by a SHA-256 digest of the assignment's content, so a
+  delta applies only to the exact assignment it was computed against and the
+  client verifies the result against the server's digest. At 1–9% churn of a
+  150,000-range job a delta is 0.5–4% of the gzip-compressed full
+  assignment. A watcher whose base the chain does not hold, a delta over half
+  the full size, every 64th update and `ranger.disable_watch_deltas` fall back
+  to the full assignment (`ranger_watch_delta_fallbacks`).
 - **Balancer** (`pkg/balancer`). A pure, deterministic function
   `(previous assignment, tasks, load, params) → new assignment + stats`.
   Public so users can plug in their own. Built-ins: `weighted-move` (the
@@ -321,7 +331,9 @@ gateways that call the app ([istio.md](istio.md)).
 3. ~~Kubernetes membership source.~~ Done (see Components and
    [kubernetes-membership.md](kubernetes-membership.md)). ~~Operator +
    `RangerJob` CRD.~~ Done (see Components and [operator.md](operator.md)).
-4. Delta-encoded watch streams; hierarchical distributors for very large fan-out.
+4. ~~Delta-encoded watch streams.~~ Done (see Distributor and
+   [delta-watch.md](delta-watch.md)). Hierarchical distributors for very
+   large fan-out remain.
 5. ~~Envoy integration: an `ext_proc` route-by-key endpoint picker fed by a
    router, load reported by the proxy, and a membership sidecar.~~ Done in
    v0.2 (see Components and [envoy.md](envoy.md)).

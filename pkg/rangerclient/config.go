@@ -101,6 +101,13 @@ type Config struct {
 	// Responses may be gzip-compressed; the limit applies to the
 	// decompressed size.
 	ReadMaxBytes int
+	// DisableDeltas makes the assignment watch ask for full assignments
+	// only. By default it asks for deltas — the changes since the
+	// assignment it holds, verified against the server's digest of the
+	// result — and uses them when the server sends them, falling back to a
+	// full assignment whenever one cannot be verified. Servers that predate
+	// deltas send full assignments either way.
+	DisableDeltas bool
 }
 
 // Validate reports whether c is usable: a Target with an http or https

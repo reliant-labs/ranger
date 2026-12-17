@@ -9,6 +9,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Delta-encoded assignment watches.** A `WatchAssignment` caller that sets
+  `accept_deltas` (field 4) gets each full assignment with its digest
+  (`WatchAssignmentResponse.assignment_digest`, field 4) and later
+  generations as `shared.v1.AssignmentDelta` (the `delta` event, field 3):
+  the task table's changes by task id plus range edits that replace runs of
+  consecutive ranges, column-wise. A delta names its base by digest
+  (SHA-256 of a canonical encoding of the whole assignment, so a restored
+  history's reused generation number or a LEASED republish under another
+  `publish_id` can never be mistaken for the base) and carries the digest of
+  the result, which the client checks. The distributor computes the delta
+  from the previous generation once per publish and keeps up to 8, so a
+  watcher a few generations behind is sent the path of small deltas to the
+  newest (all but the last marked `more_follows`, response field 5) and
+  installs only its end; it sends the full assignment when the watcher's
+  base is unknown, the deltas would exceed half its size, and after 64
+  deltas, counted across the watcher's streams. A redial sends the digest
+  held (`known_digest`, field 5) and the deltas applied since the last full
+  assignment (`deltas_since_full`, field 6). Only the cache entry keeps a
+  decoded assignment (about 5.9× its encoding), never a version a slow stream
+  is still sending. For a 1,000-task × 150-range job, a generation
+  changing 1% / 3% / 9% of the ranges is 7 KB / 20 KB / 59 KB on the wire
+  instead of 1.4 MB (gzip). Design: `docs/design/delta-watch.md`.
+- Go SDK: watchers (`Router`, `Rangelet`, `rangerclient.Watcher`) ask for
+  deltas by default and verify every one; one that fails verification is
+  discarded, the held assignment keeps being served and the watcher redials
+  for the full assignment, backing off while deltas keep being rejected
+  (three verification failures in a row, three rejected-delta streams in a
+  row, or a full assignment whose digest differs from its own turn deltas
+  off; `Watcher.AcceptsDeltas` reports it). A watcher several generations
+  behind installs once, so hooks and subscribers see one change; it buffers
+  at most 16 deltas of a path, within the read limit in total, and a path
+  the server breaks off counts as a verification failure.
+  `rangerclient.Config.DisableDeltas` opts out. `rangertest` sends deltas
+  like the real server; `rangertest.WithoutDeltas`, `Server.CorruptDeltas`,
+  `Server.CorruptAssignmentDigests`, `Server.SendBaselessDeltas` and
+  `Server.AssignmentsSent` test the fallback.
+- `pkg/keyspace`: `Assignment.Digest`, `NewDelta`, `ApplyDelta`,
+  `ApplyDeltaPath` (`ErrDeltaBase`, `ErrDeltaDigest`, `MaxDeltaPath`).
+
 - **Why a job stops publishing is now visible** (#31). Each step of a job
   leader's loop ends with an outcome: published, unchanged, or why it
   decided nothing (quarantined, handoff_pending, lease_deadline,
@@ -43,6 +82,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `keyspace.FromProto` refuses a replica task index at or above 2^31 on
+  32-bit platforms instead of panicking.
+- `ranger.disable_watch_deltas` (`RANGER_DISABLE_WATCH_DELTAS`) makes the
+  server send full assignments only, like a server that predates deltas.
+- Metrics: `ranger_watch_sent_bytes{kind=full|delta}`,
+  `ranger_watch_delta_ratio`, `ranger_watch_delta_fallbacks{reason}`.
 - LEASED jobs no longer freeze when the control plane keeps losing a job's
   lease for a moment, as happens with a starved database (#31). Before, a
   replica that took the lease back under the same epoch, meaning no other

@@ -254,9 +254,9 @@ func TestSameAssignmentIsJobAndGeneration(t *testing.T) {
 				return
 			}
 			sub := &Subscription{wake: make(chan struct{}, 1), done: make(chan struct{})}
-			sub.offer(tc.x)
+			sub.offer(&Version{wire: tc.x})
 			<-sub.C()
-			sub.offer(tc.y)
+			sub.offer(&Version{wire: tc.y})
 			if signalled := len(sub.wake) > 0; signalled == tc.want {
 				t.Errorf("offer signalled = %v, want %v", signalled, !tc.want)
 			}
