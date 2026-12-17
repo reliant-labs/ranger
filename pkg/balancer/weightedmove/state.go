@@ -398,9 +398,11 @@ func (s *state) hot(load float64, n int) bool {
 // one that fits none is skipped and scanning continues.
 //
 // With sample counts (noise-aware), a range's load is taken at its upper
-// confidence bound, load x (1 + margin / sqrt(samples)), and a range with
-// no samples is left alone: a quiet range measured from a handful of
-// requests must not be unreplicated on a low draw.
+// confidence bound, load + margin x sqrt(max(samples, 1)) x u, u being the
+// job's mean load per sample: load x (1 + margin / sqrt(samples)) for a
+// well-measured range, and margin samples' worth for one that saw none. A
+// quiet range measured from a handful of requests is not unreplicated on a
+// low draw, and a hot key that went silent still is.
 //
 // It returns the replicas removed and the churn spent, each removal of k
 // of R replicas costing width x k / R (moveCost).
@@ -409,6 +411,17 @@ func (s *state) cool(budget, margin float64) (removed int, churn float64) {
 		return 0, 0
 	}
 	limit := s.unreplicateBelow * s.fair
+	var perSample float64 // u: the job's mean load per sample
+	if s.samples != nil && margin > 0 {
+		var load, samp float64
+		for i := range s.ranges {
+			load += s.ranges[i].load
+			samp += s.ranges[i].samp
+		}
+		if samp > 0 {
+			perSample = load / samp
+		}
+	}
 	type cand struct {
 		i    int
 		load float64 // the load the test uses (upper bound with counts)
@@ -422,11 +435,8 @@ func (s *state) cool(budget, margin float64) (removed int, churn float64) {
 			continue
 		}
 		l := sl.load
-		if s.samples != nil && margin > 0 {
-			if !(sl.samp > 0) {
-				continue
-			}
-			l *= 1 + margin/math.Sqrt(sl.samp)
+		if perSample > 0 {
+			l += margin * math.Sqrt(max(sl.samp, 1)) * perSample
 		}
 		if per := l / float64(n-1); per <= limit {
 			cs = append(cs, cand{i: i, load: l, per: per})

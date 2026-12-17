@@ -329,15 +329,17 @@ func TestCoolingFailsStatic(t *testing.T) {
 
 // With sample counts, a range is unreplicated only if it is cold at the
 // upper end of its measurement's confidence: a range measured from a few
-// requests keeps its replicas, the same load measured from many loses them.
+// requests keeps its replicas, the same load measured from many loses them,
+// and so does one that saw no request at all (a hot key gone silent).
 func TestCoolingNeedsConfidentLoad(t *testing.T) {
 	tasks := tasksN(10)
 	prev := replicatedEverywhere(t, tasks, 40)
 	b := mustNew(t, replParams(nil))
 	// Load 1 per range: total 40, fair 4, cooling limit 0.5 x 4 = 2 on the
-	// one replica left. At its upper bound, 1 x (1 + 1.5/sqrt(samples)), a
-	// range measured from 10,000 requests (1.015) qualifies; one measured
-	// from 2 (2.06) does not.
+	// one replica left. At its upper bound, load + 1.5 x sqrt(samples) x
+	// the load per sample, a range measured from 1,000 requests (1.047)
+	// qualifies; one measured from 2 (2.06) does not. In the first case
+	// range 0 reports zeros: 0 + 1.5 x sqrt(1) x 0.001 qualifies, first.
 	measure := func(samples float64) []keyspace.RangeLoad {
 		var out []keyspace.RangeLoad
 		for i := range prev.Ranges {
@@ -348,8 +350,9 @@ func TestCoolingNeedsConfidentLoad(t *testing.T) {
 		return out
 	}
 	in := balancer.Input{Previous: prev, Tasks: tasks, MinReplicas: 1, MaxReplicas: 2}
-	in.Load = measure(1e4)
-	if res := balance(t, b, in); !strings.Contains(res.Assignment.Stats.Reason, "unreplicated") {
+	in.Load = measure(1e3)
+	in.Load[0].Load, in.Load[0].Samples, in.Load[1].Load, in.Load[1].Samples = 0, 0, 0, 0
+	if res := balance(t, b, in); !strings.Contains(res.Assignment.Stats.Reason, "unreplicated") || len(res.Assignment.Ranges[0].Replicas) != 1 {
 		t.Errorf("confidently cold ranges kept their replicas: %s", res.Assignment.Stats.Reason)
 	}
 	in.Load = measure(2) // one request per replica
