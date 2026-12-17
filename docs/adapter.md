@@ -4,8 +4,9 @@
 application and serves them over a local gRPC API, `ranger.adapter.v1`. An
 application in any language then routes keys to their owners, or owns keys
 itself, through stubs generated from a proto Ranger publishes. It needs no
-Ranger SDK in its own language. A thin Python client ships in
-[`clients/python`](../clients/python); every other language uses its own
+Ranger SDK in its own language. A thin Python client is on PyPI
+(`pip install 'ranger-adapter[fast]'`, source in
+[`clients/python`](../clients/python)); every other language uses its own
 gRPC toolchain on [`proto/ranger/adapter/v1`](../proto/ranger/adapter/v1).
 
 Design and rejected alternatives: [design/adapter.md](design/adapter.md).

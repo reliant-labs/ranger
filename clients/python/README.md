@@ -18,10 +18,14 @@ hashing ~50x faster (a pure-Python XXH64 is the fallback; results are identical)
 
 ## Install
 
-Not on PyPI yet. From a checkout, or straight from git:
+```bash
+pip install 'ranger-adapter[fast]'           # [fast] adds the xxhash speed-up
+```
+
+Its version follows Ranger's release. To use an unreleased checkout instead:
 
 ```bash
-pip install ./clients/python                 # add [fast] for the xxhash speed-up
+pip install ./clients/python
 pip install 'ranger-adapter[fast] @ git+https://github.com/reliant-labs/ranger#subdirectory=clients/python'
 ```
 
@@ -213,14 +217,15 @@ The script rewrites protoc's absolute `ranger.adapter.v1` imports to
 package-relative ones, so this package claims no top-level `ranger` module
 (that name belongs to `ranger-fm` on PyPI).
 
-### Publishing (not done yet)
+### Publishing
 
-```bash
-pip install build twine
-python -m build clients/python      # sdist + wheel in clients/python/dist
-twine upload clients/python/dist/*
-```
+The package is published to PyPI as `ranger-adapter` by
+`.github/workflows/python-publish.yml`, with PyPI trusted publishing (no API
+token). A release tag `vX.Y.Z` publishes version `X.Y.Z`: the workflow refuses a
+tag whose version differs from `pyproject.toml` or `ranger_adapter.__version__`,
+runs the tests, builds the sdist and wheel, checks the wheel installs, and
+uploads. To publish an existing tag again (for example one cut before the
+workflow existed), run the workflow by hand with that tag.
 
-The plan is a tag-triggered GitHub workflow doing the same with PyPI trusted
-publishing; the version in `pyproject.toml` and `ranger_adapter.__version__`
-track Ranger's release.
+Bump `version` in `pyproject.toml` and `__version__` in
+`src/ranger_adapter/__init__.py` together with each Ranger release.
