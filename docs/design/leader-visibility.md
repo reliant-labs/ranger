@@ -56,6 +56,7 @@ One vocabulary, three outputs:
 These go to:
 
 - **Metrics:**
+
   - `ranger_assigner_quarantine_entries{job,reason}`
   - `ranger_assigner_quarantined{job}` (0/1)
   - `ranger_assigner_quarantine_age{job}`: the unbroken time quarantined. It
@@ -70,12 +71,13 @@ These go to:
   inside one step still shows a growing age, which a value the loop records
   itself could not do. The gauges disappear when the replica stops leading
   the job (`ForgetJob`), like the other per-job gauges.
+
 - **Logs:** the transitions above (a resumed quarantine says `resumed`, one
   that lengthens an active quarantine says `extended`), a WARN at most once
   per `lease_ttl` while steps run out of lease (with how many did), plus a
   WARN once when a led job goes
   `stallAfter` without a decision (`max(1m, 3 × membership_poll, 3 × lease
-  gap)`), and an INFO when it decides again. The stall check runs on the
+gap)`), and an INFO when it decides again. The stall check runs on the
   lease goroutine, not the loop, so it also catches a step that never
   returns.
 - **GetJobStatus:** a new `leader_status` message with `leading_since`,

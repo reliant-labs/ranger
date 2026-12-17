@@ -318,6 +318,7 @@ changes whenever another holder takes the lease, and a holder names one
 process. So the same epoch means no other replica led in between, and the
 whole gap passed under this process's own monotonic clock. The quarantine's
 reasons are unaffected:
+
 - a recreated job has another id, so another runner;
 - a regression is detected from the store again;
 - a restore during the gap is covered by the operator requirement below,

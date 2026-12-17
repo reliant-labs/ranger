@@ -159,6 +159,7 @@ stuck. These signals tell the two apart ([design](design/leader-visibility.md)):
   - `no_eligible_tasks`: no live task to assign. This counts as progress for
     the stall signal, since there is nothing to do.
 - `ranger_assigner_lease_losses{job,reason}`: leases lost while leading.
+
   - `renewal_timeout`: renewals failed for a whole `lease_ttl`.
   - `taken`: another replica holds the lease.
   - `fenced`: a publish found the lease moved on.
@@ -166,21 +167,24 @@ stuck. These signals tell the two apart ([design](design/leader-visibility.md)):
 
   The log line `job leadership is flapping` (WARN) means one job lost its
   lease twice within ten `lease_ttl`.
+
 - `ranger_assigner_quarantine_entries{job,reason}`,
   `ranger_assigner_quarantined{job}` and
   `ranger_assigner_quarantine_age{job}`: LEASED leaders only. Each entry is
   logged (`leader quarantined`, with reason and epoch) and so is its end
   (`leader quarantine ended`, with its duration).
+
   - `takeover`: a new leader.
   - `regression`, `start_over`: a restored database.
   - `tombstone`: a recreated job.
 
   A quarantine age above one `lease_duration` means the quarantine keeps
   being restarted.
+
 - `ranger_assigner_lease_renewal_duration{outcome}`: how long renewals take.
   Each one is bounded by `lease_ttl/3`.
 - The log line `job stalled` (WARN), once per stall, and `job progressing
-  again` when it ends. A leader whose load-driven rebalances keep failing
+again` when it ends. A leader whose load-driven rebalances keep failing
   still decides its membership checks, so it is not stalled by this
   measure. Watch `steps_skipped` for that: a steady rate of
   `lease_deadline`, `load_source_error` or `balancer_error` means the job
