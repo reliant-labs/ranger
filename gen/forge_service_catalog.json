@@ -2816,6 +2816,12 @@
               "ProtoType": "[]message",
               "IsOptional": false,
               "MessageType": "services.jobs.v1.TaskStatus"
+            },
+            {
+              "Name": "leader_status",
+              "ProtoType": "message",
+              "IsOptional": false,
+              "MessageType": "services.jobs.v1.LeaderStatus"
             }
           ],
           "ListJobsRequest": [
@@ -2995,6 +3001,11 @@
               "kind": "message",
               "type_name": "services.jobs.v1.TaskStatus",
               "repeated": true
+            },
+            {
+              "name": "leader_status",
+              "kind": "message",
+              "type_name": "services.jobs.v1.LeaderStatus"
             }
           ],
           "services.jobs.v1.Job": [
@@ -3108,6 +3119,45 @@
               "name": "lease_duration",
               "kind": "message",
               "type_name": "google.protobuf.Duration"
+            }
+          ],
+          "services.jobs.v1.LeaderStatus": [
+            {
+              "name": "leading_since",
+              "kind": "message",
+              "type_name": "google.protobuf.Timestamp"
+            },
+            {
+              "name": "epoch",
+              "kind": "uint64"
+            },
+            {
+              "name": "reported_at",
+              "kind": "message",
+              "type_name": "google.protobuf.Timestamp"
+            },
+            {
+              "name": "quarantined_until",
+              "kind": "message",
+              "type_name": "google.protobuf.Timestamp"
+            },
+            {
+              "name": "quarantine_reason",
+              "kind": "string"
+            },
+            {
+              "name": "last_step_outcome",
+              "kind": "string"
+            },
+            {
+              "name": "last_step_at",
+              "kind": "message",
+              "type_name": "google.protobuf.Timestamp"
+            },
+            {
+              "name": "last_progress_at",
+              "kind": "message",
+              "type_name": "google.protobuf.Timestamp"
             }
           ],
           "services.jobs.v1.ListJobsRequest": [
@@ -3273,6 +3323,7 @@
           "services.jobs.v1.GetJobStatusResponse": "services/jobs/v1/jobs.proto",
           "services.jobs.v1.Job": "services/jobs/v1/jobs.proto",
           "services.jobs.v1.JobSpec": "services/jobs/v1/jobs.proto",
+          "services.jobs.v1.LeaderStatus": "services/jobs/v1/jobs.proto",
           "services.jobs.v1.ListJobsRequest": "services/jobs/v1/jobs.proto",
           "services.jobs.v1.ListJobsResponse": "services/jobs/v1/jobs.proto",
           "services.jobs.v1.TaskStatus": "services/jobs/v1/jobs.proto",

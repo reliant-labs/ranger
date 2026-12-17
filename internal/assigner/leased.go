@@ -38,30 +38,44 @@ const staleRetry = 50 * time.Millisecond
 // lease.Quarantine after it took the job, after it detected a history
 // regression or published the start-over that followed one, and until a
 // deleted LEASED job of the same name has lost every lease it granted (see
-// "Leader quarantine" and fix 13 in the design). left is how long until that
-// ends (0 when it has).
+// "Leader quarantine" and fix 13 in the design), and while that tombstone
+// could not be read. left is how long until that ends, or until the
+// tombstone is read again (0 when it has ended).
 func (r *runner) quarantined(st jobspec.Settings) (bool, time.Duration) {
 	now := r.s.now()
 	left := max(lease.Quarantine(st.LeaseDuration)-now.Sub(r.quarantineFrom), r.tombstoneUntil.Sub(now))
+	if r.tombstoneUnknown {
+		left = max(left, tombstoneRetry)
+	}
 	return left > 0, max(left, 0)
 }
+
+// tombstoneRetry is how soon a runner whose tombstone read failed reads it
+// again; it stays quarantined meanwhile.
+const tombstoneRetry = time.Second
 
 // readTombstone loads the tombstone a deleted LEASED job with this job's name
 // left, once per (re)load. The remaining time is a database-clock
 // difference, stretched by lease.Drift for this runner's clock. On failure
-// the runner stays quarantined for the longest gap any job can have rather
-// than risk promoting under an old job's lease.
+// the runner stays quarantined (tombstoneUnknown) and reads it again at its
+// next step, armed tombstoneRetry ahead, rather than risk promoting under an
+// old job's lease. It used to stay quarantined for the longest gap any job
+// can have instead, which a successful read never shortened: one failed read
+// on a slow database froze the job's handoffs until the runner lost its
+// lease (issue #31).
 func (r *runner) readTombstone(ctx context.Context, job store.Job, log *slog.Logger) {
 	if r.tombstoneRead {
 		return
 	}
 	left, err := r.s.deps.Store.LeaseTombstone(ctx, job.Namespace, job.Name)
 	if err != nil {
-		log.WarnContext(ctx, "assigner: reading the job's lease tombstone failed; staying quarantined", "error", err)
-		left = lease.Gap(jobspec.MaxTaskTTL)
-	} else {
-		r.tombstoneRead = true
+		if !r.tombstoneUnknown {
+			log.WarnContext(ctx, "assigner: reading the job's lease tombstone failed; staying quarantined until it is read", "error", err)
+		}
+		r.tombstoneUnknown = true
+		return
 	}
+	r.tombstoneRead, r.tombstoneUnknown = true, false
 	if left > 0 {
 		left += time.Duration(float64(left)*lease.Drift) + 1
 		r.tombstoneUntil = latest(r.tombstoneUntil, r.s.now().Add(left))
@@ -129,6 +143,7 @@ func (r *runner) stepLeased(ctx context.Context, log *slog.Logger, job store.Job
 	tasks, eligible, fp := m.tasks, m.eligible, m.fp
 	inFlight := keyspace.InFlight(r.prev)
 	r.readTombstone(ctx, job, log)
+	r.observeQuarantine(ctx, log, st)
 	quarantined, qLeft := r.quarantined(st)
 	if quarantined {
 		r.handoffIn = qLeft + ttlGrace
@@ -140,11 +155,14 @@ func (r *runner) stepLeased(ctx context.Context, log *slog.Logger, job store.Job
 	settled := !inFlight && !r.regressed && r.prev != nil
 	switch {
 	case settled && trig == trigHandoff:
+		r.outcome(metrics.StepUnchanged)
 		return nil
 	case settled && membershipTrigger(trig) && fp == r.lastFP:
+		r.outcome(metrics.StepUnchanged)
 		return nil
 	}
 	if len(eligible) == 0 && r.prev == nil {
+		r.outcome(metrics.StepNoEligible)
 		if fp != r.lastFP {
 			log.WarnContext(ctx, "assigner: no eligible tasks; nothing to bootstrap", "registered_tasks", len(tasks))
 		}
@@ -154,6 +172,9 @@ func (r *runner) stepLeased(ctx context.Context, log *slog.Logger, job store.Job
 
 	target, reason, ok := r.leasedTarget(ctx, log, job, st, trig, m, inFlight)
 	if !ok || target == nil {
+		if ok {
+			r.outcome(metrics.StepUnchanged)
+		}
 		return nil
 	}
 	target = target.Clone()
@@ -173,6 +194,15 @@ func (r *runner) stepLeased(ctx context.Context, log *slog.Logger, job store.Job
 		r.handoffIn = out.RecheckIn
 	}
 	if !out.Publish {
+		switch {
+		case !out.InFlight:
+			r.outcome(metrics.StepUnchanged)
+		case quarantined:
+			// A handoff in flight that only a quarantined leader holds back.
+			r.outcome(metrics.StepQuarantined)
+		default:
+			r.outcome(metrics.StepHandoff)
+		}
 		r.lastFP = fp
 		return nil
 	}
@@ -187,11 +217,13 @@ func (r *runner) stepLeased(ctx context.Context, log *slog.Logger, job store.Job
 	next.Stats.RangeCount, next.Stats.TaskCount, next.Stats.Reason = len(next.Ranges), len(next.Tasks), reason
 	pid, err := newPublishID()
 	if err != nil {
+		r.outcome(metrics.StepRejected)
 		log.ErrorContext(ctx, "assigner: minting a publish id failed; nothing published", "error", err)
 		return nil
 	}
 	next.PublishID = pid
 	if err := next.Validate(); err != nil {
+		r.outcome(metrics.StepRejected)
 		log.ErrorContext(ctx, "assigner: reconcile produced an invalid assignment; nothing published", "error", err)
 		return nil
 	}
@@ -212,7 +244,8 @@ func (r *runner) stepLeased(ctx context.Context, log *slog.Logger, job store.Job
 	if startOver {
 		// Grants issued before this commit can still cover generations of the
 		// lost history: trust no fact for one more lease from now (fix 14).
-		r.quarantineFrom = r.s.now()
+		r.restartQuarantine(metrics.QuarantineStartOver)
+		r.observeQuarantine(ctx, log, st)
 	}
 	r.lastFP = fp
 	metrics.RecordHandoffsInFlight(ctx, r.label, inFlightReplicas(next))
@@ -251,6 +284,7 @@ func (r *runner) leasedTarget(ctx context.Context, log *slog.Logger, job store.J
 	if err != nil {
 		metrics.RecordLoadSourceError(ctx, st.LoadSource)
 		if p.needLoad {
+			r.outcome(metrics.StepLoadSource)
 			log.WarnContext(ctx, "assigner: load source failed; skipping rebalance", "load_source", st.LoadSource, "error", err)
 			return nil, "", false
 		}
@@ -259,6 +293,7 @@ func (r *runner) leasedTarget(ctx context.Context, log *slog.Logger, job store.J
 	measured := r.measuredImbalance(ctx, m.eligible, load, p)
 	res, name, err := r.runBalancer(ctx, st, m.eligible, load, p, prevTarget)
 	if err != nil {
+		r.outcome(metrics.StepBalancer)
 		log.ErrorContext(ctx, "assigner: balancer failed; nothing published", "balancer", st.Balancer, "reason", p.reason, "error", err)
 		return nil, "", false
 	}
@@ -331,6 +366,7 @@ func (r *runner) publishLeased(ctx context.Context, next *keyspace.Assignment, h
 	log := r.s.deps.Logger.With("job_id", r.jobID, "job", r.label)
 	pa, err := next.ToProto()
 	if err != nil {
+		r.outcome(metrics.StepRejected)
 		log.ErrorContext(ctx, "assigner: assignment cannot be encoded; nothing published", "generation", next.Generation, "error", err)
 		r.lastFP = ""
 		return false, nil
@@ -338,6 +374,7 @@ func (r *runner) publishLeased(ctx context.Context, next *keyspace.Assignment, h
 	size := proto.Size(pa)
 	budget := positive64(int64(r.s.deps.Config.GetMaxAssignmentBytes()), defaultMaxAssignmentBytes)
 	if int64(size) > budget {
+		r.outcome(metrics.StepRejected)
 		metrics.RecordOversize(ctx)
 		log.ErrorContext(ctx, "assigner: assignment exceeds the size budget; NOT published, the previous generation stands",
 			"generation", next.Generation, "bytes", size, "budget", budget)
@@ -352,21 +389,25 @@ func (r *runner) publishLeased(ctx context.Context, next *keyspace.Assignment, h
 		log.WarnContext(ctx, "assigner: publish fenced; another replica leads this job now", "generation", next.Generation, "epoch", l.Epoch)
 		return false, errFenced
 	case errors.Is(err, store.ErrStale):
+		r.outcome(metrics.StepStale)
 		metrics.RecordLeasePublishStale(ctx)
 		log.InfoContext(ctx, "assigner: a task dropped as dead came back; recomputing", "generation", next.Generation)
 		r.lastFP, r.handoffIn = "", staleRetry
 		return false, nil
 	case errors.Is(err, store.ErrConflict):
+		r.outcome(metrics.StepConflict)
 		log.WarnContext(ctx, "assigner: generation conflict; reloading the latest assignment", "generation", next.Generation, "error", err)
 		r.prevLoaded, r.lastFP, r.handoffIn = false, "", staleRetry
 		return false, nil
 	case err != nil:
+		r.outcome(metrics.StepPublishError)
 		if ctx.Err() == nil {
 			log.ErrorContext(ctx, "assigner: publish failed", "generation", next.Generation, "error", err)
 		}
 		r.lastFP, r.handoffIn = "", time.Second
 		return false, nil
 	}
+	r.outcome(metrics.StepPublished)
 	r.prev = next
 	r.highWater = max(r.highWater, next.Generation)
 	r.regressed = false

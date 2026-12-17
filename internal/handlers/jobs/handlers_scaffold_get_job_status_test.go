@@ -9,7 +9,9 @@ import (
 	"time"
 
 	connect "connectrpc.com/connect/v2"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/durationpb"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/reliant-labs/forge/pkg/auth"
 	"github.com/reliant-labs/forge/pkg/svcerr"
@@ -416,5 +418,64 @@ func TestGetJobStatus_RangeCountsLargeAssignment(t *testing.T) {
 		if got := ts.GetRangeCount(); got != want[ts.GetTaskId()] {
 			t.Errorf("task %s range_count = %d, want %d", ts.GetTaskId(), got, want[ts.GetTaskId()])
 		}
+	}
+}
+
+// TestGetJobStatus_LeaderStatus: the leader's report on its lease row is
+// shown for a live lease, a quarantine only while it has not ended by the
+// database's clock, and nothing of the report for an expired lease.
+func TestGetJobStatus_LeaderStatus(t *testing.T) {
+	t.Parallel()
+	read := time.Unix(1_700_000_500, 0)
+	report := store.LeaderReportRow{
+		ReportedAt:       read.Add(-time.Second),
+		QuarantinedUntil: read.Add(4 * time.Second),
+		QuarantineReason: "takeover",
+		LastStepAt:       read.Add(-2 * time.Second),
+		LastStepOutcome:  "quarantined",
+		LastProgressAt:   read.Add(-90 * time.Second),
+	}
+	lease := store.Lease{JobID: statusJobID, Holder: "replica-a", Epoch: 4, AcquiredAt: read.Add(-time.Hour), ReadAt: read, Report: report}
+	tests := []struct {
+		name  string
+		lease store.Lease
+		want  *pb.LeaderStatus
+	}{
+		{"quarantined", lease, &pb.LeaderStatus{
+			LeadingSince: timestamppb.New(read.Add(-time.Hour)), Epoch: 4, ReportedAt: timestamppb.New(read.Add(-time.Second)),
+			QuarantinedUntil: timestamppb.New(read.Add(4 * time.Second)), QuarantineReason: "takeover",
+			LastStepOutcome: "quarantined", LastStepAt: timestamppb.New(read.Add(-2 * time.Second)),
+			LastProgressAt: timestamppb.New(read.Add(-90 * time.Second)),
+		}},
+		{"quarantine over by the database's clock", func() store.Lease {
+			l := lease
+			l.Report.QuarantinedUntil = read.Add(-time.Millisecond)
+			return l
+		}(), &pb.LeaderStatus{
+			LeadingSince: timestamppb.New(read.Add(-time.Hour)), Epoch: 4, ReportedAt: timestamppb.New(read.Add(-time.Second)),
+			LastStepOutcome: "quarantined", LastStepAt: timestamppb.New(read.Add(-2 * time.Second)),
+			LastProgressAt: timestamppb.New(read.Add(-90 * time.Second)),
+		}},
+		{"no report yet", store.Lease{JobID: statusJobID, Holder: "replica-a", Epoch: 4, AcquiredAt: read, ReadAt: read},
+			&pb.LeaderStatus{LeadingSince: timestamppb.New(read), Epoch: 4}},
+		{"expired lease", func() store.Lease {
+			l := lease
+			l.Expired = true
+			return l
+		}(), nil},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			st := statusStore()
+			st.GetLeaseFunc = func(context.Context, string) (store.Lease, error) { return tc.lease, nil }
+			resp, err := statusSvc(t, st).GetJobStatus(t.Context(), statusReq())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := resp.GetLeaderStatus(); !proto.Equal(got, tc.want) {
+				t.Errorf("leader_status = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }

@@ -148,6 +148,39 @@ _profiles_otlp_port = plugin.resolve_port("ranger-dev-otlp-profiles", 4328) if _
 _alertmanager_port = plugin.resolve_port("ranger-dev-alertmanager", 9093) if _observability and not _destination else 0
 _alerts_port = plugin.resolve_port("ranger-dev-alerts", 9095) if _observability and not _destination else 0
 
+# A led job whose leader has decided nothing for two minutes (stalled), and a
+# job whose lease was lost at least twice in ten minutes (flapping
+# leadership: a LEASED job is quarantined again at every takeover). Counter
+# deltas are per series (job, reason, process), summed per job.
+_assigner_alerts = [
+    forge.AlertRule {
+        alert = "RangerJobStalled"
+        expr = """
+SELECT Attributes['job'] AS job, argMax(Value, TimeUnix) AS value
+FROM otel_metrics_gauge
+WHERE MetricName = 'ranger_assigner_progress_age' AND TimeUnix >= now() - INTERVAL 2 MINUTE
+GROUP BY job HAVING value > 120"""
+        "for" = "2m"
+        labels = {severity = "warning"}
+        annotations = {summary = "Ranger job {{ $labels.job }}: its leader has decided nothing for {{ humanizeDuration $value }} (GetJobStatus leader_status says why)"}
+    }
+    forge.AlertRule {
+        alert = "RangerLeaderFlapping"
+        expr = """
+SELECT job, sum(d) AS value FROM (
+    SELECT Attributes['job'] AS job, Attributes['reason'] AS reason, ResourceAttributes['service.instance.id'] AS instance,
+        max(Value) - min(Value) AS d
+    FROM otel_metrics_sum
+    WHERE MetricName = 'ranger_assigner_lease_losses' AND Attributes['reason'] IN ('renewal_timeout', 'taken', 'fenced')
+        AND TimeUnix >= now() - INTERVAL 10 MINUTE
+    GROUP BY job, reason, instance
+) GROUP BY job HAVING value >= 2"""
+        "for" = "1m"
+        labels = {severity = "warning"}
+        annotations = {summary = "Ranger job {{ $labels.job }}: its lease was lost {{ $value }} times in 10 minutes; give the control plane CPU or raise ranger.lease_ttl"}
+    }
+]
+
 _observability_decl = forge.Observability {
     local_port = _otlp_http_port
     alertmanager_port = _alertmanager_port
@@ -159,6 +192,9 @@ _observability_decl = forge.Observability {
     destination = _destination
     # Retention hints (days), e.g. `retention = forge.ObservabilityRetention {logs_days = 7}`,
     # become ClickStack's table TTL below. Sampling and signals live here too.
+    # The assigner's own alerts (docs/runbook.md, "A job stops publishing";
+    # the Prometheus form of each is there too).
+    alerts = forge.Alerts {rules = _assigner_alerts}
 } if _observability else None
 _ttl = forge.observability_ttl(_observability_decl) if _observability_decl else ""
 

@@ -172,18 +172,32 @@ const measureTimeoutCap = time.Second
 // step gathers membership and load, runs the job's balancer and publishes
 // the result when it changed. Only errFenced is returned: every other failure
 // is logged and counted, and the last assignment stands (fail static) until
-// the next trigger.
+// the next trigger. How the step ended is recorded (finishStep).
 func (r *runner) step(ctx context.Context, trig trigger) error {
+	r.stepOutcome, r.stepSettings, r.stepBudget = "", jobspec.Settings{}, 0
+	if d, ok := ctx.Deadline(); ok {
+		r.stepBudget = time.Until(d)
+	}
+	err := r.runStep(ctx, trig)
+	r.finishStep(ctx, r.stepSettings, err)
+	return err
+}
+
+// runStep is step. Every path that returns sets the step's outcome.
+func (r *runner) runStep(ctx context.Context, trig trigger) error {
 	log := r.s.deps.Logger.With("job_id", r.jobID, "job", r.label)
 	job := r.currentJob()
 	st, err := jobspec.Resolve(job.Spec, r.s.deps.Config)
 	if err != nil {
+		r.outcome(metrics.StepInvalidSpec)
 		log.WarnContext(ctx, "assigner: job spec is invalid; not balancing", "error", err)
 		return nil
 	}
+	r.stepSettings = st
 	wasRegressed := r.regressed
 	if !r.prevLoaded {
 		if err := r.loadPrevious(ctx); err != nil {
+			r.outcome(metrics.StepStoreError)
 			log.WarnContext(ctx, "assigner: load latest assignment failed", "error", err)
 			return nil
 		}
@@ -196,6 +210,7 @@ func (r *runner) step(ctx context.Context, trig trigger) error {
 		// source that cannot be read leaves rows and assignment as they
 		// are (fail static).
 		if ok, err := r.syncKubernetes(ctx, log, st); !ok {
+			r.outcome(metrics.StepMembership)
 			return err
 		}
 	} else {
@@ -204,6 +219,7 @@ func (r *runner) step(ctx context.Context, trig trigger) error {
 
 	tasks, err := r.s.deps.Store.ListTasks(ctx, r.jobID)
 	if err != nil {
+		r.outcome(metrics.StepStoreError)
 		if ctx.Err() == nil {
 			log.WarnContext(ctx, "assigner: list tasks failed", "error", err)
 		}
@@ -213,7 +229,7 @@ func (r *runner) step(ctx context.Context, trig trigger) error {
 	if r.regressed && !wasRegressed {
 		// Rows may describe heartbeats older than grants tasks hold (a
 		// restored database): trust no lease fact for one lease.
-		r.quarantineFrom = r.s.now()
+		r.restartQuarantine(metrics.QuarantineRegression)
 	}
 	// A LEASED task silent for longer than a lease (plus slack) serves
 	// nothing any more, so its ranges move then rather than at task_ttl.
@@ -230,12 +246,15 @@ func (r *runner) step(ctx context.Context, trig trigger) error {
 		return r.stepLeased(ctx, log, job, st, trig, memberView{tasks: tasks, eligible: eligible, live: live, fp: fp})
 	}
 	if trig == trigHandoff {
+		r.outcome(metrics.StepUnchanged)
 		return nil // only LEASED jobs have handoffs
 	}
 	if membershipTrigger(trig) && fp == r.lastFP && !r.regressed {
+		r.outcome(metrics.StepUnchanged)
 		return nil
 	}
 	if len(eligible) == 0 {
+		r.outcome(metrics.StepNoEligible)
 		if fp != r.lastFP {
 			log.WarnContext(ctx, "assigner: no eligible tasks; the last assignment stands", "registered_tasks", len(tasks))
 		}
@@ -248,6 +267,7 @@ func (r *runner) step(ctx context.Context, trig trigger) error {
 	if err != nil {
 		metrics.RecordLoadSourceError(ctx, st.LoadSource)
 		if p.needLoad {
+			r.outcome(metrics.StepLoadSource)
 			log.WarnContext(ctx, "assigner: load source failed; skipping rebalance", "load_source", st.LoadSource, "error", err)
 			return nil
 		}
@@ -258,6 +278,7 @@ func (r *runner) step(ctx context.Context, trig trigger) error {
 	measured := r.measuredImbalance(ctx, eligible, load, p)
 	next, detail, err := r.balance(ctx, st, eligible, load, p)
 	if err != nil {
+		r.outcome(metrics.StepBalancer)
 		log.ErrorContext(ctx, "assigner: balancer failed; nothing published", "balancer", st.Balancer, "reason", p.reason, "error", err)
 		return nil
 	}
@@ -272,11 +293,13 @@ func (r *runner) step(ctx context.Context, trig trigger) error {
 		detail = "history regressed; republishing the current assignment"
 	}
 	if next == nil {
+		r.outcome(metrics.StepUnchanged)
 		r.lastFP = fp
 		log.DebugContext(ctx, "assigner: assignment unchanged", "reason", p.reason, "detail", detail)
 		return nil
 	}
 	if r.deferPublish(ctx, log, next) {
+		r.outcome(metrics.StepDeferred)
 		return nil // lastFP stays behind, so the re-check balances again
 	}
 	r.lastFP = fp

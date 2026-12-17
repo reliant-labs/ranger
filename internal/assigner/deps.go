@@ -23,6 +23,9 @@ type Store interface {
 	LatestAssignmentMeta(ctx context.Context, jobID string) (store.AssignmentMeta, error)
 	MaxAppliedGeneration(ctx context.Context, jobID string) (uint64, error)
 	AcquireLease(ctx context.Context, jobID, holder string, ttl time.Duration) (store.Lease, bool, error)
+	// RenewLease renews a lease this replica leads under, storing what its
+	// loop is doing for GetJobStatus.
+	RenewLease(ctx context.Context, jobID, holder string, ttl time.Duration, rep store.LeaderReport) (store.Lease, bool, error)
 	ReleaseLease(ctx context.Context, lease store.Lease) (bool, error)
 	LatestAssignment(ctx context.Context, jobID string) (*sharedv1.Assignment, store.AssignmentMeta, error)
 	ListTasks(ctx context.Context, jobID string) ([]store.Task, error)

@@ -128,6 +128,96 @@ team knows.
 - `ranger_operator_drift_reverted` rising: something keeps changing jobs through the API; `ranger apikey list` and the server's audit log name the credential.
 - **Stuck `Terminating`**: the finalizer waits until Ranger has deleted (or released) the job and revoked its keys. If the control plane is gone for good, remove the finalizer by hand (`kubectl patch rangerjob <name> --type=merge -p '{"metadata":{"finalizers":null}}'`), then revoke the resource's keys when Ranger is back: `ranger apikey list` shows them named `rangerjob/<resource uid>/<secretName>`.
 
+### A job stops publishing: stalled loop, flapping leadership, quarantine
+
+A leader that publishes nothing is either settled (nothing to change) or
+stuck. These signals tell the two apart ([design](design/leader-visibility.md)):
+
+- `GetJobStatus` → `leader_status`. `last_step_outcome` and `last_step_at`
+  show how the leader's last step ended. `last_progress_at` is when it last
+  decided something (published, or found nothing to change).
+  `quarantined_until` and `quarantine_reason` are set while a LEASED leader
+  is quarantined. `reported_at` older than `ranger.lease_ttl` means the
+  leader is not renewing its lease.
+- `ranger_assigner_progress_age{job}`: seconds since the leader last
+  decided. A healthy leader decides at least every `membership_poll_interval`
+  (5s by default). A LEASED handoff can wait about one `lease_duration`.
+- `ranger_assigner_steps_skipped{job,reason}`: steps that decided nothing,
+  by why. The reasons:
+  - `quarantined`, `handoff_pending`: a LEASED move waits on a lease fact.
+    This is normal for up to one lease.
+  - `lease_deadline`: the step ran out of lease before it finished. The
+    process or the database is too slow for `ranger.lease_ttl`.
+  - `load_source_error`, `balancer_error`, `membership_source`,
+    `store_error`, `publish_error`: the named dependency failed. The
+    leader's WARN/ERROR logs carry the error.
+  - `publish_stale`, `publish_conflict`: retried at once. Only a sustained
+    rate matters.
+  - `deferred`: rate-limited by `min_membership_publish_interval`.
+  - `rejected`: the assignment was too large or invalid. Look for the ERROR
+    log.
+  - `no_eligible_tasks`: no live task to assign. This counts as progress for
+    the stall signal, since there is nothing to do.
+- `ranger_assigner_lease_losses{job,reason}`: leases lost while leading.
+  - `renewal_timeout`: renewals failed for a whole `lease_ttl`.
+  - `taken`: another replica holds the lease.
+  - `fenced`: a publish found the lease moved on.
+  - `epoch_changed`: the lease came back after another replica led.
+
+  The log line `job leadership is flapping` (WARN) means one job lost its
+  lease twice within ten `lease_ttl`.
+- `ranger_assigner_quarantine_entries{job,reason}`,
+  `ranger_assigner_quarantined{job}` and
+  `ranger_assigner_quarantine_age{job}`: LEASED leaders only. Each entry is
+  logged (`leader quarantined`, with reason and epoch) and so is its end
+  (`leader quarantine ended`, with its duration).
+  - `takeover`: a new leader.
+  - `regression`, `start_over`: a restored database.
+  - `tombstone`: a recreated job.
+
+  A quarantine age above one `lease_duration` means the quarantine keeps
+  being restarted.
+- `ranger_assigner_lease_renewal_duration{outcome}`: how long renewals take.
+  Each one is bounded by `lease_ttl/3`.
+- The log line `job stalled` (WARN), once per stall, and `job progressing
+  again` when it ends.
+
+**What to do.** Rising lease losses (`renewal_timeout`, `taken`) together
+with takeover quarantines mean the control plane cannot hold job leases. A
+LEASED job then promotes nothing, because every takeover starts a new
+one-lease quarantine. Give the control-plane pods CPU: raise their
+requests, or remove a CPU limit that throttles them. Check database latency
+(renewal durations near `lease_ttl/3`). Then raise `ranger.lease_ttl` (environment
+`RANGER_LEASE_TTL`, through the chart's `extraEnv`; default 10s), which lets a slow renewal or step
+finish before the lease lapses. `lease_deadline` skips point to the same
+fixes. Any other skip reason names the dependency to look at.
+
+The dev env declares the first two as `forge.AlertRule`s (`deploy/kcl/dev/main.k`).
+Example Prometheus rules for a cluster (the exporter adds `_total` to counters and the
+unit suffix `_seconds` to the ages):
+
+```yaml
+groups:
+  - name: ranger-assigner
+    rules:
+      - alert: RangerJobStalled
+        expr: ranger_assigner_progress_age_seconds > 120
+        for: 2m
+        annotations:
+          summary: "Ranger job {{ $labels.job }}: its leader has decided nothing for {{ $value | humanizeDuration }}"
+      - alert: RangerLeaderFlapping
+        expr: sum by (job) (increase(ranger_assigner_lease_losses_total{reason=~"renewal_timeout|taken|fenced"}[10m])) >= 2
+        annotations:
+          summary: "Ranger job {{ $labels.job }}: leadership lost {{ $value }} times in 10 minutes"
+      - alert: RangerLeaderQuarantinedTooLong
+        expr: ranger_assigner_quarantine_age_seconds > 120
+        annotations:
+          summary: "Ranger LEASED job {{ $labels.job }}: quarantined for {{ $value | humanizeDuration }} (it promotes nothing meanwhile)"
+```
+
+Set the stall threshold above your longest `lease_duration` plus
+`membership_poll_interval`.
+
 ## Tuning
 
 Every built-in alert is tuned or disabled per env by its id, in one map:

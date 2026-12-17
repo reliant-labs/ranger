@@ -116,7 +116,7 @@ func (m *MockService) LedJobsCalls() []MockServiceLedJobsCall {
 var _ Service = (*MockService)(nil)
 
 // forge:section MockStore
-// forge:hash=5a6dcd0c06fa0c6323fbca498902c51c81336920b1b9d6990412965eefabc295
+// forge:hash=0af8c2f404a97f8595a48e63eab514598647eace601a6bbfba54eeb7504c1df5
 
 // MockStore is a test mock for the Store interface.
 //
@@ -132,6 +132,7 @@ type MockStore struct {
 	LatestAssignmentMetaFunc    func(context.Context, string) (store.AssignmentMeta, error)
 	MaxAppliedGenerationFunc    func(context.Context, string) (uint64, error)
 	AcquireLeaseFunc            func(context.Context, string, string, time.Duration) (store.Lease, bool, error)
+	RenewLeaseFunc              func(context.Context, string, string, time.Duration, store.LeaderReport) (store.Lease, bool, error)
 	ReleaseLeaseFunc            func(context.Context, store.Lease) (bool, error)
 	LatestAssignmentFunc        func(context.Context, string) (*sharedv1.Assignment, store.AssignmentMeta, error)
 	ListTasksFunc               func(context.Context, string) ([]store.Task, error)
@@ -188,6 +189,15 @@ func (m *MockStore) AcquireLease(ctx context.Context, jobID string, holder strin
 		return m.AcquireLeaseFunc(ctx, jobID, holder, ttl)
 	}
 	return *new(store.Lease), false, contractkit.MockNotSet("MockStore", "AcquireLease")
+}
+
+// RenewLease records the call and delegates to RenewLeaseFunc when set.
+func (m *MockStore) RenewLease(ctx context.Context, jobID string, holder string, ttl time.Duration, rep store.LeaderReport) (store.Lease, bool, error) {
+	m.Recorder.Record("RenewLease", ctx, jobID, holder, ttl, rep)
+	if m.RenewLeaseFunc != nil {
+		return m.RenewLeaseFunc(ctx, jobID, holder, ttl, rep)
+	}
+	return *new(store.Lease), false, contractkit.MockNotSet("MockStore", "RenewLease")
 }
 
 // ReleaseLease records the call and delegates to ReleaseLeaseFunc when set.
@@ -386,6 +396,32 @@ func (m *MockStore) AcquireLeaseCalls() []MockStoreAcquireLeaseCall {
 		r.JobID, _ = c.Args[1].(string)
 		r.Holder, _ = c.Args[2].(string)
 		r.TTL, _ = c.Args[3].(time.Duration)
+		out = append(out, r)
+	}
+	return out
+}
+
+// MockStoreRenewLeaseCall is one recorded call of MockStore.RenewLease, one
+// field per parameter.
+type MockStoreRenewLeaseCall struct {
+	Ctx    context.Context
+	JobID  string
+	Holder string
+	TTL    time.Duration
+	Rep    store.LeaderReport
+}
+
+// RenewLeaseCalls returns every recorded RenewLease call, oldest first, with
+// its arguments typed. It reads the same log as Calls("RenewLease").
+func (m *MockStore) RenewLeaseCalls() []MockStoreRenewLeaseCall {
+	var out []MockStoreRenewLeaseCall
+	for _, c := range m.Recorder.Calls("RenewLease") {
+		var r MockStoreRenewLeaseCall
+		r.Ctx, _ = c.Args[0].(context.Context)
+		r.JobID, _ = c.Args[1].(string)
+		r.Holder, _ = c.Args[2].(string)
+		r.TTL, _ = c.Args[3].(time.Duration)
+		r.Rep, _ = c.Args[4].(store.LeaderReport)
 		out = append(out, r)
 	}
 	return out

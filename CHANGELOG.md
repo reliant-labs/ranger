@@ -7,6 +7,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Why a job stops publishing is now visible** (#31). Each step of a job
+  leader's loop ends with an outcome: published, unchanged, or why it
+  decided nothing (quarantined, handoff_pending, lease_deadline,
+  load_source_error, ...).
+  - New metrics: `ranger_assigner_steps_skipped{job,reason}`,
+    `ranger_assigner_progress_age{job}` (seconds since the leader last
+    decided), `ranger_assigner_lease_losses{job,reason}`
+    (renewal_timeout, taken, fenced, epoch_changed) and
+    `ranger_assigner_lease_renewal_duration`.
+  - LEASED jobs also get `ranger_assigner_quarantine_entries{job,reason}`
+    (takeover, regression, start_over, tombstone),
+    `ranger_assigner_quarantined{job}` and
+    `ranger_assigner_quarantine_age{job}`.
+  - The leader logs each quarantine entry and exit with its reason, epoch
+    and duration. It warns when a job's leadership flaps (two lease losses
+    within ten `lease_ttl`), and when a led job goes without a decision for
+    a while.
+  - `GetJobStatus` returns a new `leader_status`: the leader's epoch and
+    lease time, `quarantined_until` and its reason, the last step's
+    outcome and time, and `last_progress_at`. The leader stores it with
+    each lease renewal, so any replica answers.
+  - docs/runbook.md says what each signal means, gives example Prometheus
+    alerts, and says what to do (CPU, `ranger.lease_ttl`).
+  - Migration `20261220000000_ranger_leader_report` adds nullable columns
+    to `job_leases`.
+
 ## [0.7.0] - 2026-12-17
 
 ### Added
