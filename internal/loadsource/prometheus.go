@@ -159,7 +159,7 @@ func (s *prometheus) Load(ctx context.Context, _ store.Job, tasks []store.Task, 
 				continue
 			}
 			r := prev.Range(i)
-			out = append(out, keyspace.RangeLoad{Range: r, Load: v * float64(r.Width()) / total})
+			out = append(out, keyspace.RangeLoad{Range: r, Load: v * float64(r.Width()) / total, Task: rep.Task})
 		}
 	}
 	return out, nil

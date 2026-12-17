@@ -255,10 +255,14 @@ func (r *runner) step(ctx context.Context, trig trigger) error {
 		load = nil
 	}
 
+	measured := r.measuredImbalance(ctx, eligible, load, p)
 	next, detail, err := r.balance(ctx, st, eligible, load, p)
 	if err != nil {
 		log.ErrorContext(ctx, "assigner: balancer failed; nothing published", "balancer", st.Balancer, "reason", p.reason, "error", err)
 		return nil
+	}
+	if next != nil {
+		next.Stats.MeasuredImbalance = measured
 	}
 	if next == nil && r.regressed && r.prev != nil {
 		// The balancer is happy with the assignment, but the store's history
@@ -339,6 +343,26 @@ func (r *runner) measure(ctx context.Context, job store.Job, st jobspec.Settings
 	case <-ctx.Done():
 		return nil, fmt.Errorf("load source %q: %w", st.LoadSource, ctx.Err())
 	}
+}
+
+// measuredImbalance is balancer.MeasuredImbalance of the load just read,
+// over the eligible tasks the previous assignment gave ranges to (the ones
+// that could have served any), recorded as the job's gauge on load-driven
+// rounds. 0 when the load is not attributable to tasks, or the round did not
+// read load for a rebalance.
+func (r *runner) measuredImbalance(ctx context.Context, eligible []store.Task, load []keyspace.RangeLoad, p plan) float64 {
+	if !p.needLoad || r.prev == nil {
+		return 0
+	}
+	var serving []keyspace.Task
+	for _, t := range keyspaceTasks(r.jobID, eligible) {
+		if _, ok := r.prev.Tasks[t.ID]; ok {
+			serving = append(serving, t)
+		}
+	}
+	v, ok := balancer.MeasuredImbalance(serving, load)
+	metrics.RecordMeasuredImbalance(ctx, r.label, v, ok)
+	return v
 }
 
 // balance runs the balancer and finishes its result into the next generation;

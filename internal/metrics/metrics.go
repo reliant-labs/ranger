@@ -83,6 +83,14 @@ var (
 		Attributes:  []metrics.Attribute{jobAttr},
 		Since:       "v0.1.0",
 	}
+	measuredImbalanceSpec = metrics.Spec{
+		Name:        "ranger_measured_imbalance",
+		Type:        metrics.Gauge,
+		Unit:        "1",
+		Description: "max/mean of the load each task of a job reported serving (over its capacity) in the last load window the leader read: what tasks actually served, where ranger_assignment_imbalance is the balancer's projection. Persistently above it means a replicated range's requests are not spread over its replicas (an older router, hot_picker rendezvous, a custom picker). Absent when the load source cannot attribute load to tasks (router, none).",
+		Attributes:  []metrics.Attribute{jobAttr},
+		Since:       "v0.7.0",
+	}
 	assignmentKeyChurnSpec = metrics.Spec{
 		Name:        "ranger_assignment_key_churn",
 		Type:        metrics.Gauge,
@@ -269,6 +277,10 @@ type jobGauge struct {
 	// has been recorded).
 	syncAge    float64
 	hasSyncAge bool
+	// measured is the job's measured imbalance (hasMeasured: the last load
+	// read could attribute load to tasks).
+	measured    float64
+	hasMeasured bool
 }
 
 var (
@@ -278,7 +290,7 @@ var (
 
 func init() {
 	for _, s := range []metrics.Spec{assignmentGenerationSpec, assignmentImbalanceSpec, assignmentKeyChurnSpec,
-		assignmentRangesSpec, assignmentBytesSpec, liveTasksSpec, handoffsInFlightSpec, membershipSyncAgeSpec} {
+		assignmentRangesSpec, assignmentBytesSpec, liveTasksSpec, handoffsInFlightSpec, membershipSyncAgeSpec, measuredImbalanceSpec} {
 		if err := metrics.Default().Describe(s); err != nil {
 			panic(err)
 		}
@@ -300,7 +312,9 @@ func init() {
 		metric.WithUnit(handoffsInFlightSpec.Unit), metric.WithDescription(handoffsInFlightSpec.Description))
 	syncAge, err8 := meter.Float64ObservableGauge(membershipSyncAgeSpec.Name,
 		metric.WithUnit(membershipSyncAgeSpec.Unit), metric.WithDescription(membershipSyncAgeSpec.Description))
-	if err := errors.Join(err1, err2, err3, err4, err5, err6, err7, err8); err != nil {
+	measured, err9 := meter.Float64ObservableGauge(measuredImbalanceSpec.Name,
+		metric.WithUnit(measuredImbalanceSpec.Unit), metric.WithDescription(measuredImbalanceSpec.Description))
+	if err := errors.Join(err1, err2, err3, err4, err5, err6, err7, err8, err9); err != nil {
 		panic(err)
 	}
 	if _, err := meter.RegisterCallback(func(_ context.Context, o metric.Observer) error {
@@ -324,9 +338,12 @@ func init() {
 			if g.hasSyncAge {
 				o.ObserveFloat64(syncAge, g.syncAge, j)
 			}
+			if g.hasMeasured {
+				o.ObserveFloat64(measured, g.measured, j)
+			}
 		}
 		return nil
-	}, gen, imb, churn, ranges, size, live, inflight, syncAge); err != nil {
+	}, gen, imb, churn, ranges, size, live, inflight, syncAge, measured); err != nil {
 		panic(err)
 	}
 }
@@ -384,6 +401,16 @@ func RecordHandoffsInFlight(_ context.Context, job string, n int) {
 	jobGaugesMu.Lock()
 	g := gaugeOf(job)
 	g.inFlight, g.hasInFlight = int64(n), true
+	jobGaugesMu.Unlock()
+}
+
+// RecordMeasuredImbalance records job's measured imbalance from the load it
+// just read; ok false (the load could not be attributed to tasks) withdraws
+// the gauge.
+func RecordMeasuredImbalance(_ context.Context, job string, v float64, ok bool) {
+	jobGaugesMu.Lock()
+	g := gaugeOf(job)
+	g.measured, g.hasMeasured = v, ok
 	jobGaugesMu.Unlock()
 }
 

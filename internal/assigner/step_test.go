@@ -365,6 +365,11 @@ func TestStepRequestedRebalanceUsesLoad(t *testing.T) {
 	if next.Stats.Imbalance >= 3 {
 		t.Errorf("imbalance %v not reduced from 3", next.Stats.Imbalance)
 	}
+	// What the tasks reported serving: a nearly all of it, so max/mean of
+	// the three is just under 3 (the projection above is for next).
+	if m := next.Stats.MeasuredImbalance; m < 2.9 || m > 3 {
+		t.Errorf("measured imbalance %v, want just under 3", m)
+	}
 }
 
 // TestStepLoadWindowFollowsRebalanceInterval: the rangelet load source

@@ -154,6 +154,15 @@ message AssignmentStats {
   string balancer = 6;
   // Why this generation exists, e.g. "membership", "rebalance", "bootstrap".
   string reason = 7;
+  // max/mean over tasks of the load each task itself reported serving
+  // (divided by its capacity) in the load window this generation was
+  // computed from: what the tasks actually served under the previous
+  // assignment, where imbalance is the balancer's projection for this one.
+  // The balancer assumes a range's load splits equally among its replicas;
+  // when routers do not spread it (an older router, a rendezvous hot picker,
+  // a custom picker), this stays high while imbalance looks fine. 0 when the
+  // load source cannot attribute load to tasks (router, none) or saw none.
+  double measured_imbalance = 8;
 }
 
 // LoadReport is one task's measured load per owned range over a window.

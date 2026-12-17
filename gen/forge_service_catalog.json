@@ -2413,6 +2413,10 @@
             {
               "name": "reason",
               "kind": "string"
+            },
+            {
+              "name": "measured_imbalance",
+              "kind": "double"
             }
           ],
           "shared.v1.JobRef": [
@@ -3241,6 +3245,10 @@
             {
               "name": "reason",
               "kind": "string"
+            },
+            {
+              "name": "measured_imbalance",
+              "kind": "double"
             }
           ],
           "shared.v1.JobRef": [

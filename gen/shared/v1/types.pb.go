@@ -568,9 +568,18 @@ type AssignmentStats struct {
 	// The balancer that produced this assignment, e.g. "weighted-move".
 	Balancer string `protobuf:"bytes,6,opt,name=balancer,proto3" json:"balancer,omitempty"`
 	// Why this generation exists, e.g. "membership", "rebalance", "bootstrap".
-	Reason        string `protobuf:"bytes,7,opt,name=reason,proto3" json:"reason,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Reason string `protobuf:"bytes,7,opt,name=reason,proto3" json:"reason,omitempty"`
+	// max/mean over tasks of the load each task itself reported serving
+	// (divided by its capacity) in the load window this generation was
+	// computed from: what the tasks actually served under the previous
+	// assignment, where imbalance is the balancer's projection for this one.
+	// The balancer assumes a range's load splits equally among its replicas;
+	// when routers do not spread it (an older router, a rendezvous hot picker,
+	// a custom picker), this stays high while imbalance looks fine. 0 when the
+	// load source cannot attribute load to tasks (router, none) or saw none.
+	MeasuredImbalance float64 `protobuf:"fixed64,8,opt,name=measured_imbalance,json=measuredImbalance,proto3" json:"measured_imbalance,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *AssignmentStats) Reset() {
@@ -650,6 +659,13 @@ func (x *AssignmentStats) GetReason() string {
 		return x.Reason
 	}
 	return ""
+}
+
+func (x *AssignmentStats) GetMeasuredImbalance() float64 {
+	if x != nil {
+		return x.MeasuredImbalance
+	}
+	return 0
 }
 
 // LoadReport is one task's measured load per owned range over a window.
@@ -831,7 +847,7 @@ const file_shared_v1_types_proto_rawDesc = "" +
 	"\x0ereplica_counts\x18\x02 \x03(\rR\rreplicaCounts\x12#\n" +
 	"\rreplica_tasks\x18\x03 \x03(\rR\freplicaTasks\x12#\n" +
 	"\rreplica_since\x18\x04 \x03(\x04R\freplicaSince\x12>\n" +
-	"\x0ereplica_states\x18\x05 \x03(\x0e2\x17.shared.v1.ReplicaStateR\rreplicaStates\"\xec\x01\n" +
+	"\x0ereplica_states\x18\x05 \x03(\x0e2\x17.shared.v1.ReplicaStateR\rreplicaStates\"\x9b\x02\n" +
 	"\x0fAssignmentStats\x12\x1c\n" +
 	"\timbalance\x18\x01 \x01(\x01R\timbalance\x12\x1b\n" +
 	"\tkey_churn\x18\x02 \x01(\x01R\bkeyChurn\x12\x1d\n" +
@@ -842,7 +858,8 @@ const file_shared_v1_types_proto_rawDesc = "" +
 	"\n" +
 	"task_count\x18\x05 \x01(\rR\ttaskCount\x12\x1a\n" +
 	"\bbalancer\x18\x06 \x01(\tR\bbalancer\x12\x16\n" +
-	"\x06reason\x18\a \x01(\tR\x06reasonR\vslice_count\"\xd8\x01\n" +
+	"\x06reason\x18\a \x01(\tR\x06reason\x12-\n" +
+	"\x12measured_imbalance\x18\b \x01(\x01R\x11measuredImbalanceR\vslice_count\"\xd8\x01\n" +
 	"\n" +
 	"LoadReport\x12\x1e\n" +
 	"\n" +

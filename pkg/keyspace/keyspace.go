@@ -185,13 +185,16 @@ func (s RangeAssignment) HasTask(id TaskID) bool {
 // Stats describes how an assignment was produced. Mirrors
 // shared.v1.AssignmentStats.
 type Stats struct {
-	Imbalance  float64
-	KeyChurn   float64
-	TotalLoad  float64
-	RangeCount int
-	TaskCount  int
-	Balancer   string
-	Reason     string
+	Imbalance float64
+	// MeasuredImbalance is AssignmentStats.measured_imbalance: max/mean of
+	// the per-task load tasks reported (0: not attributable).
+	MeasuredImbalance float64
+	KeyChurn          float64
+	TotalLoad         float64
+	RangeCount        int
+	TaskCount         int
+	Balancer          string
+	Reason            string
 }
 
 // Assignment maps the whole key space of one job, at one generation, onto

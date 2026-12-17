@@ -256,6 +256,7 @@ func (r *runner) leasedTarget(ctx context.Context, log *slog.Logger, job store.J
 		}
 		load = nil
 	}
+	measured := r.measuredImbalance(ctx, m.eligible, load, p)
 	res, name, err := r.runBalancer(ctx, st, m.eligible, load, p, prevTarget)
 	if err != nil {
 		log.ErrorContext(ctx, "assigner: balancer failed; nothing published", "balancer", st.Balancer, "reason", p.reason, "error", err)
@@ -268,6 +269,7 @@ func (r *runner) leasedTarget(ctx context.Context, log *slog.Logger, job store.J
 	if target.Stats.Balancer == "" {
 		target.Stats.Balancer = name
 	}
+	target.Stats.MeasuredImbalance = measured
 	if res.Changed {
 		reason = p.reason
 	}

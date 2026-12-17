@@ -99,7 +99,7 @@ func (s *router) Load(ctx context.Context, job store.Job, _ []store.Task, _ *key
 		if r.Age >= s.maxAge || newest[reporterKey(r)] >= s.ttl {
 			continue
 		}
-		b.add(reporterKey(r), r.WindowStart, r.WindowEnd, r.Age, r.Report)
+		b.add(reporterKey(r), "", r.WindowStart, r.WindowEnd, r.Age, r.Report)
 	}
 	return sumWindow(b.series(), s.window), nil
 }

@@ -10,7 +10,10 @@ import (
 // A reporter's series: the windows one reporter (a task or one router
 // incarnation) reported, oldest first as the store returns them.
 type series struct {
-	key     string
+	key string
+	// task is the reporting task, for the rangelet source; empty for the
+	// router source, whose reporters are routers.
+	task    keyspace.TaskID
 	reports []placed
 }
 
@@ -29,9 +32,10 @@ type seriesBuilder struct {
 	out []series
 }
 
-// add files one report under reporter key. A report without ranges data
-// (nil) or with a non-positive window carries nothing and is skipped.
-func (b *seriesBuilder) add(key string, start, end time.Time, age time.Duration, r *sharedv1.LoadReport) {
+// add files one report under reporter key, which is task (or empty, for a
+// reporter that is not a task). A report without ranges data (nil) or with a
+// non-positive window carries nothing and is skipped.
+func (b *seriesBuilder) add(key string, task keyspace.TaskID, start, end time.Time, age time.Duration, r *sharedv1.LoadReport) {
 	d := end.Sub(start).Seconds()
 	if r == nil || d <= 0 {
 		return
@@ -43,7 +47,7 @@ func (b *seriesBuilder) add(key string, start, end time.Time, age time.Duration,
 	if !ok {
 		i = len(b.out)
 		b.idx[key] = i
-		b.out = append(b.out, series{key: key})
+		b.out = append(b.out, series{key: key, task: task})
 	}
 	b.out[i].reports = append(b.out[i].reports, placed{report: r, windowEnd: end, age: age.Seconds(), duration: d})
 }
@@ -146,7 +150,7 @@ func sumWindow(all []series, window time.Duration) []keyspace.RangeLoad {
 			}
 			frac := (hi - lo) / p.duration
 			for _, rl := range keyspace.LoadFromProto(p.report) {
-				out = append(out, keyspace.RangeLoad{Range: rl.Range, Load: rl.Load * frac / d, Samples: rl.Samples * frac})
+				out = append(out, keyspace.RangeLoad{Range: rl.Range, Load: rl.Load * frac / d, Samples: rl.Samples * frac, Task: s.task})
 			}
 		}
 	}

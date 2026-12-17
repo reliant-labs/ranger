@@ -422,7 +422,7 @@ func TestLoadFromProto(t *testing.T) {
 		{Start: 40, End: 50, Load: math.NaN()},
 	}}
 	got := LoadFromProto(p)
-	want := []RangeLoad{{Range{0, 10}, 1.5, 7}, {Range{30, Size}, 0, 0}}
+	want := []RangeLoad{{Range: Range{0, 10}, Load: 1.5, Samples: 7}, {Range: Range{30, Size}}}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("got %+v, want %+v", got, want)
 	}
