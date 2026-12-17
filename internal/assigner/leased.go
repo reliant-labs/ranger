@@ -194,15 +194,7 @@ func (r *runner) stepLeased(ctx context.Context, log *slog.Logger, job store.Job
 		r.handoffIn = out.RecheckIn
 	}
 	if !out.Publish {
-		switch {
-		case !out.InFlight:
-			r.outcome(metrics.StepUnchanged)
-		case quarantined:
-			// A handoff in flight that only a quarantined leader holds back.
-			r.outcome(metrics.StepQuarantined)
-		default:
-			r.outcome(metrics.StepHandoff)
-		}
+		r.outcome(heldOutcome(out.InFlight, quarantined))
 		r.lastFP = fp
 		return nil
 	}
@@ -265,6 +257,20 @@ func (r *runner) stepLeased(ctx context.Context, log *slog.Logger, job store.Job
 	// meanwhile): balance again soon.
 	r.followUp = prev != nil && !out.InFlight && hasIdle(next, eligible)
 	return nil
+}
+
+// heldOutcome is the outcome of a LEASED step that had nothing to publish:
+// unchanged when no handoff is in flight, else what holds the handoff back
+// (the leader's quarantine, or a lease fact still to turn true).
+func heldOutcome(inFlight, quarantined bool) string {
+	switch {
+	case !inFlight:
+		return metrics.StepUnchanged
+	case quarantined:
+		return metrics.StepQuarantined
+	default:
+		return metrics.StepHandoff
+	}
 }
 
 // leasedTarget is the target a LEASED step reconciles towards: the balancer's
