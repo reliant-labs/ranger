@@ -4,7 +4,7 @@ go 1.27.5
 
 require (
 	buf.build/gen/go/bufbuild/protovalidate/protocolbuffers/go v1.36.12-20261204210525-474a40234d2e.2
-	connectrpc.com/connect/v2 v2.0.2
+	connectrpc.com/connect/v2 v2.2.0
 	// The generated *.pb.go in this module blank-import forge's shared
 	// forgepb package (proto/forge/v1/forge.proto declares
 	// `option go_package = ".../forgepb;forgepb"`) instead of a local
