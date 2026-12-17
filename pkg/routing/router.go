@@ -121,10 +121,15 @@ type Config struct {
 	Picker Picker
 	// HotPicker chooses among the replicas of a load-replicated range (see
 	// LoadReplicated): the extra replicas Ranger added because the range was
-	// hot. Nil means UniformRandom, which spreads even a single hot key's
-	// requests over every replica; Rendezvous instead keeps each key on one
-	// replica (for jobs where per-key affinity, e.g. a KV cache, outweighs
-	// spreading). Every other range uses Picker.
+	// hot. Every other range uses Picker. Nil means Picker, whatever it is:
+	// a Router configured for affinity (Picker: Rendezvous) keeps it unless
+	// told otherwise, and one left at the default spreads hot ranges too,
+	// since its Picker is UniformRandom. Set HotPicker: UniformRandom with a
+	// Rendezvous Picker to keep per-key affinity on ordinary ranges and
+	// spread even a single hot key's requests over every replica of a
+	// load-replicated one, which is what the balancer assumes (see
+	// docs/design/hot-range-replication.md); leave it nil where affinity
+	// outweighs spreading (a KV cache).
 	HotPicker Picker
 
 	// ReportLoad makes the Router count the load recorded with RecordLoad
@@ -241,7 +246,7 @@ func New(cfg Config) (*Router, error) {
 		c.picker = UniformRandom
 	}
 	if c.hot == nil {
-		c.hot = UniformRandom
+		c.hot = c.picker
 	}
 	if cfg.ReportLoad {
 		if c.load, err = newLoadReporter(cfg); err != nil {

@@ -423,9 +423,10 @@ func withMin(a *keyspace.Assignment, min int) *keyspace.Assignment {
 }
 
 // A hot key's requests spread over every replica of a load-replicated range
-// even with a rendezvous Picker (the hot picker defaults to uniform random),
-// while a range at min_replicas, or one of a job whose min_replicas is unknown,
-// keeps the key on one replica.
+// with a uniform HotPicker even when the Picker is rendezvous, while a range
+// at min_replicas, or one of a job whose min_replicas is unknown, keeps the
+// key on one replica. A nil HotPicker follows the Picker: a Router set up
+// for affinity keeps it unless told to spread.
 func TestHotPickerSpreadsOnlyLoadReplicatedRanges(t *testing.T) {
 	three := func(min int) *keyspace.Assignment {
 		a := rangertest.Assignment(1, rangertest.RangeAssignment(0, rangertest.Rep("a", 1), rangertest.Rep("b", 1), rangertest.Rep("c", 1)))
@@ -438,7 +439,8 @@ func TestHotPickerSpreadsOnlyLoadReplicatedRanges(t *testing.T) {
 		hotPicker routing.Picker
 		spread    bool
 	}{
-		{"load-replicated, default hot picker", 1, nil, true},
+		{"load-replicated, uniform hot picker", 1, routing.UniformRandom, true},
+		{"load-replicated, nil hot picker follows the rendezvous picker", 1, nil, false},
 		{"load-replicated, rendezvous hot picker", 1, routing.Rendezvous, false},
 		{"at min_replicas", 3, nil, false},
 		{"min_replicas unknown", 0, nil, false},
@@ -488,6 +490,22 @@ func TestHotPickerAndPickerAreDisjoint(t *testing.T) {
 	hi, _ := ck.RouteKey(keyspace.Key(keyspace.Size/2 + 5))
 	if lo.TaskID != "a" || lo.LoadReplicated || hi.TaskID != "c" || !hi.LoadReplicated || picker != 1 || hot != 1 {
 		t.Fatalf("lo %+v hi %+v picker calls %d hot calls %d", lo, hi, picker, hot)
+	}
+}
+
+// With no Picker at all, a nil HotPicker is uniform too: the Go Router's
+// default spreads load-replicated ranges.
+func TestDefaultRouterSpreadsHotRanges(t *testing.T) {
+	srv := rangertest.New(t)
+	a := rangertest.Assignment(1, rangertest.RangeAssignment(0, rangertest.Rep("a", 1), rangertest.Rep("b", 1), rangertest.Rep("c", 1)))
+	a.MinReplicas = 1
+	srv.Publish(a)
+	ck := newRouter(t, srv, nil)
+	if err := ck.Ready(testCtx(t)); err != nil {
+		t.Fatal(err)
+	}
+	if counts := hotKeyCounts(ck, "hot-key", 3000); len(counts) != 3 {
+		t.Errorf("default Router sent the hot key to %d replicas, want 3: %v", len(counts), counts)
 	}
 }
 
