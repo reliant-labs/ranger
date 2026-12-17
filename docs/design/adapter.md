@@ -73,12 +73,12 @@ service (each service's `GetStatus` answers for its own role).
 
 `RouterService`:
 
-| RPC               | What                                                                                                                               |
-| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| `Route`           | key → chosen replica (task id, address), every routable replica, generation, slice key. UNAVAILABLE before the first assignment.   |
-| `RouteBatch`      | ≤ 10,000 keys per call, answered in order.                                                                                         |
-| `WatchAssignment` | server stream of the routing table (or generation-only summaries): the current one at once, then the newest after every change.    |
-| `RecordLoad`      | batched load samples for the `router` load source (needs `--report-load` and a `proxy` key).                                       |
+| RPC               | What                                                                                                                                           |
+| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Route`           | key → chosen replica (task id, address), every routable replica, generation, slice key. UNAVAILABLE before the first assignment.               |
+| `RouteBatch`      | ≤ 10,000 keys per call, answered in order.                                                                                                     |
+| `WatchAssignment` | server stream of the routing table (or generation-only summaries): the current one at once, then the newest after every change.                |
+| `RecordLoad`      | batched load samples for the `router` load source (needs `--report-load` and a `proxy` key).                                                   |
 | `GetStatus`       | ready, job, job id, generation, leased, prehashed, picker, hot picker; `wait_ready` blocks (bounded by the deadline) for the first assignment. |
 
 `RangeletService`:

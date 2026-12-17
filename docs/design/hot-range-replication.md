@@ -1,7 +1,8 @@
 # Hot-range replication (asymmetric key redundancy)
 
-Status: **design, accepted for v0.7**. Implementation must follow this
-document; a change to a rule below changes this document first.
+Status: **accepted, implemented** on `feat/hot-range-replication`.
+Implementation must follow this document; a change to a rule below changes
+this document first.
 Builds on [architecture.md](architecture.md) (Replication), the weighted-move
 balancer (`pkg/balancer/weightedmove`, the Slicer paper's §4.4.1, digested in
 [../research/slicer-paper.md](../research/slicer-paper.md) §5 and §7) and the
@@ -72,12 +73,12 @@ split (if the load is spread over several keys) or another replica can.
 
 Rejected:
 
-| Alternative                                     | Why not                                                                                                                                                                                                                                                                            |
-| ----------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Range load against the mean _range_ load        | That is phase 5's split criterion. With 50 ranges per task a range 50× the mean range still fits one task exactly; replicating it buys nothing.                                                                                                                                    |
-| An absolute load threshold                      | Load units are application-defined (requests, bytes, CPU-seconds) and rates change with traffic. A relative threshold means the same thing for every job.                                                                                                                          |
-| The fair share of the _mean_ or smallest task   | With unequal capacities a range above the small tasks' share still fits a large task, which reassignment already uses. Only when no task can hold it is a replica needed.                                                                                                          |
-| Hotness from imbalance alone (Slicer as stated) | It is what produced the sprawl above: the add-replica move competes with reassignment on weight alone, so ranges get replicas whenever halving them is convenient, though a reassign or a split would have done.                                                                     |
+| Alternative                                     | Why not                                                                                                                                                                                                          |
+| ----------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Range load against the mean _range_ load        | That is phase 5's split criterion. With 50 ranges per task a range 50× the mean range still fits one task exactly; replicating it buys nothing.                                                                  |
+| An absolute load threshold                      | Load units are application-defined (requests, bytes, CPU-seconds) and rates change with traffic. A relative threshold means the same thing for every job.                                                        |
+| The fair share of the _mean_ or smallest task   | With unequal capacities a range above the small tasks' share still fits a large task, which reassignment already uses. Only when no task can hold it is a replica needed.                                        |
+| Hotness from imbalance alone (Slicer as stated) | It is what produced the sprawl above: the add-replica move competes with reassignment on weight alone, so ranges get replicas whenever halving them is convenient, though a reassign or a split would have done. |
 
 ### Decision 2: add replicas in phase 4, only to hot ranges
 
@@ -107,10 +108,15 @@ L / (R − 1) ≤ unreplicate_below × F
 i.e. while the range would still be far from hot after the removal.
 `unreplicate_below` defaults to **0.5** and must be below `replicate_above`
 (or 0, which disables cooling). The replica removed is the one on the most
-utilized task (highest index on ties, as repair does). A removal is skipped
-if it would push a remaining replica's task above `stopAt × mean` (the level
-phase 4 works down to), so cooling never creates the imbalance the next
-round would have to undo. Ranges are visited coldest first.
+utilized task (highest index on ties, as repair does). Ranges are visited in
+ascending order of their post-removal load per replica, so the clearly cold
+ones go first when the budget binds. Cooling runs before the round's
+imbalance is evaluated: if moving a removed replica's share onto the others
+pushes a task over the trigger, phases 3–4 of the same round correct it, and
+they can never correct it by re-adding the replica (the range is not hot).
+An earlier draft skipped removals that would push a remaining replica's task
+above phase 4's stopping point; rejected, because it pinned cooled ranges
+replicated whenever their other replicas sat on ordinary, mean-loaded tasks.
 
 Phase 4's own remove-replica move stays (it is Slicer's way of pushing load
 off the hottest task onto a range's other replicas), but is generated only if
@@ -130,17 +136,21 @@ The cooling step runs when the round's imbalance is below the trigger too
 rounds, and **not when the job has no measured load**: a failed load source
 must not strip a hot key of its replicas (fail static). With sample counts
 (noise-aware mode) a range's load is taken at its upper confidence bound
-`L × (1 + noise_margin / √samples)` for the cooling test, so a quiet,
-noisily measured range is not unreplicated on a low sample.
+`L + noise_margin × √max(samples, 1) × u`, `u` being the job's mean load per
+sample: `L × (1 + noise_margin / √samples)` for a well-measured range, so a
+quiet, noisily measured range is not unreplicated on a low sample, and
+`noise_margin` samples' worth for a range that saw no request at all, so a hot
+key that went silent still is. (Skipping zero-sample ranges, the first draft,
+kept a silent key replicated forever.)
 
 Rejected:
 
-| Alternative                                            | Why not                                                                                                                                                                                              |
-| ------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| One threshold, no band                                 | A range whose load sits at the threshold gains and loses a replica on alternate rounds, each time paying churn and cache warm-up.                                                                    |
-| Time-based cool-down (keep replicas N rounds)          | Needs state the balancer does not have (it is a pure function of the previous assignment and the load) and a second knob that still does not stop a load-level flap.                                |
-| Remove only through phase 4 (Slicer as stated)         | Phase 4 runs only above the trigger and only on the hottest task, so a cooled range on an ordinary task keeps its replicas forever: the 2,203 ranges above.                                         |
-| Cool inside phase 5, when a split halves a range       | The halves' loads are guesses (uniform density within the measured range) until the next report. Dropping a replica from the half that turns out to hold the hot key undoes the replication it needs. |
+| Alternative                                      | Why not                                                                                                                                                                                               |
+| ------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| One threshold, no band                           | A range whose load sits at the threshold gains and loses a replica on alternate rounds, each time paying churn and cache warm-up.                                                                     |
+| Time-based cool-down (keep replicas N rounds)    | Needs state the balancer does not have (it is a pure function of the previous assignment and the load) and a second knob that still does not stop a load-level flap.                                  |
+| Remove only through phase 4 (Slicer as stated)   | Phase 4 runs only above the trigger and only on the hottest task, so a cooled range on an ordinary task keeps its replicas forever: the 2,203 ranges above.                                           |
+| Cool inside phase 5, when a split halves a range | The halves' loads are guesses (uniform density within the measured range) until the next report. Dropping a replica from the half that turns out to hold the hot key undoes the replication it needs. |
 
 ### Decision 4: replicate first, then let splits refine (no "split first")
 
@@ -156,6 +166,18 @@ at once costs little: a new replica's churn is the range's width, and hot
 ranges are narrow. A continuous hot spot that splitting fixes ends up split
 _and_ briefly replicated; the next rounds' measurements show the halves cool,
 and Decision 3 removes the extra replicas.
+
+The same holds while phase 5 isolates a single hot key: every round it halves
+the key's range until it is under twice the mean range load or one key wide
+(about 15 halvings a round with 4 ranges per task in the unit tests, 11 for
+`hotkey-30` at 100 tasks), each half inheriting the replicas, and the next
+round's cooling step takes the extra replicas off the cold pieces. That is
+`log2(width) / halvings-per-round` rounds — 4 to 15 in the tests — of tiny
+removals (key churn of order 10⁻⁴ or less), after which nothing changes.
+Meanwhile the assignment carries the pieces: up to 2,048 replicated ranges
+for `hotkey-30` with eight replicas, all bounded by `split_ranges_per_task`
+and `max_total_ranges`. Splitting a replicated range into halves with fewer replicas was
+rejected for the reason in Decision 3: the halves' loads are guesses.
 
 ### Decision 5: replicas cost churn, and share the move budget
 
@@ -211,14 +233,14 @@ rendezvous`; adapter `--hot-picker random|rendezvous`, reported by
 
 Rejected:
 
-| Alternative                                                        | Why not                                                                                                                                                                                                                                                                                                                 |
-| ------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Rendezvous everywhere (status quo for extproc/adapter)             | A single hot key never spreads; replication relieves nothing for exactly the workload it exists for, and the balancer's equal-split model is wrong for it.                                                                                                                                                             |
-| Uniform everywhere                                                 | Throws away key affinity on every `min_replicas > 1` range, i.e. multiplies cache footprint by `min_replicas` for jobs that never asked for spreading.                                                                                                                                                                 |
-| Routers detect hot keys themselves (per-key counters)              | Per-key state in every router, unbounded in the key count, and routers would disagree on which keys are hot. The balancer already decided which ranges are hot; the assignment is the one place every router reads.                                                                                                    |
-| An explicit per-range "spread" column on the wire                  | Equivalent under the rules above (a range is above `min_replicas` exactly when the balancer replicated it for load) at the cost of a new column every reader, encoder, `Overlay` and `Reconcile` path must carry. One scalar is enough; a future balancer that adds replicas for other reasons can still add a column. |
-| Power-of-two-choices as the default hot picker                     | Needs per-replica outstanding-request counts that routers in different processes do not share; under even load it is uniform anyway. It is a fine custom `HotPicker` for the Go Router.                                                                                                                               |
-| Rendezvous on (key, request id) or a salted top-k of replicas      | Either equals uniform for a single hot key, or spreads it over fewer replicas than the balancer assumed.                                                                                                                                                                                                              |
+| Alternative                                                   | Why not                                                                                                                                                                                                                                                                                                                |
+| ------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Rendezvous everywhere (status quo for extproc/adapter)        | A single hot key never spreads; replication relieves nothing for exactly the workload it exists for, and the balancer's equal-split model is wrong for it.                                                                                                                                                             |
+| Uniform everywhere                                            | Throws away key affinity on every `min_replicas > 1` range, i.e. multiplies cache footprint by `min_replicas` for jobs that never asked for spreading.                                                                                                                                                                 |
+| Routers detect hot keys themselves (per-key counters)         | Per-key state in every router, unbounded in the key count, and routers would disagree on which keys are hot. The balancer already decided which ranges are hot; the assignment is the one place every router reads.                                                                                                    |
+| An explicit per-range "spread" column on the wire             | Equivalent under the rules above (a range is above `min_replicas` exactly when the balancer replicated it for load) at the cost of a new column every reader, encoder, `Overlay` and `Reconcile` path must carry. One scalar is enough; a future balancer that adds replicas for other reasons can still add a column. |
+| Power-of-two-choices as the default hot picker                | Needs per-replica outstanding-request counts that routers in different processes do not share; under even load it is uniform anyway. It is a fine custom `HotPicker` for the Go Router.                                                                                                                                |
+| Rendezvous on (key, request id) or a salted top-k of replicas | Either equals uniform for a single hot key, or spreads it over fewer replicas than the balancer assumed.                                                                                                                                                                                                               |
 
 `min_replicas` is the value the assignment was published with. If a job's
 `min_replicas` changes and nothing else does, routers learn it with the next
@@ -263,7 +285,7 @@ nothing new for it.
 
 | Parameter           | Default | Range                                  | Meaning                                                                                                                  |
 | ------------------- | ------- | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| `replicate_above`   | 1.0     | [0, 1e6]                               | A range may gain a replica while its load per replica exceeds this × the fair load of the largest task. 0: any range.   |
+| `replicate_above`   | 1.0     | [0, 1e6]                               | A range may gain a replica while its load per replica exceeds this × the fair load of the largest task. 0: any range.    |
 | `unreplicate_below` | 0.5     | 0, or [0, `replicate_above`) exclusive | A range above `min_replicas` loses a replica while its load per replica _after_ the removal is at most this × that load. |
 
 Both only matter when `max_replicas > min_replicas`.
@@ -296,4 +318,30 @@ Both only matter when `max_replicas > min_replicas`.
 
 ## Results
 
-See [../simulation.md](../simulation.md) ("Hot-range replication").
+Measured with `ranger sim` (100 tasks, 60 rounds, weighted-move defaults);
+the full matrix is in [../simulation.md](../simulation.md#hot-range-replication).
+
+| Scenario                         | max_replicas | Final imbalance (bound) | Ranges replicated at the end (v0.6.0) | Peak replicas |
+| -------------------------------- | ------------ | ----------------------- | ------------------------------------- | ------------- |
+| `hotkey-30`                      | 1            | 30.01 (30.00)           | 0                                     | 1             |
+| `hotkey-30`                      | 3            | 10.01 (10.00)           | 1 (3)                                 | 3             |
+| `hotkey-30`                      | 8            | 3.75 (3.75)             | 1                                     | 8             |
+| `hotkey-cooling` (cools at 30)   | 8            | 1.04 (1.00)             | 0                                     | 8             |
+| `hotrange` (splittable hot spot) | 3            | 1.05 (1.00)             | 0 (2,505)                             | 3             |
+| `hotspot-shift`                  | 3            | 1.05 (1.00)             | 0 (2,203)                             | 3             |
+| `zipf-0.8`                       | 3            | 1.05 (1.00)             | 2 (384)                               | 3             |
+
+Every `max_replicas = 1` row of the catalog is unchanged, number for number:
+with one replica neither the gate nor the cooling step can act. The `/r3`
+rows reach the same imbalance as before; some (`zipf-0.8`, `scale-out`,
+`failure`) spend more key churn to get there (3.8% instead of 2.1%), because
+reassigning a warm range costs the same width as replicating it but no longer
+loses to it on weight. In exchange the job does not carry hundreds of
+replicas it does not need.
+
+Through the real control plane (`TestHotRangeReplication`, 6 tasks, a key
+taking 40% of 20,000 requests/s): the key's range reaches 3 replicas in the
+first rebalance and requests spread over all three; imbalance falls from 2.6
+to 1.15–1.19 and holds; one round after the key cools, no range is
+replicated. A LEASED job does the same once its bootstrap leases are active,
+and no more than 3 tasks ever own the key at once.

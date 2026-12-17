@@ -335,7 +335,8 @@ tasks and measured load. It works in five phases:
    the key space.
 4. **Weighted moves**: greedily apply the move (reassign, add replica or remove
    replica) off the hottest task with the best ratio of imbalance reduction to
-   key churn, until `move_churn` of the key space is spent.
+   key churn, until `move_churn` of the key space is spent. A replica is only
+   added to a _hot_ range (see [Hot-range replication](#hot-range-replication)).
 5. **Split** ranges at least `split_hot_factor` times as hot as the mean range,
    without changing owners, while there are fewer than `split_ranges_per_task`
    ranges per task. Splitting is what lets the next round's phase 4 move _part_
@@ -357,6 +358,8 @@ job is created or updated, not silently ignored.
 | `noise_margin`              | 1.5     | how many times the expected noise excess the trigger sits above 1 (0 turns noise awareness off)                                    |
 | `min_improvement`           | 0.01    | minimum relative improvement to keep paid work above the trigger; a move can also reduce overall spread at an unchanged peak       |
 | `max_total_ranges`          | 300,000 | cap on the job's total range count, whatever the per-task parameters say (at most `keyspace.MaxWireRanges`)                        |
+| `replicate_above`           | 1.0     | a range may gain a replica while its load per replica exceeds this × a task's fair load (0: any range, the paper's phase 4)        |
+| `unreplicate_below`         | 0.5     | a range above `min_replicas` loses replicas while its load per replica after a removal is at most this × that load (0: never)      |
 
 The per-task range parameters (`merge_`, `split_`, `bootstrap_ranges_per_task`)
 are capped at 10,000 (`balancer.MaxRangesPerTask`); a spec outside the bounds
@@ -387,6 +390,58 @@ How fast does a skew balance, and where does it stop? `ranger sim` throws
 load skews at a balancer and reports rounds to equilibrium, the plateau against
 its theoretical lower bound, churn and oscillation:
 [`simulation.md`](simulation.md).
+
+### Hot-range replication
+
+One key can be hotter than any task can serve: a celebrity's timeline, a
+viral object, the system prompt every request shares. No split can divide a
+key, so with exclusive ownership (`max_replicas = 1`, the default) the task
+holding it sets the job's imbalance: a key carrying _p_ of the load pins one of
+_N_ tasks at _p·N_ times the mean.
+
+With `max_replicas > min_replicas`, weighted-move replicates such ranges —
+Slicer's _asymmetric key redundancy_ — and only those:
+
+- A range is **hot** when its load per replica exceeds `replicate_above` (1.0)
+  times the **fair load** of the largest task: total load × that task's share
+  of the capacity (total / N for equal tasks). No task could hold it alone
+  without standing above the mean, so reassigning it cannot help; another
+  replica, on the coldest task, can. Phase 4 adds replicas to hot ranges only,
+  up to `max_replicas`, one at a time while each still pays for itself.
+- Every rebalance, a **cooling step** removes replicas above `min_replicas`
+  from ranges whose load per replica _after_ a removal would be at most
+  `unreplicate_below` (0.5) times that fair load. The band between the two
+  thresholds is the hysteresis: a range gains a replica only when one fewer
+  leaves it hot, loses one only when it stays well under, and load must change
+  2× (by default) to reverse a decision, so replica counts do not flap. With
+  sample counts the cooling step judges a range by the upper end of its
+  measurement's confidence, so a range measured from a handful of requests is
+  not unreplicated on a low draw.
+- Adding a replica costs the range's width in churn (the new replica loads
+  every key in it); removing one of _R_ costs width / _R_ (the share of routing
+  that moves). Both come out of `move_churn`, cooling first.
+- Membership-only rounds and rounds without measured load (a load source that
+  is down) never cool: a hot key keeps its replicas (fail static).
+
+Replicas help only if the requests for a range really are spread over them:
+the balancer assumes each of _R_ replicas carries 1/_R_ of the range's load.
+Routers therefore pick among a **load-replicated** range's replicas — one with
+more replicas than the assignment's `min_replicas` — uniformly at random per
+request, even when they otherwise pick by rendezvous hashing for key affinity
+(`ranger extproc`, `ranger adapter`, the Python `LocalRouter`). Each router can
+be told to keep affinity instead (`HotPicker`, `hot_picker`, `--hot-picker`);
+a job whose replicas cannot share a key's work (an LLM session's KV cache)
+should do that, or keep `max_replicas = 1`. In a LEASED job every replica is
+a lease holder, so up to `max_replicas` tasks serve a hot key at once (adding
+one is a pure addition, `ACTIVE` at once; removing one revokes it). Replicas
+suit read-mostly and cache-style data, where any replica may answer.
+
+In the simulator one key carrying 30% of the load of 100 tasks pins the job at
+30× the mean with one replica, 10× with three and 3.75× with eight, its bound
+in each case; when it cools, its replicas are gone the next round
+([`simulation.md`](simulation.md#hot-range-replication)). The design and the
+alternatives it rejects are in
+[`design/hot-range-replication.md`](design/hot-range-replication.md).
 
 ## Load
 

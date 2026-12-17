@@ -94,6 +94,10 @@ from the real system.
   changed it (a limit cycle), or churn that comes back (twice or more) after
   steady state while imbalance reverses direction by at least 0.01 twice or
   more, or a run that never settles and see-saws.
+- **Replicated / peak R**: how many ranges the final assignment holds on more
+  than `min_replicas` replicas (replicated for load), and the most replicas
+  any range had during the run. `--trace` has them per round
+  (`replicated_ranges`, `extra_replicas`, `max_range_replicas`).
 - **Recoveries**: the series is cut at every disturbance (a hotspot move, a
   join or leave). For each, the rounds to re-reach target and to settle again,
   counted from the disturbance. The table shows `<count>x: <worst rounds to
@@ -102,13 +106,15 @@ target>/<worst rounds to steady>`.
 ## The scenario matrix
 
 The catalog (`sim.Catalog()`, `ranger sim --list`) runs 100 tasks for 60 rounds
-with max_replicas 1 and 3 unless the name says otherwise:
+with max_replicas 1 and 3 unless the name says otherwise (`hotkey-30` and
+`hotkey-cooling` also run with 8):
 
 | Scenario                 | Workload                                                                            |
 | ------------------------ | ----------------------------------------------------------------------------------- |
 | `uniform`                | even load; the bootstrap is already balanced                                        |
 | `zipf-<s>`               | Zipf over 100,000 keys, s ∈ {0.6, 0.8, 1.0, 1.2, 1.5}, 5% of load as a uniform tail |
 | `hotkey-<p>`             | one key carries p% of load (10, 30, 50)                                             |
+| `hotkey-cooling`         | one key carries 30% of load until round 30, then no more than any other             |
 | `hotrange`               | half the load on 0.1% of the key space                                              |
 | `hotspot-shift`          | the same, moving every 10 rounds                                                    |
 | `capacity-mixed`         | Zipf 0.8 over tasks of capacity 1×, 2× and 4×                                       |
@@ -121,80 +127,88 @@ Results with weighted-move's defaults against the load-blind `uniform`
 balancer (`task sim:matrix`, seed-deterministic, so re-running prints the same
 numbers):
 
-| scenario                  | balancer      | tasks    | repl | initial | →target | →achievable | →steady | final  | bound  | final/bound | cum churn | max churn | osc | recoveries  |
-| ------------------------- | ------------- | -------- | ---- | ------- | ------- | ----------- | ------- | ------ | ------ | ----------- | --------- | --------- | --- | ----------- |
-| uniform/t100/r1           | weighted-move | 100      | 1    | 1.00    | 0       | 0           | 0       | 1.000  | 1.000  | 1.000       | 0.0000    | 0.0000    | no  | -           |
-| uniform/t100/r1           | uniform       | 100      | 1    | 1.00    | 0       | 0           | 0       | 1.000  | 1.000  | 1.000       | 0.0000    | 0.0000    | no  | -           |
-| uniform/t100/r3           | weighted-move | 100      | 3    | 1.00    | 0       | 0           | 0       | 1.000  | 1.000  | 1.000       | 0.0000    | 0.0000    | no  | -           |
-| uniform/t100/r3           | uniform       | 100      | 3    | 1.00    | 0       | 0           | 0       | 1.000  | 1.000  | 1.000       | 0.0000    | 0.0000    | no  | -           |
-| zipf-0.6/t100/r1          | weighted-move | 100      | 1    | 1.45    | 1       | 1           | 1       | 1.049  | 1.000  | 1.049       | 0.0088    | 0.0088    | no  | -           |
-| zipf-0.6/t100/r1          | uniform       | 100      | 1    | 1.49    | never   | never       | 0       | 1.488  | 1.000  | 1.488       | 0.0000    | 0.0000    | no  | -           |
-| zipf-0.6/t100/r3          | weighted-move | 100      | 3    | 1.45    | 1       | 1           | 1       | 1.049  | 1.000  | 1.049       | 0.0060    | 0.0060    | no  | -           |
-| zipf-0.6/t100/r3          | uniform       | 100      | 3    | 1.49    | never   | never       | 0       | 1.488  | 1.000  | 1.488       | 0.0000    | 0.0000    | no  | -           |
-| zipf-0.8/t100/r1          | weighted-move | 100      | 1    | 3.08    | never   | 1           | 3       | 2.085  | 2.085  | 1.000       | 0.0206    | 0.0104    | no  | -           |
-| zipf-0.8/t100/r1          | uniform       | 100      | 1    | 3.35    | never   | never       | 0       | 3.347  | 2.085  | 1.605       | 0.0000    | 0.0000    | no  | -           |
-| zipf-0.8/t100/r3          | weighted-move | 100      | 3    | 3.08    | 1       | 1           | 1       | 1.047  | 1.000  | 1.047       | 0.0212    | 0.0212    | no  | -           |
-| zipf-0.8/t100/r3          | uniform       | 100      | 3    | 3.35    | never   | never       | 0       | 3.347  | 1.000  | 3.347       | 0.0000    | 0.0000    | no  | -           |
-| zipf-1.0/t100/r1          | weighted-move | 100      | 1    | 8.64    | never   | 1           | 1       | 7.865  | 7.858  | 1.001       | 0.0102    | 0.0102    | no  | -           |
-| zipf-1.0/t100/r1          | uniform       | 100      | 1    | 9.35    | never   | never       | 0       | 9.348  | 7.858  | 1.190       | 0.0000    | 0.0000    | no  | -           |
-| zipf-1.0/t100/r3          | weighted-move | 100      | 3    | 8.64    | never   | 1           | 1       | 2.622  | 2.619  | 1.001       | 0.0308    | 0.0308    | no  | -           |
-| zipf-1.0/t100/r3          | uniform       | 100      | 3    | 9.35    | never   | never       | 0       | 9.348  | 2.619  | 3.569       | 0.0000    | 0.0000    | no  | -           |
-| zipf-1.2/t100/r1          | weighted-move | 100      | 1    | 19.14   | never   | 0           | 1       | 18.661 | 18.658 | 1.000       | 0.0102    | 0.0102    | no  | -           |
-| zipf-1.2/t100/r1          | uniform       | 100      | 1    | 20.21   | never   | never       | 0       | 20.206 | 18.658 | 1.083       | 0.0000    | 0.0000    | no  | -           |
-| zipf-1.2/t100/r3          | weighted-move | 100      | 3    | 19.14   | never   | 1           | 1       | 6.220  | 6.219  | 1.000       | 0.0304    | 0.0304    | no  | -           |
-| zipf-1.2/t100/r3          | uniform       | 100      | 3    | 20.21   | never   | never       | 0       | 20.206 | 6.219  | 3.249       | 0.0000    | 0.0000    | no  | -           |
-| zipf-1.5/t100/r1          | weighted-move | 100      | 1    | 36.64   | never   | 0           | 0       | 36.644 | 36.454 | 1.005       | 0.0000    | 0.0000    | no  | -           |
-| zipf-1.5/t100/r1          | uniform       | 100      | 1    | 37.63   | never   | 0           | 0       | 37.634 | 36.454 | 1.032       | 0.0000    | 0.0000    | no  | -           |
-| zipf-1.5/t100/r3          | weighted-move | 100      | 3    | 36.64   | never   | 1           | 1       | 12.152 | 12.151 | 1.000       | 0.0304    | 0.0304    | no  | -           |
-| zipf-1.5/t100/r3          | uniform       | 100      | 3    | 37.63   | never   | never       | 0       | 37.634 | 12.151 | 3.097       | 0.0000    | 0.0000    | no  | -           |
-| hotkey-10/t100/r1         | weighted-move | 100      | 1    | 10.90   | never   | 1           | 1       | 10.018 | 10.000 | 1.002       | 0.0098    | 0.0098    | no  | -           |
-| hotkey-10/t100/r1         | uniform       | 100      | 1    | 10.90   | never   | never       | 0       | 10.900 | 10.000 | 1.090       | 0.0000    | 0.0000    | no  | -           |
-| hotkey-10/t100/r3         | weighted-move | 100      | 3    | 10.90   | never   | 1           | 1       | 3.339  | 3.333  | 1.002       | 0.0300    | 0.0300    | no  | -           |
-| hotkey-10/t100/r3         | uniform       | 100      | 3    | 10.90   | never   | never       | 0       | 10.900 | 3.333  | 3.270       | 0.0000    | 0.0000    | no  | -           |
-| hotkey-30/t100/r1         | weighted-move | 100      | 1    | 30.70   | never   | 0           | 1       | 30.014 | 30.000 | 1.000       | 0.0098    | 0.0098    | no  | -           |
-| hotkey-30/t100/r1         | uniform       | 100      | 1    | 30.70   | never   | 0           | 0       | 30.700 | 30.000 | 1.023       | 0.0000    | 0.0000    | no  | -           |
-| hotkey-30/t100/r3         | weighted-move | 100      | 3    | 30.70   | never   | 1           | 1       | 10.005 | 10.000 | 1.000       | 0.0300    | 0.0300    | no  | -           |
-| hotkey-30/t100/r3         | uniform       | 100      | 3    | 30.70   | never   | never       | 0       | 30.700 | 10.000 | 3.070       | 0.0000    | 0.0000    | no  | -           |
-| hotkey-50/t100/r1         | weighted-move | 100      | 1    | 50.50   | never   | 0           | 1       | 50.010 | 50.000 | 1.000       | 0.0098    | 0.0098    | no  | -           |
-| hotkey-50/t100/r1         | uniform       | 100      | 1    | 50.50   | never   | 0           | 0       | 50.500 | 50.000 | 1.010       | 0.0000    | 0.0000    | no  | -           |
-| hotkey-50/t100/r3         | weighted-move | 100      | 3    | 50.50   | never   | 1           | 1       | 16.670 | 16.667 | 1.000       | 0.0300    | 0.0300    | no  | -           |
-| hotkey-50/t100/r3         | uniform       | 100      | 3    | 50.50   | never   | never       | 0       | 50.500 | 16.667 | 3.030       | 0.0000    | 0.0000    | no  | -           |
-| hotrange/t100/r1          | weighted-move | 100      | 1    | 10.50   | 2       | 2           | 2       | 1.050  | 1.000  | 1.050       | 0.0417    | 0.0392    | no  | -           |
-| hotrange/t100/r1          | uniform       | 100      | 1    | 44.42   | never   | never       | 0       | 44.418 | 1.000  | 44.418      | 0.0000    | 0.0000    | no  | -           |
-| hotrange/t100/r3          | weighted-move | 100      | 3    | 10.50   | 2       | 2           | 1       | 1.049  | 1.000  | 1.049       | 0.0890    | 0.0890    | no  | -           |
-| hotrange/t100/r3          | uniform       | 100      | 3    | 44.42   | never   | never       | 0       | 44.418 | 1.000  | 44.418      | 0.0000    | 0.0000    | no  | -           |
-| hotspot-shift/t100/r1     | weighted-move | 100      | 1    | 10.50   | 2       | 2           | 1       | 1.049  | 1.000  | 1.049       | 0.0392    | 0.0392    | no  | 5x: 3/3     |
-| hotspot-shift/t100/r1     | uniform       | 100      | 1    | 50.03   | never   | never       | 0       | 43.128 | 1.000  | 43.128      | 0.0000    | 0.0000    | no  | 5x: never/0 |
-| hotspot-shift/t100/r3     | weighted-move | 100      | 3    | 10.50   | 2       | 2           | 1       | 1.050  | 1.000  | 1.050       | 0.0892    | 0.0892    | no  | 5x: 3/2     |
-| hotspot-shift/t100/r3     | uniform       | 100      | 3    | 50.03   | never   | never       | 0       | 43.128 | 1.000  | 43.128      | 0.0000    | 0.0000    | no  | 5x: never/0 |
-| capacity-mixed/t100/r1    | weighted-move | 100      | 1    | 5.16    | never   | 1           | 2       | 1.156  | 1.112  | 1.040       | 0.0448    | 0.0342    | no  | -           |
-| capacity-mixed/t100/r1    | uniform       | 100      | 1    | 4.05    | never   | never       | 0       | 4.049  | 1.112  | 3.642       | 0.0000    | 0.0000    | no  | -           |
-| capacity-mixed/t100/r3    | weighted-move | 100      | 3    | 5.16    | 1       | 1           | 1       | 1.047  | 1.000  | 1.047       | 0.0398    | 0.0398    | no  | -           |
-| capacity-mixed/t100/r3    | uniform       | 100      | 3    | 4.05    | never   | never       | 0       | 4.049  | 1.000  | 4.049       | 0.0000    | 0.0000    | no  | -           |
-| scale-out/t100/r1         | weighted-move | 100->150 | 1    | 3.08    | never   | 1           | 3       | 3.128  | 3.128  | 1.000       | 0.0206    | 0.0104    | no  | 1x: never/0 |
-| scale-out/t100/r1         | uniform       | 100->150 | 1    | 3.35    | never   | never       | 0       | 5.020  | 3.128  | 1.605       | 0.0000    | 0.0000    | no  | 1x: never/0 |
-| scale-out/t100/r3         | weighted-move | 100->150 | 3    | 3.08    | 1       | 1           | 1       | 1.049  | 1.043  | 1.006       | 0.0212    | 0.0637    | no  | 1x: 2/2     |
-| scale-out/t100/r3         | uniform       | 100->150 | 3    | 3.35    | never   | never       | 0       | 5.020  | 1.043  | 4.816       | 0.0000    | 0.0000    | no  | 1x: never/0 |
-| failure/t100/r1           | weighted-move | 100->80  | 1    | 3.08    | never   | 1           | 3       | 1.668  | 1.668  | 1.000       | 0.0206    | 0.2021    | no  | 1x: never/2 |
-| failure/t100/r1           | uniform       | 100->80  | 1    | 3.35    | never   | never       | 0       | 3.080  | 1.668  | 1.847       | 0.0000    | 0.2000    | no  | 1x: never/1 |
-| failure/t100/r3           | weighted-move | 100->80  | 3    | 3.08    | 1       | 1           | 1       | 1.048  | 1.000  | 1.048       | 0.0212    | 0.2024    | no  | 1x: 2/2     |
-| failure/t100/r3           | uniform       | 100->80  | 3    | 3.35    | never   | never       | 0       | 3.080  | 1.000  | 3.080       | 0.0000    | 0.2000    | no  | 1x: never/1 |
-| zipf-0.8/t10/r1           | weighted-move | 10       | 1    | 1.18    | 1       | 1           | 1       | 1.044  | 1.000  | 1.044       | 0.0120    | 0.0120    | no  | -           |
-| zipf-0.8/t10/r1           | uniform       | 10       | 1    | 1.22    | never   | never       | 0       | 1.222  | 1.000  | 1.222       | 0.0000    | 0.0000    | no  | -           |
-| zipf-0.8/t10/r3           | weighted-move | 10       | 3    | 1.18    | 1       | 1           | 1       | 1.025  | 1.000  | 1.025       | 0.0080    | 0.0080    | no  | -           |
-| zipf-0.8/t10/r3           | uniform       | 10       | 3    | 1.22    | never   | never       | 0       | 1.222  | 1.000  | 1.222       | 0.0000    | 0.0000    | no  | -           |
-| zipf-0.8/t1000/r1         | weighted-move | 1000     | 1    | 21.56   | never   | 0           | 1       | 20.872 | 20.850 | 1.001       | 0.0010    | 0.0010    | no  | -           |
-| zipf-0.8/t1000/r1         | uniform       | 1000     | 1    | 22.87   | never   | never       | 0       | 22.874 | 20.850 | 1.097       | 0.0000    | 0.0000    | no  | -           |
-| zipf-0.8/t1000/r3         | weighted-move | 1000     | 3    | 21.56   | never   | 1           | 1       | 6.957  | 6.950  | 1.001       | 0.0031    | 0.0031    | no  | -           |
-| zipf-0.8/t1000/r3         | uniform       | 1000     | 3    | 22.87   | never   | never       | 0       | 22.874 | 6.950  | 3.291       | 0.0000    | 0.0000    | no  | -           |
-| uniform-noisy/t100/r1     | weighted-move | 100      | 1    | 1.00    | 0       | 0           | 0       | 1.000  | 1.000  | 1.000       | 0.0000    | 0.0000    | no  | -           |
-| uniform-noisy/t100/r1     | uniform       | 100      | 1    | 1.00    | 0       | 0           | 0       | 1.000  | 1.000  | 1.000       | 0.0000    | 0.0000    | no  | -           |
-| zipf-1.0-noisy/t100/r1    | weighted-move | 100      | 1    | 8.64    | never   | 1           | 1       | 7.893  | 7.858  | 1.005       | 0.0092    | 0.0092    | no  | -           |
-| zipf-1.0-noisy/t100/r1    | uniform       | 100      | 1    | 9.35    | never   | never       | 0       | 9.348  | 7.858  | 1.190       | 0.0000    | 0.0000    | no  | -           |
-| hotkey-30-noisy/t100/r1   | weighted-move | 100      | 1    | 30.70   | never   | 0           | 1       | 30.014 | 30.000 | 1.000       | 0.0098    | 0.0098    | no  | -           |
-| hotkey-30-noisy/t100/r1   | uniform       | 100      | 1    | 30.70   | never   | 0           | 0       | 30.700 | 30.000 | 1.023       | 0.0000    | 0.0000    | no  | -           |
-| uniform-noisy-low/t100/r1 | weighted-move | 100      | 1    | 1.00    | 0       | 0           | 0       | 1.000  | 1.000  | 1.000       | 0.0000    | 0.0000    | no  | -           |
-| uniform-noisy-low/t100/r1 | uniform       | 100      | 1    | 1.00    | 0       | 0           | 0       | 1.000  | 1.000  | 1.000       | 0.0000    | 0.0000    | no  | -           |
+| scenario                  | balancer      | tasks    | repl | initial | →target | →achievable | →steady | final  | bound  | final/bound | cum churn | max churn | osc | recoveries  | replicated | peak R |
+| ------------------------- | ------------- | -------- | ---- | ------- | ------- | ----------- | ------- | ------ | ------ | ----------- | --------- | --------- | --- | ----------- | ---------- | ------ |
+| uniform/t100/r1           | weighted-move | 100      | 1    | 1.00    | 0       | 0           | 0       | 1.000  | 1.000  | 1.000       | 0.0000    | 0.0000    | no  | -           | 0          | 1      |
+| uniform/t100/r1           | uniform       | 100      | 1    | 1.00    | 0       | 0           | 0       | 1.000  | 1.000  | 1.000       | 0.0000    | 0.0000    | no  | -           | 0          | 1      |
+| uniform/t100/r3           | weighted-move | 100      | 3    | 1.00    | 0       | 0           | 0       | 1.000  | 1.000  | 1.000       | 0.0000    | 0.0000    | no  | -           | 0          | 1      |
+| uniform/t100/r3           | uniform       | 100      | 3    | 1.00    | 0       | 0           | 0       | 1.000  | 1.000  | 1.000       | 0.0000    | 0.0000    | no  | -           | 0          | 1      |
+| zipf-0.6/t100/r1          | weighted-move | 100      | 1    | 1.45    | 1       | 1           | 1       | 1.049  | 1.000  | 1.049       | 0.0088    | 0.0088    | no  | -           | 0          | 1      |
+| zipf-0.6/t100/r1          | uniform       | 100      | 1    | 1.49    | never   | never       | 0       | 1.488  | 1.000  | 1.488       | 0.0000    | 0.0000    | no  | -           | 0          | 1      |
+| zipf-0.6/t100/r3          | weighted-move | 100      | 3    | 1.45    | 1       | 1           | 1       | 1.049  | 1.000  | 1.049       | 0.0088    | 0.0088    | no  | -           | 0          | 1      |
+| zipf-0.6/t100/r3          | uniform       | 100      | 3    | 1.49    | never   | never       | 0       | 1.488  | 1.000  | 1.488       | 0.0000    | 0.0000    | no  | -           | 0          | 1      |
+| zipf-0.8/t100/r1          | weighted-move | 100      | 1    | 3.08    | never   | 1           | 3       | 2.085  | 2.085  | 1.000       | 0.0206    | 0.0104    | no  | -           | 0          | 1      |
+| zipf-0.8/t100/r1          | uniform       | 100      | 1    | 3.35    | never   | never       | 0       | 3.347  | 2.085  | 1.605       | 0.0000    | 0.0000    | no  | -           | 0          | 1      |
+| zipf-0.8/t100/r3          | weighted-move | 100      | 3    | 3.08    | 1       | 1           | 1       | 1.050  | 1.000  | 1.050       | 0.0384    | 0.0384    | no  | -           | 2          | 3      |
+| zipf-0.8/t100/r3          | uniform       | 100      | 3    | 3.35    | never   | never       | 0       | 3.347  | 1.000  | 3.347       | 0.0000    | 0.0000    | no  | -           | 0          | 1      |
+| zipf-1.0/t100/r1          | weighted-move | 100      | 1    | 8.64    | never   | 1           | 1       | 7.865  | 7.858  | 1.001       | 0.0102    | 0.0102    | no  | -           | 0          | 1      |
+| zipf-1.0/t100/r1          | uniform       | 100      | 1    | 9.35    | never   | never       | 0       | 9.348  | 7.858  | 1.190       | 0.0000    | 0.0000    | no  | -           | 0          | 1      |
+| zipf-1.0/t100/r3          | weighted-move | 100      | 3    | 8.64    | never   | 1           | 1       | 2.622  | 2.619  | 1.001       | 0.0308    | 0.0308    | no  | -           | 3          | 3      |
+| zipf-1.0/t100/r3          | uniform       | 100      | 3    | 9.35    | never   | never       | 0       | 9.348  | 2.619  | 3.569       | 0.0000    | 0.0000    | no  | -           | 0          | 1      |
+| zipf-1.2/t100/r1          | weighted-move | 100      | 1    | 19.14   | never   | 0           | 1       | 18.661 | 18.658 | 1.000       | 0.0102    | 0.0102    | no  | -           | 0          | 1      |
+| zipf-1.2/t100/r1          | uniform       | 100      | 1    | 20.21   | never   | never       | 0       | 20.206 | 18.658 | 1.083       | 0.0000    | 0.0000    | no  | -           | 0          | 1      |
+| zipf-1.2/t100/r3          | weighted-move | 100      | 3    | 19.14   | never   | 1           | 1       | 6.221  | 6.219  | 1.000       | 0.0304    | 0.0304    | no  | -           | 2          | 3      |
+| zipf-1.2/t100/r3          | uniform       | 100      | 3    | 20.21   | never   | never       | 0       | 20.206 | 6.219  | 3.249       | 0.0000    | 0.0000    | no  | -           | 0          | 1      |
+| zipf-1.5/t100/r1          | weighted-move | 100      | 1    | 36.64   | never   | 0           | 0       | 36.644 | 36.454 | 1.005       | 0.0000    | 0.0000    | no  | -           | 0          | 1      |
+| zipf-1.5/t100/r1          | uniform       | 100      | 1    | 37.63   | never   | 0           | 0       | 37.634 | 36.454 | 1.032       | 0.0000    | 0.0000    | no  | -           | 0          | 1      |
+| zipf-1.5/t100/r3          | weighted-move | 100      | 3    | 36.64   | never   | 1           | 1       | 12.152 | 12.151 | 1.000       | 0.0304    | 0.0304    | no  | -           | 2          | 3      |
+| zipf-1.5/t100/r3          | uniform       | 100      | 3    | 37.63   | never   | never       | 0       | 37.634 | 12.151 | 3.097       | 0.0000    | 0.0000    | no  | -           | 0          | 1      |
+| hotkey-10/t100/r1         | weighted-move | 100      | 1    | 10.90   | never   | 1           | 1       | 10.018 | 10.000 | 1.002       | 0.0098    | 0.0098    | no  | -           | 0          | 1      |
+| hotkey-10/t100/r1         | uniform       | 100      | 1    | 10.90   | never   | never       | 0       | 10.900 | 10.000 | 1.090       | 0.0000    | 0.0000    | no  | -           | 0          | 1      |
+| hotkey-10/t100/r3         | weighted-move | 100      | 3    | 10.90   | never   | 1           | 1       | 3.339  | 3.333  | 1.002       | 0.0300    | 0.0300    | no  | -           | 1          | 3      |
+| hotkey-10/t100/r3         | uniform       | 100      | 3    | 10.90   | never   | never       | 0       | 10.900 | 3.333  | 3.270       | 0.0000    | 0.0000    | no  | -           | 0          | 1      |
+| hotkey-30/t100/r1         | weighted-move | 100      | 1    | 30.70   | never   | 0           | 1       | 30.014 | 30.000 | 1.000       | 0.0098    | 0.0098    | no  | -           | 0          | 1      |
+| hotkey-30/t100/r1         | uniform       | 100      | 1    | 30.70   | never   | 0           | 0       | 30.700 | 30.000 | 1.023       | 0.0000    | 0.0000    | no  | -           | 0          | 1      |
+| hotkey-30/t100/r3         | weighted-move | 100      | 3    | 30.70   | never   | 1           | 1       | 10.005 | 10.000 | 1.000       | 0.0300    | 0.0300    | no  | -           | 1          | 3      |
+| hotkey-30/t100/r3         | uniform       | 100      | 3    | 30.70   | never   | never       | 0       | 30.700 | 10.000 | 3.070       | 0.0000    | 0.0000    | no  | -           | 0          | 1      |
+| hotkey-50/t100/r1         | weighted-move | 100      | 1    | 50.50   | never   | 0           | 1       | 50.010 | 50.000 | 1.000       | 0.0098    | 0.0098    | no  | -           | 0          | 1      |
+| hotkey-50/t100/r1         | uniform       | 100      | 1    | 50.50   | never   | 0           | 0       | 50.500 | 50.000 | 1.010       | 0.0000    | 0.0000    | no  | -           | 0          | 1      |
+| hotkey-50/t100/r3         | weighted-move | 100      | 3    | 50.50   | never   | 1           | 1       | 16.670 | 16.667 | 1.000       | 0.0300    | 0.0300    | no  | -           | 1          | 3      |
+| hotkey-50/t100/r3         | uniform       | 100      | 3    | 50.50   | never   | never       | 0       | 50.500 | 16.667 | 3.030       | 0.0000    | 0.0000    | no  | -           | 0          | 1      |
+| hotkey-cooling/t100/r1    | weighted-move | 100      | 1    | 30.70   | never   | 0           | 1       | 1.020  | 1.000  | 1.020       | 0.0098    | 0.0098    | no  | 1x: 1/0     | 0          | 1      |
+| hotkey-cooling/t100/r1    | uniform       | 100      | 1    | 30.70   | never   | 0           | 0       | 1.000  | 1.000  | 1.000       | 0.0000    | 0.0000    | no  | 1x: 1/0     | 0          | 1      |
+| hotkey-cooling/t100/r3    | weighted-move | 100      | 3    | 30.70   | never   | 1           | 1       | 1.040  | 1.000  | 1.040       | 0.0300    | 0.0300    | no  | 1x: 1/0     | 0          | 3      |
+| hotkey-cooling/t100/r3    | uniform       | 100      | 3    | 30.70   | never   | never       | 0       | 1.000  | 1.000  | 1.000       | 0.0000    | 0.0000    | no  | 1x: 1/0     | 0          | 1      |
+| hotrange/t100/r1          | weighted-move | 100      | 1    | 10.50   | 2       | 2           | 2       | 1.050  | 1.000  | 1.050       | 0.0417    | 0.0392    | no  | -           | 0          | 1      |
+| hotrange/t100/r1          | uniform       | 100      | 1    | 44.42   | never   | never       | 0       | 44.418 | 1.000  | 44.418      | 0.0000    | 0.0000    | no  | -           | 0          | 1      |
+| hotrange/t100/r3          | weighted-move | 100      | 3    | 10.50   | 2       | 2           | 2       | 1.050  | 1.000  | 1.050       | 0.0900    | 0.0890    | no  | -           | 0          | 3      |
+| hotrange/t100/r3          | uniform       | 100      | 3    | 44.42   | never   | never       | 0       | 44.418 | 1.000  | 44.418      | 0.0000    | 0.0000    | no  | -           | 0          | 1      |
+| hotspot-shift/t100/r1     | weighted-move | 100      | 1    | 10.50   | 2       | 2           | 1       | 1.049  | 1.000  | 1.049       | 0.0392    | 0.0392    | no  | 5x: 3/3     | 0          | 1      |
+| hotspot-shift/t100/r1     | uniform       | 100      | 1    | 50.03   | never   | never       | 0       | 43.128 | 1.000  | 43.128      | 0.0000    | 0.0000    | no  | 5x: never/0 | 0          | 1      |
+| hotspot-shift/t100/r3     | weighted-move | 100      | 3    | 10.50   | 2       | 2           | 2       | 1.049  | 1.000  | 1.049       | 0.0904    | 0.0892    | no  | 5x: 3/3     | 0          | 3      |
+| hotspot-shift/t100/r3     | uniform       | 100      | 3    | 50.03   | never   | never       | 0       | 43.128 | 1.000  | 43.128      | 0.0000    | 0.0000    | no  | 5x: never/0 | 0          | 1      |
+| capacity-mixed/t100/r1    | weighted-move | 100      | 1    | 5.16    | never   | 1           | 2       | 1.156  | 1.112  | 1.040       | 0.0448    | 0.0342    | no  | -           | 0          | 1      |
+| capacity-mixed/t100/r1    | uniform       | 100      | 1    | 4.05    | never   | never       | 0       | 4.049  | 1.112  | 3.642       | 0.0000    | 0.0000    | no  | -           | 0          | 1      |
+| capacity-mixed/t100/r3    | weighted-move | 100      | 3    | 5.16    | 1       | 1           | 1       | 1.050  | 1.000  | 1.050       | 0.0446    | 0.0446    | no  | -           | 1          | 2      |
+| capacity-mixed/t100/r3    | uniform       | 100      | 3    | 4.05    | never   | never       | 0       | 4.049  | 1.000  | 4.049       | 0.0000    | 0.0000    | no  | -           | 0          | 1      |
+| scale-out/t100/r1         | weighted-move | 100->150 | 1    | 3.08    | never   | 1           | 3       | 3.128  | 3.128  | 1.000       | 0.0206    | 0.0104    | no  | 1x: never/0 | 0          | 1      |
+| scale-out/t100/r1         | uniform       | 100->150 | 1    | 3.35    | never   | never       | 0       | 5.020  | 3.128  | 1.605       | 0.0000    | 0.0000    | no  | 1x: never/0 | 0          | 1      |
+| scale-out/t100/r3         | weighted-move | 100->150 | 3    | 3.08    | 1       | 1           | 1       | 1.049  | 1.043  | 1.006       | 0.0384    | 0.0757    | no  | 1x: 2/2     | 3          | 3      |
+| scale-out/t100/r3         | uniform       | 100->150 | 3    | 3.35    | never   | never       | 0       | 5.020  | 1.043  | 4.816       | 0.0000    | 0.0000    | no  | 1x: never/0 | 0          | 1      |
+| failure/t100/r1           | weighted-move | 100->80  | 1    | 3.08    | never   | 1           | 3       | 1.668  | 1.668  | 1.000       | 0.0206    | 0.2021    | no  | 1x: never/2 | 0          | 1      |
+| failure/t100/r1           | uniform       | 100->80  | 1    | 3.35    | never   | never       | 0       | 3.080  | 1.668  | 1.847       | 0.0000    | 0.2000    | no  | 1x: never/1 | 0          | 1      |
+| failure/t100/r3           | weighted-move | 100->80  | 3    | 3.08    | 1       | 1           | 1       | 1.049  | 1.000  | 1.049       | 0.0384    | 0.2000    | no  | 1x: 2/2     | 1          | 3      |
+| failure/t100/r3           | uniform       | 100->80  | 3    | 3.35    | never   | never       | 0       | 3.080  | 1.000  | 3.080       | 0.0000    | 0.2000    | no  | 1x: never/1 | 0          | 1      |
+| hotkey-30/t100/r8         | weighted-move | 100      | 8    | 30.70   | never   | 1           | 1       | 3.752  | 3.750  | 1.000       | 0.0800    | 0.0800    | no  | -           | 1          | 8      |
+| hotkey-30/t100/r8         | uniform       | 100      | 8    | 30.70   | never   | never       | 0       | 30.700 | 3.750  | 8.187       | 0.0000    | 0.0000    | no  | -           | 0          | 1      |
+| hotkey-cooling/t100/r8    | weighted-move | 100      | 8    | 30.70   | never   | 1           | 1       | 1.040  | 1.000  | 1.040       | 0.0800    | 0.0800    | no  | 1x: 1/2     | 0          | 8      |
+| hotkey-cooling/t100/r8    | uniform       | 100      | 8    | 30.70   | never   | never       | 0       | 1.000  | 1.000  | 1.000       | 0.0000    | 0.0000    | no  | 1x: 1/0     | 0          | 1      |
+| zipf-0.8/t10/r1           | weighted-move | 10       | 1    | 1.18    | 1       | 1           | 1       | 1.044  | 1.000  | 1.044       | 0.0120    | 0.0120    | no  | -           | 0          | 1      |
+| zipf-0.8/t10/r1           | uniform       | 10       | 1    | 1.22    | never   | never       | 0       | 1.222  | 1.000  | 1.222       | 0.0000    | 0.0000    | no  | -           | 0          | 1      |
+| zipf-0.8/t10/r3           | weighted-move | 10       | 3    | 1.18    | 1       | 1           | 1       | 1.044  | 1.000  | 1.044       | 0.0120    | 0.0120    | no  | -           | 0          | 1      |
+| zipf-0.8/t10/r3           | uniform       | 10       | 3    | 1.22    | never   | never       | 0       | 1.222  | 1.000  | 1.222       | 0.0000    | 0.0000    | no  | -           | 0          | 1      |
+| zipf-0.8/t1000/r1         | weighted-move | 1000     | 1    | 21.56   | never   | 0           | 1       | 20.872 | 20.850 | 1.001       | 0.0010    | 0.0010    | no  | -           | 0          | 1      |
+| zipf-0.8/t1000/r1         | uniform       | 1000     | 1    | 22.87   | never   | never       | 0       | 22.874 | 20.850 | 1.097       | 0.0000    | 0.0000    | no  | -           | 0          | 1      |
+| zipf-0.8/t1000/r3         | weighted-move | 1000     | 3    | 21.56   | never   | 1           | 1       | 6.965  | 6.950  | 1.002       | 0.0031    | 0.0031    | no  | -           | 4          | 3      |
+| zipf-0.8/t1000/r3         | uniform       | 1000     | 3    | 22.87   | never   | never       | 0       | 22.874 | 6.950  | 3.291       | 0.0000    | 0.0000    | no  | -           | 0          | 1      |
+| uniform-noisy/t100/r1     | weighted-move | 100      | 1    | 1.00    | 0       | 0           | 0       | 1.000  | 1.000  | 1.000       | 0.0000    | 0.0000    | no  | -           | 0          | 1      |
+| uniform-noisy/t100/r1     | uniform       | 100      | 1    | 1.00    | 0       | 0           | 0       | 1.000  | 1.000  | 1.000       | 0.0000    | 0.0000    | no  | -           | 0          | 1      |
+| zipf-1.0-noisy/t100/r1    | weighted-move | 100      | 1    | 8.64    | never   | 1           | 1       | 7.893  | 7.858  | 1.005       | 0.0092    | 0.0092    | no  | -           | 0          | 1      |
+| zipf-1.0-noisy/t100/r1    | uniform       | 100      | 1    | 9.35    | never   | never       | 0       | 9.348  | 7.858  | 1.190       | 0.0000    | 0.0000    | no  | -           | 0          | 1      |
+| hotkey-30-noisy/t100/r1   | weighted-move | 100      | 1    | 30.70   | never   | 0           | 1       | 30.014 | 30.000 | 1.000       | 0.0098    | 0.0098    | no  | -           | 0          | 1      |
+| hotkey-30-noisy/t100/r1   | uniform       | 100      | 1    | 30.70   | never   | 0           | 0       | 30.700 | 30.000 | 1.023       | 0.0000    | 0.0000    | no  | -           | 0          | 1      |
+| uniform-noisy-low/t100/r1 | weighted-move | 100      | 1    | 1.00    | 0       | 0           | 0       | 1.000  | 1.000  | 1.000       | 0.0000    | 0.0000    | no  | -           | 0          | 1      |
+| uniform-noisy-low/t100/r1 | uniform       | 100      | 1    | 1.00    | 0       | 0           | 0       | 1.000  | 1.000  | 1.000       | 0.0000    | 0.0000    | no  | -           | 0          | 1      |
 
 ## The closed loop through the real system
 
@@ -238,8 +252,9 @@ keys is hot-key-bound at 100 tasks from s = 0.8 upward: the top key carries
 2.1% of load at s = 0.8 (bound 2.09) and 36% at s = 1.5. More tasks make it
 worse (Zipf 0.8 at 1,000 tasks: bound 20.9), and fewer make it better (at 10
 tasks it balances to 1.04). The only cure is **replicas**: max_replicas 3
-divides the bound by three (`hotkey-30` 30 → 10, `zipf-1.0` 7.9 → 2.6), and
-weighted-move finds the replicated optimum in one round. Hot-key-bound
+divides the bound by three (`hotkey-30` 30 → 10, `zipf-1.0` 7.9 → 2.6), eight
+by eight (`hotkey-30` → 3.75), and weighted-move finds the replicated optimum
+in one round, replicating only the hot ranges ([below](#hot-range-replication)). Hot-key-bound
 scenarios report "never" for rounds to target; read rounds to achievable and
 final/bound instead.
 
@@ -259,6 +274,43 @@ key, whose bound rises with the task count.
 **Size.** The 1,000-task Zipf 0.8 runs now settle after one round instead of 28. The extra rounds used to spend about 27% cumulative key churn on range
 cleanup without a material improvement. Both replica settings still finish
 within 0.1% of the lower bound.
+
+## Hot-range replication
+
+With `max_replicas > min_replicas` weighted-move replicates only ranges hotter
+than any task can hold, and removes the replicas once they cool
+([design](design/hot-range-replication.md)). The catalog shows both halves:
+
+| scenario              | repl | final  | bound  | replicated at the end | peak R | cumulative churn |
+| --------------------- | ---- | ------ | ------ | --------------------- | ------ | ---------------- |
+| `hotkey-30/t100`      | 1    | 30.014 | 30.000 | 0                     | 1      | 0.0098           |
+| `hotkey-30/t100`      | 3    | 10.005 | 10.000 | 1                     | 3      | 0.0300           |
+| `hotkey-30/t100`      | 8    | 3.752  | 3.750  | 1                     | 8      | 0.0800           |
+| `hotkey-cooling/t100` | 8    | 1.040  | 1.000  | 0                     | 8      | 0.0800           |
+| `hotrange/t100`       | 3    | 1.050  | 1.000  | 0 (v0.6.0: 2,505)     | 3      | 0.0900           |
+| `hotspot-shift/t100`  | 3    | 1.049  | 1.000  | 0 (v0.6.0: 2,203)     | 3      | 0.0904           |
+| `zipf-0.8/t100`       | 3    | 1.050  | 1.000  | 2 (v0.6.0: 384)       | 3      | 0.0384           |
+
+- **Bounded with replicas, not without.** One key with 30% of the load pins
+  the job at its bound in every row: 30× the mean with one replica (the bound
+  grows with the task count, _p·N_), 10× with three, 3.75× with eight. The
+  replicated optimum is reached in the first rebalance.
+- **Replicas come and go.** In `hotkey-cooling/t100/r8` the key's range holds
+  8 replicas from round 0 to 30; the round after the key cools (load is
+  measured one round late) it is back to one, and no range is replicated
+  again. The job is steady 2 rounds after the change, at 1.04.
+- **Asymmetric.** A continuous hot spot that splitting can fix ends with no
+  replicated range; v0.6.0's phase 4 replicated any range it found convenient
+  and never took a replica back, leaving thousands. Every `/r1` row of the
+  matrix is unchanged, number for number.
+- **Isolating a key.** Phase 5 keeps halving the hot key's range (11 times a
+  round here) until it is one key wide; the cold pieces inherit its replicas
+  and lose them the next round. In `hotkey-30/t100/r8` that is 4 rounds with up
+  to 2,048 tiny replicated pieces (key churn of order 10⁻⁴), then nothing
+  changes.
+
+`ranger sim --workload hotkey --hot-fraction 0.3 --replicas 8 --cool-at 30`
+reproduces the cooling run with a per-round trace (`--trace`).
 
 ## Findings
 
@@ -317,14 +369,15 @@ The simulator and the closed loop exposed four sources of unnecessary churn.
 
 Measured with the commands shown (100 tasks unless stated).
 
-| Knob                                                             | Effect on rounds to equilibrium                                                                                                                                                                              | Effect on churn                                                                                             | Evidence                                                                                       |
-| ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
-| `move_churn` (9%)                                                | Binds only when a lot of load must move at once. After a 50% scale-out (Zipf 0.6), recovery takes 9 rounds at 2%, 3 at 9% and 2 at 30%. For the catalog's skews it changes nothing: 2–4% per round suffices. | Per-round churn is capped by it; total churn to recover is the same (17.5% for the scale-out).              | `ranger sim --workload zipf --zipf-s 0.6 --join-at 20 --join-frac 0.5 --param move_churn=0.02` |
-| `min_imbalance` (1.05)                                           | The final imbalance lands just under it: 1.010, 1.018, 1.049, 1.097 at 1.01, 1.02, 1.05, 1.10. At 1.2 a Zipf-0.6 job is left at 1.196, never reaching a 1.10 target.                                         | Lower costs more: Zipf 0.6 spends 1.7%, 1.3%, 0.9%, 0.3% of the key space.                                  | `ranger sim --scenario 'zipf-0.6/t100/r1' --param min_imbalance=1.01`                          |
-| `noise_aware` (`true`), `noise_margin` (1.5)                     | Raise the trigger by the estimated sampling error when counts are available. A larger margin waits for stronger evidence of a skew.                                                                          | At 100 and 1,000 samples/task, the default removes all churn from the noisy uniform cases.                  | `ranger sim --scenario 'uniform-noisy*'`; compare with `--param noise_aware=false`.            |
-| Load window (`load_source_params.window`, sim `--window-rounds`) | A longer window reacts later: a hot spot move is recovered in 3 rounds with a 1-round window, 9 with an 8-round one.                                                                                         | Averages noise down by √rounds: churn spent chasing noise at λ = 100 drops from 56% to 7% of the key space. | `TestLongerWindowAveragesNoise`                                                                |
-| `merge_churn` (1%), `min_improvement` (1%)                       | The budget caps the paid merge pass. The improvement guard avoids spending it at a plateau.                                                                                                                  | `zipf-1.0/t100/r3` now settles in 1 round with 3.1% churn, down from 17 rounds and 17.9% churn.             | `ranger sim --scenario 'zipf-1.0/t100/r3'`; compare with `--param min_improvement=0`.          |
-| `max_replicas`                                                   | Divides the hot-key bound by the replica count. Replicated optima are found in 1–2 rounds.                                                                                                                   | Replicas cost key churn (a new replica loads the range) and memory on every replica.                        | the matrix, `/r1` vs `/r3` rows                                                                |
+| Knob                                                             | Effect on rounds to equilibrium                                                                                                                                                                              | Effect on churn                                                                                                          | Evidence                                                                                              |
+| ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------- |
+| `move_churn` (9%)                                                | Binds only when a lot of load must move at once. After a 50% scale-out (Zipf 0.6), recovery takes 9 rounds at 2%, 3 at 9% and 2 at 30%. For the catalog's skews it changes nothing: 2–4% per round suffices. | Per-round churn is capped by it; total churn to recover is the same (17.5% for the scale-out).                           | `ranger sim --workload zipf --zipf-s 0.6 --join-at 20 --join-frac 0.5 --param move_churn=0.02`        |
+| `min_imbalance` (1.05)                                           | The final imbalance lands just under it: 1.010, 1.018, 1.049, 1.097 at 1.01, 1.02, 1.05, 1.10. At 1.2 a Zipf-0.6 job is left at 1.196, never reaching a 1.10 target.                                         | Lower costs more: Zipf 0.6 spends 1.7%, 1.3%, 0.9%, 0.3% of the key space.                                               | `ranger sim --scenario 'zipf-0.6/t100/r1' --param min_imbalance=1.01`                                 |
+| `noise_aware` (`true`), `noise_margin` (1.5)                     | Raise the trigger by the estimated sampling error when counts are available. A larger margin waits for stronger evidence of a skew.                                                                          | At 100 and 1,000 samples/task, the default removes all churn from the noisy uniform cases.                               | `ranger sim --scenario 'uniform-noisy*'`; compare with `--param noise_aware=false`.                   |
+| Load window (`load_source_params.window`, sim `--window-rounds`) | A longer window reacts later: a hot spot move is recovered in 3 rounds with a 1-round window, 9 with an 8-round one.                                                                                         | Averages noise down by √rounds: churn spent chasing noise at λ = 100 drops from 56% to 7% of the key space.              | `TestLongerWindowAveragesNoise`                                                                       |
+| `merge_churn` (1%), `min_improvement` (1%)                       | The budget caps the paid merge pass. The improvement guard avoids spending it at a plateau.                                                                                                                  | `zipf-1.0/t100/r3` now settles in 1 round with 3.1% churn, down from 17 rounds and 17.9% churn.                          | `ranger sim --scenario 'zipf-1.0/t100/r3'`; compare with `--param min_improvement=0`.                 |
+| `max_replicas`                                                   | Divides the hot-key bound by the replica count. Replicated optima are found in 1–2 rounds.                                                                                                                   | Replicas cost key churn (a new replica loads the range) and memory on every replica.                                     | the matrix, `/r1` vs `/r3` vs `/r8` rows                                                              |
+| `replicate_above` (1.0), `unreplicate_below` (0.5)               | Only ranges above `replicate_above` × a task's fair load gain replicas; cooled ones lose them the round after. 0/0 is the paper's ungated phase 4.                                                           | Fewer replicas, slightly more key churn: warm ranges are reassigned rather than replicated (`zipf-0.8/r3` 3.8% vs 2.1%). | `ranger sim --scenario 'hotspot-shift/t100/r3' --param replicate_above=0 --param unreplicate_below=0` |
 
 Rules of thumb:
 

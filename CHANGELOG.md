@@ -7,6 +7,53 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Hot-range replication (asymmetric key redundancy).** For a job with
+  `max_replicas > min_replicas`, weighted-move gives a range that no single
+  task can hold (its load per replica above `replicate_above` × the largest
+  task's fair load: typically one hot key) more replicas, up to
+  `max_replicas`, and a cooling step removes them once its load per replica
+  after a removal would be at most `unreplicate_below` × that load. Defaults
+  1.0 and 0.5: a 2× hysteresis band, so replica counts do not flap. Replica
+  additions and removals are budgeted from `move_churn` (cooling first); no
+  cooling on membership-only rounds or without measured load (fail static);
+  with sample counts a range is cooled by the upper end of its measurement's
+  confidence. `AssignmentStats.reason` counts the replicas added and removed.
+  Design: `docs/design/hot-range-replication.md`.
+- Published assignments carry the job's `min_replicas` (`Assignment.min_replicas`,
+  field 12; adapter `RoutingTable.min_replicas`, field 7). A range with more
+  routable replicas than that is **load-replicated** (`routing.LoadReplicated`),
+  and routers pick among its replicas with a **hot picker**, uniform random by
+  default: Go `routing.Config.HotPicker` (and `Route.LoadReplicated`),
+  extproc per-job `hot_picker: random | rendezvous`, adapter `--hot-picker`
+  (`RANGER_ADAPTER_HOT_PICKER`, reported as `GetStatus.hot_picker`, field 10),
+  Python `LocalRouter(hot_picker=...)`. The Go/Python conformance vectors carry
+  `min_replicas` and the expected `load_replicated` of every case.
+- `ranger sim`: `replicated` and `peak_replicas` columns (and per-round
+  `replicated_ranges`, `extra_replicas`, `max_range_replicas` in `--trace`),
+  the `hotkey-cooling` scenario (30% of load on one key until round 30), the
+  `hotkey-30` and `hotkey-cooling` scenarios with eight replicas, and
+  `--cool-at` for a custom hot key that cools. `sim.CoolingHotKey`,
+  `sim.CountReplicas`, `Trace.PeakReplicas`, `Result.FinalReplicas` and
+  `Result.PeakReplicas` in the Go API.
+
+### Changed
+
+- weighted-move adds a replica only to a hot range and removes replicas
+  from cooled ones. Before, with `max_replicas > 1`, phase 4 replicated
+  whichever range halving was convenient for and never removed a replica
+  from a range that cooled (a moving hot spot left 2,203 ranges replicated in
+  the simulator; now 0). Jobs with `max_replicas = 1` are unaffected; set
+  `replicate_above: 0` and `unreplicate_below: 0` for the old behavior.
+- With no hot picker configured, `ranger extproc`, `ranger adapter` and the
+  Python `LocalRouter` now spread a load-replicated range's requests over its
+  replicas instead of keeping each key on one by rendezvous hashing. Ranges at
+  `min_replicas`, and assignments from an older control plane
+  (`min_replicas` 0), route exactly as before. Set `hot_picker: rendezvous`
+  (or keep `max_replicas = 1`) where key affinity matters more than spreading,
+  e.g. an LLM session's KV cache.
+
 ## [0.6.0] - 2026-12-16
 
 ### Added
