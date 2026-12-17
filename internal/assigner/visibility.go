@@ -96,9 +96,16 @@ func (r *runner) observeQuarantine(ctx context.Context, log *slog.Logger, st job
 		}
 		r.status.quarantineSince, r.status.quarantineUntil, r.status.quarantineReason = since, until, reason
 		r.statusMu.Unlock()
+		resumed := r.quarantineResumed && !restarted
+		r.quarantineResumed = false
 		metrics.RecordQuarantine(ctx, r.label, reason, since, until)
 		log.InfoContext(ctx, "assigner: leader quarantined: promoting and dropping no replica until one lease has passed under its watch",
-			"reason", reason, "epoch", r.currentLease().Epoch, "for", until.Sub(now).Round(time.Millisecond), "restarted", active)
+			"reason", reason, "epoch", r.currentLease().Epoch, "for", until.Sub(now).Round(time.Millisecond),
+			// extended: it was quarantined already (for another reason, or
+			// restarted); resumed: the rest of the quarantine of this
+			// replica's previous runner, which lost the lease under the
+			// same epoch (resumeQuarantine).
+			"extended", active, "resumed", resumed)
 	case until.After(now):
 		r.status.quarantineUntil = until
 		r.statusMu.Unlock()
@@ -109,8 +116,14 @@ func (r *runner) observeQuarantine(ctx context.Context, log *slog.Logger, st job
 		r.status.quarantineSince, r.status.quarantineUntil, r.status.quarantineReason = time.Time{}, time.Time{}, ""
 		r.statusMu.Unlock()
 		metrics.RecordQuarantineUntil(ctx, r.label, time.Time{})
+		// It ended when it was last known to end (the step its end armed
+		// may run late), never after now.
+		end := cur.quarantineUntil
+		if end.IsZero() || end.After(now) {
+			end = now
+		}
 		log.InfoContext(ctx, "assigner: leader quarantine ended",
-			"reason", cur.quarantineReason, "epoch", r.currentLease().Epoch, "duration", until.Sub(cur.quarantineSince).Round(time.Millisecond))
+			"reason", cur.quarantineReason, "epoch", r.currentLease().Epoch, "duration", max(end.Sub(cur.quarantineSince), 0).Round(time.Millisecond))
 	default:
 		r.statusMu.Unlock()
 		// Never quarantined while leading (an expired tombstone, a
@@ -138,10 +151,16 @@ func (r *runner) finishStep(ctx context.Context, st jobspec.Settings, err error)
 		return
 	case ctx.Err() != nil && !metrics.StepProgress(o):
 		// Whatever it ran into, the step ran out of lease: its errors were
-		// not logged (a cancelled step is not news), so say it here.
-		r.s.deps.Logger.WarnContext(context.WithoutCancel(ctx), "assigner: step ran out of lease before deciding; the lease is renewed too slowly (a slow database or a starved process)",
-			"job_id", r.jobID, "job", r.label, "budget", r.stepBudget.Round(time.Millisecond), "lease_ttl", r.s.knobs.leaseTTL, "interrupted", o)
+		// not logged (a cancelled step is not news), so say it here, at
+		// most once per lease_ttl (a starved loop runs into it every step).
 		o = metrics.StepDeadline
+		r.deadlineSkips++
+		if now := r.s.now(); now.Sub(r.deadlineWarned) >= r.s.knobs.leaseTTL {
+			r.s.deps.Logger.WarnContext(context.WithoutCancel(ctx), "assigner: steps ran out of lease before deciding; the lease is renewed too slowly (a slow database or a starved process)",
+				"job_id", r.jobID, "job", r.label, "budget", r.stepBudget.Round(time.Millisecond), "lease_ttl", r.s.knobs.leaseTTL,
+				"interrupted", r.stepOutcome, "steps", r.deadlineSkips)
+			r.deadlineWarned, r.deadlineSkips = now, 0
+		}
 	}
 	now := r.s.now()
 	r.statusMu.Lock()
@@ -230,7 +249,7 @@ func (s *service) noteLeaseLoss(ctx context.Context, jobID, label, reason string
 	if n < 2 {
 		return
 	}
-	s.deps.Logger.WarnContext(ctx, "assigner: job leadership is flapping: its lease was lost repeatedly (a LEASED job is quarantined again at each takeover and may promote nothing); give the control plane CPU, check database latency, or raise ranger.lease_ttl",
+	s.deps.Logger.WarnContext(ctx, "assigner: job leadership is flapping: its lease was lost repeatedly (each step it ran out of lease decided nothing, and a LEASED job taken over by another replica is quarantined again); give the control plane CPU, check database latency, or raise ranger.lease_ttl",
 		"job_id", jobID, "job", label, "losses", n, "within", window, "reason", reason, "lease_ttl", s.knobs.leaseTTL)
 }
 
@@ -264,4 +283,5 @@ func (r *runner) resumeQuarantine(prior resumeState, l store.Lease) {
 		return
 	}
 	r.quarantineFrom, r.quarantineCause = prior.quarantineFrom, prior.quarantineCause
+	r.quarantineResumed = true
 }

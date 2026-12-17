@@ -3,6 +3,7 @@ package assigner
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"sort"
 	"strconv"
 	"strings"
@@ -241,10 +242,17 @@ func (r *runner) runStep(ctx context.Context, trig trigger) error {
 	r.nextExpiry = nextExpiry
 	metrics.RecordLiveTasks(ctx, r.label, len(eligible))
 
-	fp := fingerprint(eligible)
+	m := memberView{tasks: tasks, eligible: eligible, live: live, fp: fingerprint(eligible)}
 	if st.Leased {
-		return r.stepLeased(ctx, log, job, st, trig, memberView{tasks: tasks, eligible: eligible, live: live, fp: fp})
+		return r.stepLeased(ctx, log, job, st, trig, m)
 	}
+	return r.stepEventual(ctx, log, job, st, trig, m)
+}
+
+// stepEventual is step for an EVENTUAL job, from the point where membership
+// has been read.
+func (r *runner) stepEventual(ctx context.Context, log *slog.Logger, job store.Job, st jobspec.Settings, trig trigger, m memberView) error {
+	tasks, eligible, live, fp := m.tasks, m.eligible, m.live, m.fp
 	if trig == trigHandoff {
 		r.outcome(metrics.StepUnchanged)
 		return nil // only LEASED jobs have handoffs

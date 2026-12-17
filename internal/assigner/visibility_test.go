@@ -410,7 +410,7 @@ func TestRetakeUnderTheSameEpochResumesQuarantine(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			r := newRunner(s, testJob(leasedSpec()), tc.lease, func() {})
+			r := newRunner(s, testJob(leasedSpec()), tc.lease, time.Now(), func() {})
 			r.resumeQuarantine(prior, tc.lease)
 			if got := r.quarantineFrom.Equal(long); got != tc.resume {
 				t.Errorf("quarantine resumed = %v, want %v", got, tc.resume)
@@ -418,6 +418,101 @@ func TestRetakeUnderTheSameEpochResumesQuarantine(t *testing.T) {
 			if tc.resume && r.quarantineCause != metrics.QuarantineStartOver {
 				t.Errorf("cause = %q, want the predecessor's", r.quarantineCause)
 			}
+			if r.quarantineResumed != tc.resume {
+				t.Errorf("marked resumed = %v, want %v (the entry log says so)", r.quarantineResumed, tc.resume)
+			}
 		})
+	}
+}
+
+// TestQuarantineEndLogsItsRealDuration: a quarantine whose end is observed
+// late (or by a step after the reason changed) logs how long it lasted up to
+// its known end, never a negative or inflated duration.
+func TestQuarantineEndLogsItsRealDuration(t *testing.T) {
+	w, _ := leasedWorld()
+	w.tasks = []store.Task{leasedTask("a", 0, 0)}
+	left := time.Hour
+	w.m.LeaseTombstoneFunc = func(context.Context, string, string) (time.Duration, error) { return left, nil }
+	r := newTestRunner(t, w, leasedSpec())
+	logs := &logRecorder{}
+	r.s.deps.Logger = slog.New(logs)
+	clock := r.s.now()
+	r.s.now = func() time.Time { return clock }
+	r.quarantineFrom = clock.Add(-time.Hour) // its own quarantine ended long ago
+	if err := r.step(t.Context(), trigMembership); err != nil {
+		t.Fatal(err)
+	}
+	if in := logs.find(slog.LevelInfo, "leader quarantined"); len(in) != 1 || in[0]["reason"] != metrics.QuarantineTombstone {
+		t.Fatalf("entry logs = %v", in)
+	}
+	clock = clock.Add(3 * time.Hour) // observed long after the tombstone's end
+	if err := r.step(t.Context(), trigHandoff); err != nil {
+		t.Fatal(err)
+	}
+	out := logs.find(slog.LevelInfo, "leader quarantine ended")
+	if len(out) != 1 {
+		t.Fatalf("exit logs = %v", out)
+	}
+	if d, _ := out[0]["duration"].(time.Duration); d < time.Hour || d > time.Hour+time.Minute {
+		t.Errorf("logged duration %v, want about the tombstone's hour", d)
+	}
+}
+
+// TestRunnerLeaseCountsFromTheAcquireStart: a slow AcquireLease must not
+// extend how long the runner believes it holds the lease: its first step's
+// deadline counts from when the acquire started.
+func TestRunnerLeaseCountsFromTheAcquireStart(t *testing.T) {
+	svc, err := New(Deps{Store: &MockStore{}, Config: config.DefaultsRangerConfig()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := svc.(*service)
+	started := time.Now().Add(-time.Second) // the acquire took a second
+	r := newRunner(s, testJob(nil), store.Lease{Holder: s.holder, Epoch: 1}, started, func() {})
+	ctx, cancel := r.stepContext(t.Context())
+	defer cancel()
+	d, _ := ctx.Deadline()
+	ttl := s.knobs.leaseTTL
+	if want := started.Add(ttl - ttl/10); !d.Equal(want) {
+		t.Errorf("first step deadline %v, want %v (from the acquire's start)", d, want)
+	}
+}
+
+// TestPublishErrorReloadsLatest: a publish whose outcome is unknown (it may
+// have committed with the acknowledgement lost) makes the next step reload
+// the latest generation, so tasks applying it are not taken for a history
+// regression.
+func TestPublishErrorReloadsLatest(t *testing.T) {
+	w, _ := leasedWorld()
+	w.tasks = []store.Task{leasedTask("a", 0, 0), leasedTask("b", 0, 0)}
+	r := newTestRunner(t, w, leasedSpec())
+	r.quarantineFrom = r.s.now().Add(-time.Hour)
+	if err := r.step(t.Context(), trigMembership); err != nil {
+		t.Fatal(err)
+	}
+	// The next publish commits, but its acknowledgement is lost.
+	publish := w.m.PublishLeasedAssignmentFunc
+	w.m.PublishLeasedAssignmentFunc = func(ctx context.Context, l store.Lease, a *sharedv1.Assignment, h int, f store.Fencing) (store.AssignmentMeta, error) {
+		if _, err := publish(ctx, l, a, h, f); err != nil {
+			return store.AssignmentMeta{}, err
+		}
+		return store.AssignmentMeta{}, errTest
+	}
+	w.tasks = append(w.tasks, leasedTask("c", 0, 0))
+	if err := r.step(t.Context(), trigMembership); err != nil {
+		t.Fatal(err)
+	}
+	committed := decodeLast(t, w)
+	w.m.PublishLeasedAssignmentFunc = publish
+	// Tasks apply the committed generation; the leader must know it.
+	w.tasks = []store.Task{leasedTask("a", committed.Generation, 0), leasedTask("b", committed.Generation, 0), leasedTask("c", committed.Generation, 0)}
+	if err := r.step(t.Context(), trigPoll); err != nil {
+		t.Fatal(err)
+	}
+	if r.regressed || r.quarantineCause != metrics.QuarantineTakeover {
+		t.Errorf("a committed publish whose acknowledgement was lost was taken for a history regression (quarantine %q)", r.quarantineCause)
+	}
+	if r.prev == nil || r.prev.Generation < committed.Generation {
+		t.Errorf("leader holds generation %v, want at least the committed %d", r.prev, committed.Generation)
 	}
 }

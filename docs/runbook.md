@@ -180,7 +180,12 @@ stuck. These signals tell the two apart ([design](design/leader-visibility.md)):
 - `ranger_assigner_lease_renewal_duration{outcome}`: how long renewals take.
   Each one is bounded by `lease_ttl/3`.
 - The log line `job stalled` (WARN), once per stall, and `job progressing
-  again` when it ends.
+  again` when it ends. A leader whose load-driven rebalances keep failing
+  still decides its membership checks, so it is not stalled by this
+  measure. Watch `steps_skipped` for that: a steady rate of
+  `lease_deadline`, `load_source_error` or `balancer_error` means the job
+  is not being rebalanced. `steps ran out of lease` (WARN, at most once per
+  `lease_ttl`, with how many steps did) is the log form.
 
 **What to do.** Rising lease losses (`renewal_timeout`, `taken`) together
 with takeover quarantines mean the control plane cannot hold job leases. A
@@ -209,6 +214,11 @@ groups:
         expr: sum by (job) (increase(ranger_assigner_lease_losses_total{reason=~"renewal_timeout|taken|fenced"}[10m])) >= 2
         annotations:
           summary: "Ranger job {{ $labels.job }}: leadership lost {{ $value }} times in 10 minutes"
+      - alert: RangerRebalancesFailing
+        expr: sum by (job) (rate(ranger_assigner_steps_skipped_total{reason=~"lease_deadline|load_source_error|balancer_error"}[10m])) > 0.05
+        for: 10m
+        annotations:
+          summary: "Ranger job {{ $labels.job }}: steps keep failing to decide; it is not being rebalanced"
       - alert: RangerLeaderQuarantinedTooLong
         expr: ranger_assigner_quarantine_age_seconds > 120
         annotations:

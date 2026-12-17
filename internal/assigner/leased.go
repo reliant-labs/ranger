@@ -386,7 +386,7 @@ func (r *runner) publishLeased(ctx context.Context, next *keyspace.Assignment, h
 	switch {
 	case errors.Is(err, store.ErrFenced):
 		metrics.RecordFenced(ctx)
-		log.WarnContext(ctx, "assigner: publish fenced; another replica leads this job now", "generation", next.Generation, "epoch", l.Epoch)
+		log.WarnContext(ctx, "assigner: publish fenced: the job's lease lapsed or another replica leads it now; stepping down", "generation", next.Generation, "epoch", l.Epoch)
 		return false, errFenced
 	case errors.Is(err, store.ErrStale):
 		r.outcome(metrics.StepStale)
@@ -404,7 +404,10 @@ func (r *runner) publishLeased(ctx context.Context, next *keyspace.Assignment, h
 		if ctx.Err() == nil {
 			log.ErrorContext(ctx, "assigner: publish failed", "generation", next.Generation, "error", err)
 		}
-		r.lastFP, r.handoffIn = "", time.Second
+		// The publish may have committed with its acknowledgement lost:
+		// reload the latest generation before deciding again, or tasks
+		// applying it would look like a history regression.
+		r.prevLoaded, r.lastFP, r.handoffIn = false, "", time.Second
 		return false, nil
 	}
 	r.outcome(metrics.StepPublished)

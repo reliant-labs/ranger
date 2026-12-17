@@ -308,6 +308,7 @@ func (s *service) sweep(ctx context.Context) {
 			elsewhere[job.ID] = true
 			continue
 		}
+		acquiredAt := s.now()
 		lease, acquired, err := s.deps.Store.AcquireLease(ctx, job.ID, s.holder, s.knobs.leaseTTL)
 		if err != nil {
 			if ctx.Err() == nil && !errors.Is(err, store.ErrNotFound) {
@@ -316,7 +317,7 @@ func (s *service) sweep(ctx context.Context) {
 			continue
 		}
 		if acquired {
-			s.start(ctx, job, lease)
+			s.start(ctx, job, lease, acquiredAt)
 		} else {
 			elsewhere[job.ID] = true // lost the race: someone holds it now
 		}
@@ -389,10 +390,11 @@ func (s *service) noteCapability(ctx context.Context, job store.Job, why string,
 	}
 }
 
-// start runs a runner for a job whose lease was just acquired.
-func (s *service) start(ctx context.Context, job store.Job, lease store.Lease) {
+// start runs a runner for a job whose lease was just acquired, by a call
+// that started at acquiredAt.
+func (s *service) start(ctx context.Context, job store.Job, lease store.Lease, acquiredAt time.Time) {
 	rctx, cancel := context.WithCancel(ctx)
-	r := newRunner(s, job, lease, cancel)
+	r := newRunner(s, job, lease, acquiredAt, cancel)
 	s.mu.Lock()
 	s.runners[job.ID] = r
 	prior, resumed := s.resumable[job.ID]

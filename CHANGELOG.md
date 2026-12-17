@@ -35,6 +35,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Migration `20261220000000_ranger_leader_report` adds nullable columns
     to `job_leases`.
 
+### Fixed
+
+- LEASED jobs no longer freeze when the control plane keeps losing a job's
+  lease for a moment, as happens with a starved database (#31). Before, a
+  replica that took the lease back under the same epoch, meaning no other
+  replica had led, restarted a full lease of quarantine at every re-take.
+  It now resumes the quarantine it already had.
+- One failed read of a deleted job's lease tombstone quarantined a LEASED
+  leader for about an hour. It now stays quarantined only until a read
+  succeeds.
+- A runner counted its lease from when the acquire returned, not when it
+  started. After a slow acquire its first step could be fenced with a log
+  saying another replica led.
+- After a publish whose outcome is unknown, the leader reloads the latest
+  generation. Before, a publish that committed but lost its acknowledgement
+  was taken for a history regression when tasks applied it, which forced a
+  quarantine and a start-over.
+
 ## [0.7.0] - 2026-12-17
 
 ### Added

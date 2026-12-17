@@ -88,7 +88,7 @@ func (r *runner) publish(ctx context.Context, next *keyspace.Assignment, history
 	switch {
 	case errors.Is(err, store.ErrFenced):
 		metrics.RecordFenced(ctx)
-		log.WarnContext(ctx, "assigner: publish fenced; another replica leads this job now", "generation", next.Generation, "epoch", lease.Epoch)
+		log.WarnContext(ctx, "assigner: publish fenced: the job's lease lapsed or another replica leads it now; stepping down", "generation", next.Generation, "epoch", lease.Epoch)
 		return errFenced
 	case errors.Is(err, store.ErrConflict):
 		// Someone published meanwhile (a previous leader's last write):
@@ -102,7 +102,8 @@ func (r *runner) publish(ctx context.Context, next *keyspace.Assignment, history
 		if ctx.Err() == nil {
 			log.ErrorContext(ctx, "assigner: publish failed", "generation", next.Generation, "error", err)
 		}
-		r.lastFP = ""
+		// It may have committed with its acknowledgement lost: reload.
+		r.prevLoaded, r.lastFP = false, ""
 		return nil
 	}
 	r.outcome(metrics.StepPublished)

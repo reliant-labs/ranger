@@ -111,6 +111,9 @@ type runner struct {
 	// last observeQuarantine.
 	quarantineCause     string
 	quarantineRestarted bool
+	// quarantineResumed: the quarantine was resumed from this replica's
+	// previous runner of the job (resumeQuarantine), until it is logged.
+	quarantineResumed bool
 	// tombstoneUntil is when, on this runner's clock, every lease a deleted
 	// LEASED job of the same name granted has certainly ended (zero: no
 	// tombstone); tombstoneRead says it was read since the last reload, and
@@ -140,12 +143,21 @@ type runner struct {
 	stepOutcome  string
 	stepSettings jobspec.Settings
 	stepBudget   time.Duration // lease left when the step started
-	statusMu     sync.Mutex
-	status       loopStatus
-	lossNoted    atomic.Bool
+	// deadlineWarned is when steps running out of lease were last logged;
+	// deadlineSkips counts those since.
+	deadlineWarned time.Time
+	deadlineSkips  int
+	statusMu       sync.Mutex
+	status         loopStatus
+	lossNoted      atomic.Bool
 }
 
-func newRunner(s *service, job store.Job, lease store.Lease, cancel context.CancelFunc) *runner {
+// newRunner makes the runner of a job whose lease was acquired by a call
+// that started at acquiredAt: the database extended the lease at some moment
+// after that, so the lease certainly holds until acquiredAt + ttl (and not
+// necessarily until the call returned + ttl, which a slow acquire would
+// overstate).
+func newRunner(s *service, job store.Job, lease store.Lease, acquiredAt time.Time, cancel context.CancelFunc) *runner {
 	return &runner{
 		s:         s,
 		jobID:     job.ID,
@@ -156,7 +168,7 @@ func newRunner(s *service, job store.Job, lease store.Lease, cancel context.Canc
 		takeover:  make(chan struct{}, 1),
 		reconf:    make(chan struct{}, 1),
 		lease:     lease,
-		lastRenew: s.now(),
+		lastRenew: acquiredAt,
 		leadSince: s.now(),
 		lastGC:    s.now(),
 

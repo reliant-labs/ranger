@@ -70,7 +70,10 @@ These go to:
   inside one step still shows a growing age, which a value the loop records
   itself could not do. The gauges disappear when the replica stops leading
   the job (`ForgetJob`), like the other per-job gauges.
-- **Logs:** the transitions above, plus a WARN once when a led job goes
+- **Logs:** the transitions above (a resumed quarantine says `resumed`, one
+  that lengthens an active quarantine says `extended`), a WARN at most once
+  per `lease_ttl` while steps run out of lease (with how many did), plus a
+  WARN once when a led job goes
   `stallAfter` without a decision (`max(1m, 3 × membership_poll, 3 × lease
   gap)`), and an INFO when it decides again. The stall check runs on the
   lease goroutine, not the loop, so it also catches a step that never
@@ -152,6 +155,29 @@ quarantined a runner for an hour**. The fail-safe value was
 `lease.Gap(MaxTaskTTL)`, and a successful retry returning 0 never lowered
 it, so that runner promoted nothing until it lost its lease. **Fixed:** the
 runner stays quarantined only until a read succeeds, retrying every second.
+
+Two older defects showed up in the new logs, and both are fixed:
+
+- **A slow acquire overstated the first lease.** A runner counted its lease
+  from when `AcquireLease` returned. The database counts it from some
+  moment during the call. When an acquire takes a second, the runner's
+  first step ran up to a second past the lease and was fenced. Its log
+  said another replica led, though none did. The lease now counts from the
+  start of the acquire, as renewals already did. The fenced log line now
+  says the lease lapsed or moved on.
+- **A lost commit acknowledgement looked like a history regression.** A
+  publish that failed with its outcome unknown may have committed. Tasks
+  applying the generation then reported one above what the leader held,
+  which is how a restore looks. The result was a regression quarantine and
+  a start-over publish. After any failed publish the leader now reloads the
+  latest generation before deciding again.
+
+On the branch with these fixes, the #31 shape did not occur in 30 runs of
+the two settings that produced it (the baseline had 1 in 21). After a
+same-epoch re-take, the median time to the next handoff fell from about
+15s to about 4–5s. What still fails under a starved database is the hot
+phase: rebalance steps run out of lease and heartbeats fail
+authentication. The `lease_deadline` skips show it.
 
 Not changed: what happens when the database is starved enough that
 renewals fail for a whole `lease_ttl`. Losing the lease is correct then: the
