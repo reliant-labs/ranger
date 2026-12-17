@@ -38,7 +38,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (three verification failures in a row, three rejected-delta streams in a
   row, or a full assignment whose digest differs from its own turn deltas
   off; `Watcher.AcceptsDeltas` reports it). A watcher several generations
-  behind installs once, so hooks and subscribers see one change.
+  behind installs once, so hooks and subscribers see one change; it buffers
+  at most 16 deltas of a path, within the read limit in total, and a path
+  the server breaks off counts as a verification failure.
   `rangerclient.Config.DisableDeltas` opts out. `rangertest` sends deltas
   like the real server; `rangertest.WithoutDeltas`, `Server.CorruptDeltas`,
   `Server.CorruptAssignmentDigests`, `Server.SendBaselessDeltas` and

@@ -259,9 +259,16 @@ The Go SDK's Watcher:
    rejected delta of any kind — one never asked for, one against an
    assignment the Watcher does not hold — with nothing installed in between,
    so a server that keeps sending unusable deltas cannot keep the Watcher
-   redialing every few hundred milliseconds. A single base mismatch is not a
-   verification failure: it has an innocent cause (Decision 7), and the full
-   assignment its redial brings ends the streak.
+   redialing every few hundred milliseconds. A path the server breaks off
+   (anything but its next delta arrives, the stream ends, or it goes quiet)
+   or that grows past 16 deltas or past the read limit in total counts as a
+   verification failure: the Watcher discards it rather than wait, and never
+   buffers more than that. A single base mismatch is not a verification
+   failure: it has an innocent cause (Decision 7). Any full assignment that
+   decodes and whose digest checks out ends the streak, whether or not the
+   Watcher installs it (it ignores one of a job it left, or of an older
+   generation), since it shows the server answering the redial as it
+   should.
 
 Nothing else changes for consumers: `OnApply` hooks, `Subscribe`, `Current`,
 `WaitGeneration`, the refusal to re-adopt a job it left, and the rule that a

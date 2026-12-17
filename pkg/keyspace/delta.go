@@ -163,9 +163,10 @@ func addRanges(tbl *sharedv1.RangeTable, target *Assignment, from, to int, first
 	return nil
 }
 
-// MaxDeltaPath bounds how many deltas ApplyDeltaPath applies in one go: a
-// server keeps far fewer (the distributor's chain holds 8).
-const MaxDeltaPath = 64
+// MaxDeltaPath bounds how many deltas ApplyDeltaPath applies in one go, and
+// how many a watcher buffers while a path arrives: twice the 8 the
+// distributor's chain holds.
+const MaxDeltaPath = 16
 
 // ApplyDelta builds the assignment d describes from base, whose digest the
 // caller holds as baseDigest. It refuses (ErrDeltaBase) a delta computed

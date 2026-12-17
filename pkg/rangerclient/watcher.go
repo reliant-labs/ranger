@@ -12,6 +12,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"google.golang.org/protobuf/proto"
+
 	assignmentsv1 "github.com/reliant-labs/ranger/gen/services/assignments/v1"
 	sharedv1 "github.com/reliant-labs/ranger/gen/shared/v1"
 	"github.com/reliant-labs/ranger/pkg/internal/rangerconn"
@@ -100,6 +102,7 @@ type Watcher struct {
 	conn      *rangerconn.Conn
 	backoff   Backoff
 	noDeltas  atomic.Bool // asked for full assignments only (Config, or after failures)
+	pathLimit int         // most bytes a buffered path of deltas may total
 	push      func(*keyspace.Assignment)
 	subscribe func(func(old, new *keyspace.Assignment)) func()
 
@@ -147,6 +150,12 @@ func NewWatcher(cfg Config) (*Watcher, error) {
 		changed:   make(chan struct{}),
 	}
 	w.noDeltas.Store(cfg.DisableDeltas)
+	// A path never needs to exceed one message's limit: the server sends
+	// one only while it totals under half a full assignment.
+	w.pathLimit = rangerconn.ReadMaxBytes(cfg.ReadMaxBytes)
+	if w.pathLimit <= 0 {
+		w.pathLimit = DefaultReadMaxBytes
+	}
 	w.push, w.subscribe = rangerconn.NewSubscribers(conn.Logger, w.closed)
 	return w, nil
 }
@@ -435,9 +444,15 @@ func (w *Watcher) watchOnce(ctx context.Context) (progressed bool, err error) {
 	defer idle.Stop()
 
 	// path collects deltas marked more_follows until the last of them.
-	var path []*sharedv1.AssignmentDelta
+	path := deltaPath{limit: w.pathLimit}
 	for {
 		msg, err := stream.Receive()
+		if err != nil && ctx.Err() == nil && path.len() > 0 {
+			// The stream ended in the middle of a path: it is unfinished,
+			// and a server that keeps doing so must not keep the Watcher
+			// redialing from the same base.
+			return progressed, w.applyDeltas(path.take(), accept, true)
+		}
 		if err != nil {
 			switch {
 			case ctx.Err() != nil:
@@ -451,20 +466,29 @@ func (w *Watcher) watchOnce(ctx context.Context) (progressed bool, err error) {
 			return progressed, err
 		}
 		progressed = true
-		switch ev := msg.GetEvent().(type) {
-		case *assignmentsv1.WatchAssignmentResponse_Assignment:
-			path = nil
-			if err := w.applyFull(ev.Assignment, accept, msg.GetAssignmentDigest()); err != nil {
-				return progressed, err
+		ev, isDelta := msg.GetEvent().(*assignmentsv1.WatchAssignmentResponse_Delta)
+		if !isDelta && path.len() > 0 {
+			// Anything but the next delta while a path is buffered: the
+			// server broke the path off. Discard it and redial for a
+			// full assignment.
+			return progressed, w.applyDeltas(path.take(), accept, true)
+		}
+		if isDelta {
+			if !path.add(ev.Delta) {
+				// Longer, or larger, than any path the server sends.
+				return progressed, w.applyDeltas(path.take(), accept, true)
 			}
-		case *assignmentsv1.WatchAssignmentResponse_Delta:
-			path = append(path, ev.Delta)
-			if msg.GetMoreFollows() && len(path) < keyspace.MaxDeltaPath {
+			if msg.GetMoreFollows() {
+				idle.Reset(idleLimit)
 				continue
 			}
-			err := w.applyDeltas(path, accept, msg.GetMoreFollows())
-			path = nil
-			if err != nil {
+			if err := w.applyDeltas(path.take(), accept, false); err != nil {
+				return progressed, err
+			}
+		}
+		switch ev := msg.GetEvent().(type) {
+		case *assignmentsv1.WatchAssignmentResponse_Assignment:
+			if err := w.applyFull(ev.Assignment, accept, msg.GetAssignmentDigest()); err != nil {
 				return progressed, err
 			}
 		case *assignmentsv1.WatchAssignmentResponse_Keepalive:
@@ -532,6 +556,13 @@ func (w *Watcher) applyFull(p *sharedv1.Assignment, accept bool, serverDigest []
 			redial = errRedial
 		}
 	}
+	if redial == nil {
+		// A full assignment that decoded and verified ends a streak of
+		// rejected deltas, whether or not it is installed: one this watcher
+		// ignores (a job it left, an older generation) still shows the
+		// server answering the redial the way it should.
+		w.streak = 0
+	}
 	w.apply(a, digest, 0)
 	return redial
 }
@@ -564,8 +595,10 @@ func (w *Watcher) applyDeltas(path []*sharedv1.AssignmentDelta, accept, unfinish
 		return reject()
 	}
 	if unfinished {
-		log.Error("server sent a longer path of assignment deltas than the watcher applies; redialing for a full assignment", "deltas", len(path))
-		return reject()
+		// Broken off, or longer than any path a server sends: no
+		// innocent cause, so it counts like a delta that fails verification.
+		log.Error("server sent an unfinished or oversized path of assignment deltas; redialing for a full assignment", "deltas", len(path))
+		return w.verificationFailed(reject)
 	}
 	w.mu.Lock()
 	base, baseDigest, ok := w.cur.Load(), w.digest, w.hasDigest
@@ -582,18 +615,47 @@ func (w *Watcher) applyDeltas(path []*sharedv1.AssignmentDelta, accept, unfinish
 			log.Warn("assignment delta is for an assignment this watcher does not hold; redialing for a full one", "err", err)
 			return reject()
 		}
-		w.failures++
-		if w.failures >= maxDeltaFailures {
-			w.noDeltas.Store(true)
-			log.Error("assignment deltas keep failing verification; no longer asking for deltas", "failures", w.failures, "err", err)
-		} else {
-			log.Warn("discarding an assignment delta that failed verification; serving the last assignment and redialing for a full one", "err", err, "generation", gen)
-		}
-		return reject()
+		log.Warn("discarding an assignment delta that failed verification; serving the last assignment and redialing for a full one", "err", err, "generation", gen)
+		return w.verificationFailed(reject)
 	}
 	w.failures = 0
 	w.apply(a, &digest, len(path))
 	return nil
+}
+
+// verificationFailed counts one delta (or path) that failed verification and
+// turns deltas off after maxDeltaFailures in a row, then rejects it.
+func (w *Watcher) verificationFailed(reject func() error) error {
+	w.failures++
+	if w.failures >= maxDeltaFailures && w.noDeltas.CompareAndSwap(false, true) {
+		w.conn.Logger.Error("assignment deltas keep failing verification; no longer asking for deltas", "failures", w.failures)
+	}
+	return reject()
+}
+
+// deltaPath buffers the deltas of one path as they arrive, bounded in count
+// (keyspace.MaxDeltaPath) and in total encoded size (limit), so a server
+// that never ends a path cannot make the Watcher buffer without bound.
+type deltaPath struct {
+	deltas []*sharedv1.AssignmentDelta
+	bytes  int
+	limit  int
+}
+
+func (p *deltaPath) len() int { return len(p.deltas) }
+
+// add buffers d and reports whether the path is still within bounds.
+func (p *deltaPath) add(d *sharedv1.AssignmentDelta) bool {
+	p.deltas = append(p.deltas, d)
+	p.bytes += proto.Size(d)
+	return len(p.deltas) <= keyspace.MaxDeltaPath && p.bytes <= p.limit
+}
+
+// take returns the buffered deltas and empties the path.
+func (p *deltaPath) take() []*sharedv1.AssignmentDelta {
+	d := p.deltas
+	p.deltas, p.bytes = nil, 0
+	return d
 }
 
 // AcceptsDeltas reports whether the Watcher still asks for deltas: false when
