@@ -116,3 +116,66 @@ func TestLeaseValidation(t *testing.T) {
 		t.Errorf("empty holder = %v, want ErrInvalid", err)
 	}
 }
+
+// TestRenewLeaseStoresLeaderReport: a renewal stores the leader's report as
+// database-clock times, GetLease returns it, and taking the lease (a new
+// leader, or the old one through AcquireLease) clears it.
+func TestRenewLeaseStoresLeaderReport(t *testing.T) {
+	h := newHarness(t)
+	job := h.seedJob(t, "", "kv", "")
+	mustAcquire(t, h, job, "a", testLeaseTTL)
+	l, err := h.st.GetLease(h.ctx, job)
+	if err != nil || !l.Report.ReportedAt.IsZero() || l.Report.LastStepOutcome != "" {
+		t.Fatalf("a fresh lease carries a report: %+v, %v", l.Report, err)
+	}
+
+	rep := store.LeaderReport{
+		QuarantineLeft: 30 * time.Second, QuarantineReason: "takeover",
+		StepOutcome: "quarantined", StepAge: 2 * time.Second, ProgressAge: time.Minute,
+	}
+	renewed, ok, err := h.st.RenewLease(h.ctx, job, "a", testLeaseTTL, rep)
+	if err != nil || !ok || renewed.Epoch != 1 {
+		t.Fatalf("RenewLease = %+v, %v, %v", renewed, ok, err)
+	}
+	l, err = h.st.GetLease(h.ctx, job)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, now := l.Report, l.ReadAt
+	near := func(what string, got, want time.Time) {
+		t.Helper()
+		if d := got.Sub(want); d < -5*time.Second || d > 5*time.Second {
+			t.Errorf("%s = %v, want about %v (database now %v)", what, got, want, now)
+		}
+	}
+	near("reported_at", r.ReportedAt, now)
+	near("quarantined_until", r.QuarantinedUntil, now.Add(30*time.Second))
+	near("last_step_at", r.LastStepAt, now.Add(-2*time.Second))
+	near("last_progress_at", r.LastProgressAt, now.Add(-time.Minute))
+	if r.QuarantineReason != "takeover" || r.LastStepOutcome != "quarantined" {
+		t.Errorf("report = %+v", r)
+	}
+
+	// No quarantine, no step yet: NULLs, not now().
+	if _, _, err := h.st.RenewLease(h.ctx, job, "a", testLeaseTTL, store.LeaderReport{ProgressAge: time.Second}); err != nil {
+		t.Fatal(err)
+	}
+	if l, _ = h.st.GetLease(h.ctx, job); !l.Report.QuarantinedUntil.IsZero() || !l.Report.LastStepAt.IsZero() || l.Report.QuarantineReason != "" {
+		t.Errorf("empty report stored %+v", l.Report)
+	}
+
+	// Another holder cannot renew a live lease, and leaves the report alone.
+	if _, ok, _ := h.st.RenewLease(h.ctx, job, "b", testLeaseTTL, rep); ok {
+		t.Fatal("b renewed a's live lease")
+	}
+	if l, _ = h.st.GetLease(h.ctx, job); l.Report.ReportedAt.IsZero() {
+		t.Error("a refused renewal cleared the holder's report")
+	}
+
+	// A new leader's lease starts without its predecessor's report.
+	h.expireLease(t, job)
+	b := mustAcquire(t, h, job, "b", testLeaseTTL)
+	if b.Epoch != 2 || !b.Report.ReportedAt.IsZero() || !b.Report.LastProgressAt.IsZero() {
+		t.Errorf("taken lease = %+v, want epoch 2 and no report", b)
+	}
+}

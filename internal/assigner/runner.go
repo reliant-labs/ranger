@@ -10,6 +10,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/reliant-labs/ranger/internal/jobspec"
+	"github.com/reliant-labs/ranger/internal/metrics"
 	"github.com/reliant-labs/ranger/internal/store"
 	"github.com/reliant-labs/ranger/pkg/keyspace"
 	"github.com/reliant-labs/ranger/pkg/lease"
@@ -105,11 +106,30 @@ type runner struct {
 	quarantineFrom time.Time
 	handoffIn      time.Duration
 	handoffStart   time.Time
+	// quarantineCause is why quarantineFrom was last set
+	// (metrics.Quarantine*); quarantineRestarted says it was set since the
+	// last observeQuarantine.
+	quarantineCause     string
+	quarantineRestarted bool
+	// quarantineResumed: the quarantine was resumed from this replica's
+	// previous runner of the job (resumeQuarantine), until it is logged.
+	quarantineResumed bool
+	// uncertainStartOver is the publish_id of a start-over publish whose
+	// outcome is unknown (it failed, but may have committed); the next
+	// reload restarts the quarantine if it did (loadPrevious).
+	uncertainStartOver string
+	// resumeCheck is what the previous runner of the job on this replica
+	// knew, when this one resumed its quarantine; the first reload checks
+	// the store is not behind it (loadPrevious).
+	resumeCheck *resumeState
 	// tombstoneUntil is when, on this runner's clock, every lease a deleted
 	// LEASED job of the same name granted has certainly ended (zero: no
-	// tombstone); tombstoneRead says it was read since the last reload.
-	tombstoneUntil time.Time
-	tombstoneRead  bool
+	// tombstone); tombstoneRead says it was read since the last reload, and
+	// tombstoneUnknown that the last read failed (quarantined until one
+	// succeeds).
+	tombstoneUntil   time.Time
+	tombstoneRead    bool
+	tombstoneUnknown bool
 	// flaps tracks restarts of the job's tasks (flapping tasks are not
 	// eligible); flapBase anchors its clock.
 	flaps    lease.Flaps
@@ -123,9 +143,29 @@ type runner struct {
 	kube        *kubeState
 	kubeProblem string
 	refreshIn   time.Duration
+
+	// Visibility (visibility.go). stepOutcome is the running step's outcome
+	// and stepSettings its job's settings (loop goroutine only); status is
+	// what the loop reports, guarded by statusMu for keepLease; lossNoted
+	// says this runner's lease loss was counted.
+	stepOutcome  string
+	stepSettings jobspec.Settings
+	stepBudget   time.Duration // lease left when the step started
+	// deadlineWarned is when steps running out of lease were last logged;
+	// deadlineSkips counts those since.
+	deadlineWarned time.Time
+	deadlineSkips  int
+	statusMu       sync.Mutex
+	status         loopStatus
+	lossNoted      atomic.Bool
 }
 
-func newRunner(s *service, job store.Job, lease store.Lease, cancel context.CancelFunc) *runner {
+// newRunner makes the runner of a job whose lease was acquired by a call
+// that started at acquiredAt: the database extended the lease at some moment
+// after that, so the lease certainly holds until acquiredAt + ttl (and not
+// necessarily until the call returned + ttl, which a slow acquire would
+// overstate).
+func newRunner(s *service, job store.Job, lease store.Lease, acquiredAt time.Time, cancel context.CancelFunc) *runner {
 	return &runner{
 		s:         s,
 		jobID:     job.ID,
@@ -136,12 +176,16 @@ func newRunner(s *service, job store.Job, lease store.Lease, cancel context.Canc
 		takeover:  make(chan struct{}, 1),
 		reconf:    make(chan struct{}, 1),
 		lease:     lease,
-		lastRenew: s.now(),
+		lastRenew: acquiredAt,
 		leadSince: s.now(),
 		lastGC:    s.now(),
 
 		quarantineFrom: s.now(),
 		flapBase:       s.now(),
+
+		quarantineCause:     metrics.QuarantineTakeover,
+		quarantineRestarted: true,
+		status:              loopStatus{progressAt: s.now()},
 	}
 }
 
@@ -224,10 +268,11 @@ func (r *runner) run(ctx context.Context) stopReason {
 }
 
 // keepLease renews the lease every renewEvery, each call bounded by a third
-// of the TTL. It ends leadership (by calling stop) when the lease is refused
+// of the TTL, storing the loop's report with it (and warning when the loop
+// stalls). It ends leadership (by calling stop) when the lease is refused
 // or when renewals have failed for longer than the TTL; an epoch change
 // means another replica led in between and is handed to the loop as a
-// takeover.
+// takeover. Every loss is counted (leaseLost).
 func (r *runner) keepLease(ctx context.Context, stop context.CancelFunc) {
 	k := r.s.knobs
 	tick := time.NewTicker(k.renewEvery)
@@ -239,13 +284,15 @@ func (r *runner) keepLease(ctx context.Context, stop context.CancelFunc) {
 			return
 		case <-tick.C:
 		}
-		start := r.s.now()
+		r.checkStall(ctx, log)
+		start, began := r.s.now(), time.Now()
 		cctx, cancel := context.WithTimeout(ctx, k.leaseTTL/3)
-		lease, acquired, err := r.s.deps.Store.AcquireLease(cctx, r.jobID, r.s.holder, k.leaseTTL)
+		lease, acquired, err := r.s.deps.Store.RenewLease(cctx, r.jobID, r.s.holder, k.leaseTTL, r.report())
 		cancel()
 		if ctx.Err() != nil {
 			return
 		}
+		metrics.RecordLeaseRenewal(ctx, time.Since(began).Seconds(), err)
 		r.leaseMu.Lock()
 		sinceRenew := r.s.now().Sub(r.lastRenew)
 		r.leaseMu.Unlock()
@@ -256,6 +303,7 @@ func (r *runner) keepLease(ctx context.Context, stop context.CancelFunc) {
 			// a publish after it lapsed harmless.
 			if sinceRenew >= k.leaseTTL {
 				log.ErrorContext(ctx, "assigner: lease could not be renewed within its ttl; stepping down", "lease_ttl", k.leaseTTL)
+				r.leaseLost(ctx, metrics.LeaseLossRenewalTimeout)
 				r.lost.Store(true)
 				stop()
 				return
@@ -263,6 +311,7 @@ func (r *runner) keepLease(ctx context.Context, stop context.CancelFunc) {
 			continue
 		case !acquired:
 			log.WarnContext(ctx, "assigner: lease taken by another replica", "holder", lease.Holder, "epoch", lease.Epoch)
+			r.leaseLost(ctx, metrics.LeaseLossTaken)
 			r.lost.Store(true)
 			stop()
 			return
@@ -273,6 +322,7 @@ func (r *runner) keepLease(ctx context.Context, stop context.CancelFunc) {
 		r.leaseMu.Unlock()
 		if changed {
 			log.InfoContext(ctx, "assigner: lease re-acquired under a new epoch; treating it as a takeover", "epoch", lease.Epoch)
+			r.leaseLost(ctx, metrics.LeaseLossEpochChanged)
 			select {
 			case r.takeover <- struct{}{}:
 			default:
@@ -349,7 +399,11 @@ func (r *runner) loop(ctx context.Context) stopReason {
 			refresh.Reset(r.refreshIn)
 			r.refreshIn = 0
 		}
-		return !errors.Is(err, errFenced)
+		if errors.Is(err, errFenced) {
+			r.leaseLost(ctx, metrics.LeaseLossFenced)
+			return false
+		}
+		return true
 	}
 
 	// Taking over a job: reconcile whatever happened before, after the

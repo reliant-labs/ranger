@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"time"
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
@@ -281,6 +282,15 @@ type jobGauge struct {
 	// read could attribute load to tasks).
 	measured    float64
 	hasMeasured bool
+	// The assigner loop gauges (assigner.go). leading: this replica leads
+	// the job; progressAt is when its leader last decided. leased: the job
+	// is LEASED, so it has quarantine gauges: quarantined from
+	// quarantineSince until quarantineUntil.
+	leading                          bool
+	stalled                          bool
+	progressAt                       time.Time
+	leased                           bool
+	quarantineSince, quarantineUntil time.Time
 }
 
 var (

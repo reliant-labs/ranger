@@ -68,6 +68,11 @@ func newLeaderWorld() *leaderWorld {
 		}
 		return store.Lease{JobID: jobID, Holder: "someone-else", Epoch: 8}, false, nil
 	}
+	// A renewal answers as the acquire hook does (read at call time, so a
+	// test that replaces AcquireLeaseFunc scripts renewals too).
+	m.RenewLeaseFunc = func(ctx context.Context, jobID, holder string, ttl time.Duration, _ store.LeaderReport) (store.Lease, bool, error) {
+		return m.AcquireLeaseFunc(ctx, jobID, holder, ttl)
+	}
 	m.ReleaseLeaseFunc = func(_ context.Context, l store.Lease) (bool, error) {
 		lw.released <- l
 		return true, nil

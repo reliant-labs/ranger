@@ -48,6 +48,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `pkg/keyspace`: `Assignment.Digest`, `NewDelta`, `ApplyDelta`,
   `ApplyDeltaPath` (`ErrDeltaBase`, `ErrDeltaDigest`, `MaxDeltaPath`).
 
+- **Why a job stops publishing is now visible** (#31). Each step of a job
+  leader's loop ends with an outcome: published, unchanged, or why it
+  decided nothing (quarantined, handoff_pending, lease_deadline,
+  load_source_error, ...).
+  - New metrics: `ranger_assigner_steps_skipped{job,reason}`,
+    `ranger_assigner_progress_age{job}` (seconds since the leader last
+    decided), `ranger_assigner_stalled{job}` (the leader's stall verdict),
+    `ranger_assigner_lease_losses{job,reason}` (renewal_timeout, taken,
+    fenced, epoch_changed), `ranger_assigner_recent_lease_losses{job}`
+    (what the flapping warning counts) and
+    `ranger_assigner_lease_renewal_duration`.
+  - LEASED jobs also get `ranger_assigner_quarantine_entries{job,reason}`
+    (takeover, regression, start_over, tombstone),
+    `ranger_assigner_quarantined{job}` and
+    `ranger_assigner_quarantine_age{job}`.
+  - The leader logs each quarantine entry and exit with its reason, epoch
+    and duration. It warns when a job's leadership flaps (two lease losses
+    within ten `lease_ttl`), and when a led job goes without a decision for
+    a while.
+  - `GetJobStatus` returns a new `leader_status`: the leader's epoch and
+    lease time, `quarantined_until` and its reason, the last step's
+    outcome and time, and `last_progress_at`. The leader stores it with
+    each lease renewal, so any replica answers.
+  - docs/runbook.md says what each signal means, gives example Prometheus
+    alerts, and says what to do (CPU, `ranger.lease_ttl`).
+  - Migration `20261220000000_ranger_leader_report` adds nullable columns
+    to `job_leases`.
+  - During a rolling upgrade, a leader still on an older release does not
+    report. Its job's `leader_status` stays unset, or keeps the last report
+    of a newer leader, whose `reported_at` shows its age. It is accurate
+    once every replica runs this release.
+
 ### Fixed
 
 - `keyspace.FromProto` refuses a replica task index at or above 2^31 on
@@ -56,6 +88,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   server send full assignments only, like a server that predates deltas.
 - Metrics: `ranger_watch_sent_bytes{kind=full|delta}`,
   `ranger_watch_delta_ratio`, `ranger_watch_delta_fallbacks{reason}`.
+- LEASED jobs no longer freeze when the control plane keeps losing a job's
+  lease for a moment, as happens with a starved database (#31). Before, a
+  replica that took the lease back under the same epoch, meaning no other
+  replica had led, restarted a full lease of quarantine at every re-take.
+  It now resumes the quarantine it already had.
+- A LEASED start-over publish (after a history regression) whose outcome
+  is unknown, because it failed but may have committed, now restarts the
+  leader's quarantine at the next reload, as a successful one does. If the
+  leader loses its lease first, the quarantine it hands to its successor
+  on the same replica runs from when it stopped. Before, the reload cleared
+  the regression, and the quarantine could end one lease after detection
+  rather than one lease after the commit.
+- One failed read of a deleted job's lease tombstone quarantined a LEASED
+  leader for about an hour. It now stays quarantined only until a read
+  succeeds.
+- A runner counted its lease from when the acquire returned, not when it
+  started. After a slow acquire its first step could be fenced with a log
+  saying another replica led.
+- After a publish whose outcome is unknown, the leader reloads the latest
+  generation. Before, a publish that committed but lost its acknowledgement
+  was taken for a history regression when tasks applied it, which forced a
+  quarantine and a start-over.
 
 ## [0.7.0] - 2026-12-17
 

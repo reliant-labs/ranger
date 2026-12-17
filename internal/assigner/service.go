@@ -108,6 +108,29 @@ type service struct {
 	// incapable holds the jobs this replica cannot lead (cannotLead), with
 	// the reason last logged, so each is logged once per change.
 	incapable map[string]string
+	// losses holds, per job, when this replica recently lost its lease
+	// (noteLeaseLoss), to tell flapping leadership; bounded per job and
+	// pruned by sweep.
+	lossMu sync.Mutex
+	losses map[string][]time.Time
+	// flapWarned is when each job's flapping was last logged.
+	flapWarned map[string]time.Time
+	// resumable holds, per job, the quarantine of this replica's last runner
+	// of it that lost its lease (guarded by mu); see resumeQuarantine.
+	resumable map[string]resumeState
+}
+
+// resumeState is what a runner that lost its lease leaves for the next
+// runner of its job on this replica.
+type resumeState struct {
+	epoch           uint64
+	quarantineFrom  time.Time
+	quarantineCause string
+	// highWater is the highest generation the runner knew exists, and
+	// prevGeneration/prevPublishID the latest it held (checkResume).
+	highWater      uint64
+	prevGeneration uint64
+	prevPublishID  string
 }
 
 // knobs are the resolved server-wide timings.
@@ -163,6 +186,9 @@ func New(deps Deps) (Service, error) {
 		leasedElsewhere: map[string]bool{},
 		poke:            make(chan struct{}, 1),
 		incapable:       map[string]string{},
+		losses:          map[string][]time.Time{},
+		flapWarned:      map[string]time.Time{},
+		resumable:       map[string]resumeState{},
 	}, nil
 }
 
@@ -290,6 +316,7 @@ func (s *service) sweep(ctx context.Context) {
 			elsewhere[job.ID] = true
 			continue
 		}
+		acquiredAt := s.now()
 		lease, acquired, err := s.deps.Store.AcquireLease(ctx, job.ID, s.holder, s.knobs.leaseTTL)
 		if err != nil {
 			if ctx.Err() == nil && !errors.Is(err, store.ErrNotFound) {
@@ -298,7 +325,7 @@ func (s *service) sweep(ctx context.Context) {
 			continue
 		}
 		if acquired {
-			s.start(ctx, job, lease)
+			s.start(ctx, job, lease, acquiredAt)
 		} else {
 			elsewhere[job.ID] = true // lost the race: someone holds it now
 		}
@@ -310,6 +337,11 @@ func (s *service) sweep(ctx context.Context) {
 		}
 	}
 	s.leasedElsewhere = elsewhere
+	for id := range s.resumable {
+		if !seen[id] {
+			delete(s.resumable, id)
+		}
+	}
 	var gone []*runner
 	for id, r := range s.runners {
 		if !seen[id] {
@@ -317,6 +349,7 @@ func (s *service) sweep(ctx context.Context) {
 		}
 	}
 	s.mu.Unlock()
+	s.forgetLosses(seen)
 	for _, r := range gone {
 		s.deps.Logger.InfoContext(ctx, "assigner: job deleted; stopping", "job_id", r.jobID)
 		r.cancel()
@@ -365,14 +398,21 @@ func (s *service) noteCapability(ctx context.Context, job store.Job, why string,
 	}
 }
 
-// start runs a runner for a job whose lease was just acquired.
-func (s *service) start(ctx context.Context, job store.Job, lease store.Lease) {
+// start runs a runner for a job whose lease was just acquired, by a call
+// that started at acquiredAt.
+func (s *service) start(ctx context.Context, job store.Job, lease store.Lease, acquiredAt time.Time) {
 	rctx, cancel := context.WithCancel(ctx)
-	r := newRunner(s, job, lease, cancel)
+	r := newRunner(s, job, lease, acquiredAt, cancel)
 	s.mu.Lock()
 	s.runners[job.ID] = r
+	prior, resumed := s.resumable[job.ID]
+	delete(s.resumable, job.ID)
 	s.mu.Unlock()
+	if resumed {
+		r.resumeQuarantine(prior, lease)
+	}
 	metrics.AddJobsLed(ctx, 1)
+	metrics.RecordLeading(ctx, r.label, r.leadSince)
 	s.deps.Logger.InfoContext(ctx, "assigner: leading job", "job_id", job.ID, "job", r.label, "holder", s.holder, "epoch", lease.Epoch)
 
 	s.wg.Add(1)
@@ -391,6 +431,9 @@ func (s *service) start(ctx context.Context, job store.Job, lease store.Lease) {
 		}
 		s.mu.Lock()
 		delete(s.runners, job.ID)
+		if reason == stopLeaseLost {
+			s.resumable[job.ID] = resumeStateOf(r)
+		}
 		s.mu.Unlock()
 		s.forgetJob(r.label)
 		metrics.AddJobsLed(context.WithoutCancel(ctx), -1)

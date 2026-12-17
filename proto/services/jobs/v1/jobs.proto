@@ -158,6 +158,50 @@ message GetJobStatusResponse {
   google.protobuf.Timestamp generation_created_at = 4;
   shared.v1.AssignmentStats stats = 5;
   repeated TaskStatus tasks = 6;
+  // What the leader is doing; absent when no replica holds a live lease of
+  // the job (no leader).
+  LeaderStatus leader_status = 7;
+}
+
+// LeaderStatus is what a job's leader says about its loop, stored with each
+// renewal of its lease (every third of ranger.lease_ttl), so any replica can
+// answer. A job that publishes nothing is either settled or stuck; this says
+// which, and why.
+message LeaderStatus {
+  // When this leader took the job's lease, and the lease's epoch (it
+  // changes when another replica takes the job).
+  google.protobuf.Timestamp leading_since = 1;
+  uint64 epoch = 2;
+  // When the leader last reported, with a renewal (unset before its
+  // first). It renews every third of ranger.lease_ttl, so older than that
+  // means renewals are slow or failing. A leader that stopped renewing
+  // altogether loses its lease, and then leader_status is absent. A replica
+  // older than this field leaves it unset or stale.
+  google.protobuf.Timestamp reported_at = 3;
+  // LEASED jobs: set while the leader is quarantined. It promotes no
+  // PENDING replica and drops no REVOKING one until then (a new leader, or
+  // one that saw the store's history regress, trusts no lease fact for one
+  // lease_duration).
+  google.protobuf.Timestamp quarantined_until = 4;
+  // Why the quarantine began: "takeover" (the leader just took the job),
+  // "regression" (the store's history fell behind), "start_over" (the
+  // republish after a regression), "tombstone" (a deleted job of the same
+  // name may still have leases out).
+  string quarantine_reason = 5;
+  // How the leader's last step ended: "published", "unchanged" (nothing to
+  // change), or why it decided nothing: "quarantined", "handoff_pending",
+  // "lease_deadline", "load_source_error", "balancer_error",
+  // "no_eligible_tasks", "membership_source", "store_error", "deferred",
+  // "rejected", "publish_error", "publish_stale", "publish_conflict",
+  // "fenced", "invalid_spec". docs/runbook.md says what each means.
+  string last_step_outcome = 6;
+  google.protobuf.Timestamp last_step_at = 7;
+  // When the leader last decided: published a generation, or found nothing
+  // to change (or no task to assign); its lease time before its first. A
+  // leader warns that its job is stalled once this is older than
+  // max(1m, 3 x membership_poll_interval, and for a LEASED job 3 x its
+  // lease gap).
+  google.protobuf.Timestamp last_progress_at = 8;
 }
 
 // TaskStatus is one task as the control plane sees it.

@@ -153,7 +153,7 @@ func TestStepTakeoverClearsGenerationFloor(t *testing.T) {
 			}
 			tc.change(w)
 
-			r := newRunner(old.s, old.currentJob(), store.Lease{JobID: "job-1", Holder: "new", Epoch: 2}, func() {})
+			r := newRunner(old.s, old.currentJob(), store.Lease{JobID: "job-1", Holder: "new", Epoch: 2}, time.Now(), func() {})
 			r.leadSince = r.leadSince.Add(-time.Hour)
 			if err := r.step(t.Context(), trigMembership); err != nil {
 				t.Fatal(err)

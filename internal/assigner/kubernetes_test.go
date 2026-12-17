@@ -120,7 +120,7 @@ func newKubeRunner(t *testing.T, w *world, k KubernetesMembership, spec *jobsv1.
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := newRunner(svc.(*service), testJob(spec), store.Lease{JobID: "job-1", Holder: "me", Epoch: 1}, func() {})
+	r := newRunner(svc.(*service), testJob(spec), store.Lease{JobID: "job-1", Holder: "me", Epoch: 1}, time.Now(), func() {})
 	r.leadSince = r.leadSince.Add(-time.Hour)
 	return r
 }
