@@ -405,23 +405,26 @@ Slicer's _asymmetric key redundancy_ — and only those:
 - A range is **hot** when its load per replica exceeds `replicate_above` (1.0)
   times the **fair load** of the largest task: total load × that task's share
   of the capacity (total / N for equal tasks). No task could hold it alone
-  without standing above the mean, so reassigning it cannot help; another
-  replica, on the coldest task, can. Phase 4 adds replicas to hot ranges only,
-  up to `max_replicas`, one at a time while each still pays for itself.
+  without standing above the mean, so reassigning it cannot help; more
+  replicas can. On every load-driven round a **replicate step** raises each
+  hot range to the replica count that makes it not hot (up to
+  `max_replicas`), placing each new replica on the coldest task; phase 4 then
+  moves that task's other ranges away.
 - Every rebalance, a **cooling step** removes replicas above `min_replicas`
   from ranges whose load per replica _after_ a removal would be at most
   `unreplicate_below` (0.5) times that fair load. The band between the two
   thresholds is the hysteresis: a range gains a replica only when one fewer
   leaves it hot, loses one only when it stays well under, and load must change
   2× (by default) to reverse a decision, so replica counts do not flap. With
-  sample counts the cooling step judges a range by the upper end of its
-  measurement's confidence, so a range measured from a handful of requests is
-  not unreplicated on a low draw.
+  sample counts a replica is added on the lower end of the range's measured
+  load and removed on the upper end, so a range measured from a handful of
+  requests is neither replicated nor unreplicated on one lucky draw.
 - Adding a replica costs the range's width in churn (the new replica loads
   every key in it); removing one of _R_ costs width / _R_ (the share of routing
   that moves). Both come out of `move_churn`, cooling first.
 - Membership-only rounds and rounds without measured load (a load source that
-  is down) never cool: a hot key keeps its replicas (fail static).
+  is down) neither replicate nor cool: a hot key keeps its replicas (fail
+  static).
 
 Replicas help only if the requests for a range really are spread over them:
 the balancer assumes each of _R_ replicas carries 1/_R_ of the range's load.
@@ -429,12 +432,19 @@ Routers therefore pick among a **load-replicated** range's replicas — one with
 more replicas than the assignment's `min_replicas` — uniformly at random per
 request, even when they otherwise pick by rendezvous hashing for key affinity
 (`ranger extproc`, `ranger adapter`, the Python `LocalRouter`). Each router can
-be told to keep affinity instead (`HotPicker`, `hot_picker`, `--hot-picker`);
-a job whose replicas cannot share a key's work (an LLM session's KV cache)
-should do that, or keep `max_replicas = 1`. In a LEASED job every replica is
-a lease holder, so up to `max_replicas` tasks serve a hot key at once (adding
-one is a pure addition, `ACTIVE` at once; removing one revokes it). Replicas
-suit read-mostly and cache-style data, where any replica may answer.
+be told to keep affinity instead (`hot_picker`, `--hot-picker`; the Go Router
+follows its `Picker` unless `HotPicker` is set); a job whose replicas cannot
+share a key's work (an LLM session's KV cache) should do that, or keep
+`max_replicas = 1`. The balancer cannot see how routers actually split a
+range; the gauge `ranger_measured_imbalance{job}` (and
+`AssignmentStats.measured_imbalance`) is the imbalance of what tasks reported
+serving, so a value well above `ranger_assignment_imbalance` means a
+replicated range is not being spread. In a LEASED job every replica is a
+lease holder, so up to `max_replicas` tasks serve a hot key at once: a new
+replica is `ACTIVE` at once unless a replica of its range is still
+`REVOKING` (then `PENDING` until it releases), and removing one revokes it.
+Replicas suit read-mostly and cache-style data, where any replica may
+answer.
 
 In the simulator one key carrying 30% of the load of 100 tasks pins the job at
 30× the mean with one replica, 10× with three and 3.75× with eight, its bound

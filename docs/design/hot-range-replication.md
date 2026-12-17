@@ -80,20 +80,50 @@ Rejected:
 | The fair share of the _mean_ or smallest task   | With unequal capacities a range above the small tasks' share still fits a large task, which reassignment already uses. Only when no task can hold it is a replica needed.                                        |
 | Hotness from imbalance alone (Slicer as stated) | It is what produced the sprawl above: the add-replica move competes with reassignment on weight alone, so ranges get replicas whenever halving them is convenient, though a reassign or a split would have done. |
 
-### Decision 2: add replicas in phase 4, only to hot ranges
+### Decision 2: a replicate step raises hot ranges to the replicas they need
 
-Phase 4 keeps Slicer's three candidate moves per range on the hottest task
-(reassign to the coldest task, add a replica there, remove the hottest task's
-replica) and its weight, benefit / churn. The add-replica candidate is
-generated only while the range is hot (`L / R > replicate_above × F`) and
-below `max_replicas`. The destination is the coldest task not already serving
-the range, as for every phase 4 move. Several replicas can be added to one
-range in one round: after each, phase 4 re-evaluates and the range's other
-replicas may still be the hottest tasks.
+Every load-driven round (imbalance at or above the trigger, not
+membership-only), after cooling and before phases 3–4, a **replicate step**
+raises every hot range below `max_replicas` to the count that makes it not
+hot:
+
+```
+R* = min(max_replicas, ⌈L / (replicate_above × F)⌉)
+```
+
+Ranges are taken hottest per replica first. Each new replica goes to the
+coldest task not already serving the range (recomputed after every
+placement) and costs the range's width, out of `move_churn` after cooling's
+spend; a range whose additions do not all fit gets as many as fit, one that
+fits none is skipped. The step is committed like cooling, outside the
+tentative phases 3–4 that the material-improvement guard may undo. The new
+replica's task usually still holds its share of background, so the round's
+imbalance can rise before phase 4 sheds that task's other ranges — in the
+same round as far as the budget goes, and in the next ones.
+
+Phase 4 keeps Slicer's add-replica candidate, gated to hot ranges. It rarely
+fires: the step has already raised every hot range to `R*` unless the budget
+ran out.
 
 `replicate_above` defaults to **1.0**. A lower value replicates warm ranges
-too (0 is Slicer's ungated behavior); a higher one tolerates a hot-key
-plateau of that many times the fair share before paying for a replica.
+too; a higher one tolerates a hot-key plateau of that many times the fair
+share before paying for a replica. `replicate_above = 0` is the paper's
+phase 4: no replicate or cooling step (`unreplicate_below` must then be 0),
+and the add and remove candidates compete on weight alone.
+
+With sample counts the step decides on the **lower** end of the range's
+measured load, `L − noise_margin × √max(samples, 1) × u` (`u` the job's mean
+load per sample; the mirror of cooling's upper bound, Decision 3): a range
+that looks hot on a dozen requests is not replicated on them. Phase 4's gate
+uses the same lower bound.
+
+Rejected:
+
+| Alternative                                                         | Why not                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| ------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Add only through phase 4's weighted move (the first implementation) | The move is taken only if it lowers the busiest task it touches. Once phase 4 has moved the background off a hot range's tasks, the coldest task holds a full share of background, so adding the replica there makes that task the busiest and the move never pays: the range is stuck short of replicas for good (6 tasks, a key with 40% of the load, 2 replicas of the 3 it needs, imbalance 1.20 forever). Whether it converged depended on history. |
+| Replicate only when the round's imbalance improves                  | The same trap: the first round after a replica lands is worse by construction.                                                                                                                                                                                                                                                                                                                                                                           |
+| Run the step whatever the imbalance                                 | Below the trigger a hot range's tasks are within the trigger of the mean, so a replica buys at most that much, and the trigger exists so that noise is not acted on.                                                                                                                                                                                                                                                                                     |
 
 ### Decision 3: remove replicas when the range has cooled, with hysteresis
 
@@ -119,8 +149,12 @@ above phase 4's stopping point; rejected, because it pinned cooled ranges
 replicated whenever their other replicas sat on ordinary, mean-loaded tasks.
 
 Phase 4's own remove-replica move stays (it is Slicer's way of pushing load
-off the hottest task onto a range's other replicas), but is generated only if
-it leaves the range not hot (`L / (R − 1) ≤ replicate_above × F`).
+off the hottest task onto a range's other replicas), but is generated only
+when the cooling step would remove that replica too (`L_upper / (R − 1) ≤
+unreplicate_below × F`): it can only spend leftover budget on a removal
+cooling already wanted. An earlier draft gated it at `replicate_above`,
+which made the band zero-width inside phase 4: a range in the band could
+lose a replica to relieve the hottest task and be re-replicated later.
 
 **No flapping, by construction.** Under constant load a range gains a
 replica only when `L / R > X·F` and loses one only when `L / (R−1) ≤ Y·F`, with
@@ -179,6 +213,18 @@ for `hotkey-30` with eight replicas, all bounded by `split_ranges_per_task`
 and `max_total_ranges`. Splitting a replicated range into halves with fewer replicas was
 rejected for the reason in Decision 3: the halves' loads are guesses.
 
+The bound, per round: a hot range holding a share `h` of the load among `n`
+ranges is at `h × n` times the mean range load, so phase 5 makes up to about
+`h × n` pieces of it (it halves while a piece is at least `split_hot_factor`
+(2) times the mean), at most `split_ranges_per_task × N` ranges in all. The
+cold pieces each carry the range's `R − min_replicas` extra replicas until
+the next round's cooling, so the transient is up to about `h × n ×
+max_replicas` replica entries, capped by the split limit. It ends once the
+range is one key wide; under noisy measurements it can recur, because the
+merge phase may join the key back with a cold neighbour whenever their
+measured sum dips under the mean range load, and phase 5 then splits it
+again. Each recurrence costs the same tiny churn.
+
 ### Decision 5: replicas cost churn, and share the move budget
 
 Churn accounting is weighted-move's, extended:
@@ -188,7 +234,8 @@ Churn accounting is weighted-move's, extended:
   sense. It is budgeted from `move_churn` like any phase 4 move.
 - Removing a replica costs `width / R`, the share of the range's routing that
   moves to the remaining replicas (which already serve those keys).
-- The cooling step spends from `move_churn` first; phase 4 gets what is left.
+- The cooling step spends from `move_churn` first, then the replicate step
+  (Decision 2); phase 4 gets what is left.
   The budget is shared so that a job's per-round churn stays bounded by
   `move_churn` (+ `merge_churn`) whatever mix of moves it makes.
 - Phases 1–2 (repairing lost replicas, enforcing `[min_replicas,
@@ -230,6 +277,13 @@ rendezvous`; adapter `--hot-picker random|rendezvous`, reported by
   range is load-replicated, and every router behaves exactly as before.
   An older router ignores the field: the Go Router still spreads (its default
   picker is uniform), the rendezvous ones still keep a hot key on one replica.
+- In the Go Router a nil `HotPicker` follows `Picker`: the default Router is
+  uniform for every range, and a Router an application configured for
+  affinity (`Picker: Rendezvous`) keeps it unless it also sets `HotPicker:
+UniformRandom`. Replacing an explicit choice with a default the caller
+  never asked for was the alternative, and the first implementation did
+  that. extproc and the adapter always set `HotPicker` explicitly, `random`
+  unless configured otherwise.
 
 Rejected:
 
@@ -245,7 +299,10 @@ Rejected:
 `min_replicas` is the value the assignment was published with. If a job's
 `min_replicas` changes and nothing else does, routers learn it with the next
 published generation; until then they treat ranges by the old value, which is
-safe in both directions (spread or affinity, never misrouting).
+safe in both directions (spread or affinity, never misrouting). Lowering
+`min_replicas` with `max_replicas` unchanged turns every range's replicas
+above the new floor into load replicas at once: routers spread them until
+the cooling step removes them, a few rounds at `move_churn` per round.
 
 ### Decision 7: load attribution
 
@@ -265,12 +322,17 @@ task shows up as that task's other ranges being moved away, as before.
 - **LEASED**: each extra replica is another lease holder, so a hot key may be
   served by up to `max_replicas` tasks at once, which is exactly the
   documented LEASED guarantee for `max_replicas > 1` ("at most `max_replicas`
-  tasks serve a key"). Adding a replica is a pure addition: `Reconcile` makes
-  it `ACTIVE` at once, no handoff. Removing one makes it `REVOKING` until it
-  releases; the remaining replicas keep serving throughout. Neither touches
-  `Reconcile`: the balancer only ever proposes target sets within
-  `max_replicas`, which is all the safety argument needs. A LEASED job that
-  wants exclusive ownership keeps `max_replicas = 1`.
+  tasks serve a key"). A new replica is `ACTIVE` at once only if no replica of
+  its segment is `REVOKING`; otherwise it is `PENDING` until they release, and
+  `PinInFlight` may hold the range at its current replicas meanwhile
+  (leased-consistency.md, design fix 17a). Removing one makes it `REVOKING`
+  until it releases; the remaining replicas keep serving throughout. Either
+  way `ACTIVE` plus `REVOKING` replicas of a segment never exceed
+  `max_replicas`: a task is promoted only once no replica of the segment is
+  `REVOKING`, and the balancer only ever proposes target sets within
+  `max_replicas`, which is all the safety argument needs. Neither changes
+  `Reconcile`. A LEASED job that wants exclusive ownership keeps
+  `max_replicas = 1`.
 
 ### Decision 9: zones are v2
 
@@ -281,12 +343,37 @@ slightly warmer task in another zone needs a rule for how much imbalance a
 zone is worth, which wants its own design and measurements. The wire needs
 nothing new for it.
 
+### Decision 10: operators see what tasks actually served
+
+The balancer cannot see uneven routing across replicas: it models a range's
+load as split equally, and the load profile sums the replicas' reports
+whatever the split. An older router, `hot_picker: rendezvous` or a custom
+picker that keeps a hot key on one replica leaves the job as imbalanced as
+before while `AssignmentStats.imbalance` (a projection) looks fine.
+
+So the control plane also measures, on every load-driven round, the
+imbalance of what tasks reported serving — each task's own reported load
+over its capacity, max/mean over the tasks the previous assignment gave
+ranges to — and publishes it as the gauge `ranger_measured_imbalance{job}`
+and as `AssignmentStats.measured_imbalance` (field 8) of every generation it
+computes, which `GetJobStatus` returns. Load sources attribute load to tasks
+through `keyspace.RangeLoad.Task`: the `rangelet` and `prometheus` sources
+do; the `router` source cannot (routers report per range), and the measure is
+then absent (0).
+
+Rejected: feeding the measured per-replica split back into the balancer's
+model. It would make the balancer chase routers it cannot change (a
+rendezvous hot picker never spreads one key, whatever the balancer does) and
+couple its decisions to per-task reporting that the router load source does
+not have. Showing the operator the gap, and naming its likely causes, is the
+durable part.
+
 ## Parameters (weighted-move `balancer_params`)
 
-| Parameter           | Default | Range                                  | Meaning                                                                                                                  |
-| ------------------- | ------- | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| `replicate_above`   | 1.0     | [0, 1e6]                               | A range may gain a replica while its load per replica exceeds this × the fair load of the largest task. 0: any range.    |
-| `unreplicate_below` | 0.5     | 0, or [0, `replicate_above`) exclusive | A range above `min_replicas` loses a replica while its load per replica _after_ the removal is at most this × that load. |
+| Parameter           | Default | Range                                  | Meaning                                                                                                                     |
+| ------------------- | ------- | -------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `replicate_above`   | 1.0     | [0, 1e6]                               | A range gains replicas while its load per replica exceeds this × the fair load of the largest task. 0: the paper's phase 4. |
+| `unreplicate_below` | 0.5     | 0, or [0, `replicate_above`) exclusive | A range above `min_replicas` loses a replica while its load per replica _after_ the removal is at most this × that load.    |
 
 Both only matter when `max_replicas > min_replicas`.
 
@@ -294,6 +381,11 @@ Both only matter when `max_replicas > min_replicas`.
 
 - `AssignmentStats.reason` counts the round's replica changes
   ("replicated N, unreplicated M").
+- `ranger_measured_imbalance{job}` and `AssignmentStats.measured_imbalance`
+  (Decision 10): what tasks actually served.
+- `ranger_extproc_hot_routes{job}` and `ranger_adapter_hot_routes` count
+  routes the hot picker made; extproc and the adapter log their effective
+  `picker` and `hot_picker` at startup.
 - `ranger sim` reports, per run, the final number of load-replicated ranges
   and the most replicas any range has; the trace has them per round.
 
