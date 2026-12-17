@@ -40,18 +40,18 @@ removed and `Since` restarts (`evolve` in `delta_test.go`). gzip at the
 default level, as Connect compresses.
 
 | churn | full (proto) | full (gzip) | delta (proto) | delta (gzip) | delta / full (gzip) |
-|------:|-------------:|------------:|--------------:|-------------:|--------------------:|
-| 1% | 1,736,399 B | 1,406,172 B | 12,541 B | 7,045 B | 0.5% |
-| 3% | 1,737,069 B | 1,394,488 B | 36,398 B | 20,352 B | 1.5% |
-| 9% | 1,738,597 B | 1,371,445 B | 107,513 B | 59,466 B | 4.3% |
+| ----: | -----------: | ----------: | ------------: | -----------: | ------------------: |
+|    1% |  1,736,399 B | 1,406,172 B |      12,541 B |      7,045 B |                0.5% |
+|    3% |  1,737,069 B | 1,394,488 B |      36,398 B |     20,352 B |                1.5% |
+|    9% |  1,738,597 B | 1,371,445 B |     107,513 B |     59,466 B |                4.3% |
 
 A watcher's CPU per generation (AMD EPYC 7413, 3 cores, a loaded machine):
 
 | churn | full: unmarshal + decode + digest | delta: unmarshal + apply + verify |
-|------:|----------------------------------:|----------------------------------:|
-| 1% | 38–48 ms, 13.8 MB, 155,027 allocs | ~25 ms, 5.2 MB, 38 allocs |
-| 3% | 43–45 ms, 13.8 MB, 155,076 allocs | ~24 ms, 5.4 MB, 38 allocs |
-| 9% | 44–51 ms, 13.8 MB, 155,158 allocs | ~24 ms, 6.0 MB, 38 allocs |
+| ----: | --------------------------------: | --------------------------------: |
+|    1% | 38–48 ms, 13.8 MB, 155,027 allocs |         ~25 ms, 5.2 MB, 38 allocs |
+|    3% | 43–45 ms, 13.8 MB, 155,076 allocs |         ~24 ms, 5.4 MB, 38 allocs |
+|    9% | 44–51 ms, 13.8 MB, 155,158 allocs |         ~24 ms, 6.0 MB, 38 allocs |
 
 The CPU saving is smaller than the bandwidth saving, on purpose: applying a
 delta still copies the 150,000-entry range slice (it is a new immutable
@@ -134,7 +134,7 @@ ranges over the same segment. A replica change is remove 1 / add 1; a split
 remove 1 / add 2; a merge remove 2 / add 1; a run of neighbouring changes is
 one edit. Edits are positional (`keep`, `remove`, `add` counts, varints of a
 byte or two) rather than keyed by start: the start of a segment is implied by
-the base, so the only keys on the wire are the starts *inside* an edit, after
+the base, so the only keys on the wire are the starts _inside_ an edit, after
 the first. The added ranges reuse `RangeTable`, column-wise as in a full
 assignment, with one difference: the first range of each edit starts where the
 first replaced range did, so its `start_deltas` entry is 0; the others are
@@ -145,7 +145,7 @@ the target generation, `replica_states` follow the full table's rules
 Every range of the target that is not identical to a base range (same start,
 same end, same replicas in the same order with the same `Since` and state)
 lies in an edit. `Since` is absolute in the model, so ranges nobody touched do
-not change between generations even though their wire *age* does.
+not change between generations even though their wire _age_ does.
 
 **Tasks.** `replica_tasks` of the added ranges index the **target task table
 sorted by task id** — the order `ToProto` emits — which the client rebuilds
@@ -223,7 +223,7 @@ The Go SDK's Watcher:
    digest with `digest`.
 4. **Falls back**: on any failure — base mismatch, malformed delta, digest
    mismatch — it discards the delta, **keeps serving the assignment it holds**
-   (fail static, unchanged), and redials *without* `known_digest`, so the
+   (fail static, unchanged), and redials _without_ `known_digest`, so the
    server answers with a full assignment. Redials after a failed delta are
    paced like the existing "stream is behind" redial. Three deltas in a row
    that fail verification turn deltas off for the Watcher (an error is
@@ -285,13 +285,13 @@ For a watcher that accepts deltas, the stream sends a full assignment (with
 its digest) instead of deltas, counted in `ranger_watch_delta_fallbacks` by
 reason:
 
-| reason | when |
-|---|---|
-| `no_base` | the watcher holds nothing, sent no `known_digest`, or holds another job |
-| `base_unknown` | its digest is not in the chain (too old, restored history, a replica that skipped that generation) |
-| `too_large` | the deltas from its base add up to more than half the full assignment |
-| `resync` | it has received 64 deltas in a row on this stream |
-| `unavailable` | deltas are off on the server (`ranger.disable_watch_deltas`) or the assignment could not be decoded |
+| reason         | when                                                                                                |
+| -------------- | --------------------------------------------------------------------------------------------------- |
+| `no_base`      | the watcher holds nothing, sent no `known_digest`, or holds another job                             |
+| `base_unknown` | its digest is not in the chain (too old, restored history, a replica that skipped that generation)  |
+| `too_large`    | the deltas from its base add up to more than half the full assignment                               |
+| `resync`       | it has received 64 deltas in a row on this stream                                                   |
+| `unavailable`  | deltas are off on the server (`ranger.disable_watch_deltas`) or the assignment could not be decoded |
 
 **Half** because past that the saving no longer pays for a second code path
 on the client, and because a delta that large means most of the keyspace
@@ -326,11 +326,11 @@ assignment. Either way the watcher is never wrong, only briefly behind.
 
 ### Decision 8: metrics
 
-| metric | type | what |
-|---|---|---|
+| metric                                      | type           | what                                                                              |
+| ------------------------------------------- | -------------- | --------------------------------------------------------------------------------- |
 | `ranger_watch_sent_bytes{kind=full\|delta}` | counter, bytes | encoded size (before compression) of assignments and deltas sent on watch streams |
-| `ranger_watch_delta_ratio` | histogram | per delta sent: its size / the size of the full assignment it stands for |
-| `ranger_watch_delta_fallbacks{reason}` | counter | full assignments sent to delta-accepting watchers, by the reasons of Decision 6 |
+| `ranger_watch_delta_ratio`                  | histogram      | per delta sent: its size / the size of the full assignment it stands for          |
+| `ranger_watch_delta_fallbacks{reason}`      | counter        | full assignments sent to delta-accepting watchers, by the reasons of Decision 6   |
 
 `sum(rate(ranger_watch_sent_bytes{kind="delta"}))` against
 `kind="full"` is the bandwidth split; a high `base_unknown` rate means
@@ -350,11 +350,11 @@ tables shows up in measurements.
 
 ## Compatibility
 
-| server ↓ / client → | old SDK | new SDK |
-|---|---|---|
-| old server | full | full (`accept_deltas` ignored; no digest, so the SDK computes none) |
-| new server (default) | full, no digest | full first (with digest), then deltas |
-| new server, `disable_watch_deltas` | full | full, no digest |
+| server ↓ / client →                | old SDK         | new SDK                                                             |
+| ---------------------------------- | --------------- | ------------------------------------------------------------------- |
+| old server                         | full            | full (`accept_deltas` ignored; no digest, so the SDK computes none) |
+| new server (default)               | full, no digest | full first (with digest), then deltas                               |
+| new server, `disable_watch_deltas` | full            | full, no digest                                                     |
 
 `Assignment` is unchanged on the wire; `GetAssignment`, `ListGenerations`, the
 store and the adapter's routing tables are untouched. `rangertest` (the
