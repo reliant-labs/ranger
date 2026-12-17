@@ -1,6 +1,7 @@
 package rangerclient
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -490,7 +491,7 @@ func (w *Watcher) applyFull(p *sharedv1.Assignment, accept bool, serverDigest []
 	var digest *keyspace.Digest
 	if accept && len(serverDigest) > 0 {
 		d := a.Digest()
-		if string(d[:]) == string(serverDigest) {
+		if bytes.Equal(d[:], serverDigest) {
 			digest = &d
 		} else {
 			w.conn.Logger.Error("assignment digest differs from the server's; no longer asking for deltas", "generation", a.Generation)

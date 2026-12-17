@@ -30,45 +30,7 @@ func evolve(rng *rand.Rand, a *Assignment, churn float64, taskChurn bool) *Assig
 	}
 	ids := sortedTaskIDs(n.Tasks)
 	if taskChurn {
-		// A task joins.
-		if rng.Intn(2) == 0 {
-			id := TaskID(fmt.Sprintf("t-%d", rng.Int63()))
-			n.Tasks[id] = Task{ID: id, Incarnation: "inc", Address: string(id) + ":1", Zone: "z"}
-			ids = append(ids, id)
-		}
-		// One changes address or incarnation.
-		if rng.Intn(2) == 0 {
-			id := ids[rng.Intn(len(ids))]
-			t := n.Tasks[id]
-			if rng.Intn(2) == 0 {
-				t.Address = fmt.Sprintf("10.0.0.%d:%d", rng.Intn(256), rng.Intn(65536))
-			} else {
-				t.Incarnation = fmt.Sprintf("%x", rng.Int63())
-			}
-			n.Tasks[id] = t
-		}
-		// One leaves: its replicas go to other tasks.
-		if len(ids) > 2 && rng.Intn(2) == 0 {
-			gone := ids[rng.Intn(len(ids))]
-			delete(n.Tasks, gone)
-			ids = slices.DeleteFunc(ids, func(id TaskID) bool { return id == gone })
-			for i := range n.Ranges {
-				reps := n.Ranges[i].Replicas
-				k := slices.IndexFunc(reps, func(r Replica) bool { return r.Task == gone })
-				if k < 0 {
-					continue
-				}
-				if t := freeTask(rng, ids, reps); t != "" {
-					reps[k] = Replica{Task: t, Since: n.Generation, State: reps[k].State}
-				} else {
-					reps = slices.Delete(slices.Clone(reps), k, k+1)
-				}
-				if !routable(reps) {
-					reps[0].State = StatePending
-				}
-				n.Ranges[i].Replicas = reps
-			}
-		}
+		ids = churnTasks(rng, n, ids)
 	}
 	ops := int(churn*float64(len(n.Ranges)) + 0.5)
 	for range ops {
@@ -114,6 +76,58 @@ func evolve(rng *rand.Rand, a *Assignment, churn float64, taskChurn bool) *Assig
 		panic(fmt.Sprintf("evolve produced an invalid assignment: %v", err))
 	}
 	return n
+}
+
+// churnTasks makes membership changes in n: a task may join, one may change
+// address or incarnation, and one may leave (its replicas moved to other
+// tasks). It returns the task ids left.
+func churnTasks(rng *rand.Rand, n *Assignment, ids []TaskID) []TaskID {
+	// A task joins.
+	if rng.Intn(2) == 0 {
+		id := TaskID(fmt.Sprintf("t-%d", rng.Int63()))
+		n.Tasks[id] = Task{ID: id, Incarnation: "inc", Address: string(id) + ":1", Zone: "z"}
+		ids = append(ids, id)
+	}
+	// One changes address or incarnation.
+	if rng.Intn(2) == 0 {
+		id := ids[rng.Intn(len(ids))]
+		t := n.Tasks[id]
+		if rng.Intn(2) == 0 {
+			t.Address = fmt.Sprintf("10.0.0.%d:%d", rng.Intn(256), rng.Intn(65536))
+		} else {
+			t.Incarnation = fmt.Sprintf("%x", rng.Int63())
+		}
+		n.Tasks[id] = t
+	}
+	// One leaves: its replicas go to other tasks.
+	if len(ids) > 2 && rng.Intn(2) == 0 {
+		gone := ids[rng.Intn(len(ids))]
+		ids = slices.DeleteFunc(ids, func(id TaskID) bool { return id == gone })
+		removeTask(rng, n, gone, ids)
+	}
+	return ids
+}
+
+// removeTask drops gone from n, moving each of its replicas to another of
+// ids (or dropping it when the range has every task already).
+func removeTask(rng *rand.Rand, n *Assignment, gone TaskID, ids []TaskID) {
+	delete(n.Tasks, gone)
+	for i := range n.Ranges {
+		reps := n.Ranges[i].Replicas
+		k := slices.IndexFunc(reps, func(r Replica) bool { return r.Task == gone })
+		if k < 0 {
+			continue
+		}
+		if t := freeTask(rng, ids, reps); t != "" {
+			reps[k] = Replica{Task: t, Since: n.Generation, State: reps[k].State}
+		} else {
+			reps = slices.Delete(slices.Clone(reps), k, k+1)
+		}
+		if !routable(reps) {
+			reps[0].State = StatePending
+		}
+		n.Ranges[i].Replicas = reps
+	}
 }
 
 // freeTask returns a random task of ids that reps does not name, "" if none.

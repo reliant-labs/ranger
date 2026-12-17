@@ -254,6 +254,12 @@ therefore at most half an assignment of deltas plus the decoded latest
 assignment (~2–3× the encoded size), and CPU is one decode, one digest and one
 diff per publish per replica, independent of the number of watchers.
 
+Every replica builds its own chain, but digests are derived from content
+alone, so the chains of two replicas that installed the same generations
+agree: a watcher whose stream moves to another replica (a drain, a
+rebalance of connections) sends its `known_digest` there and keeps getting
+deltas.
+
 The chain restarts (the new version has no deltas leading to it) when the job
 id changes (recreated job), when the generation does not increase (a restored
 history installed downwards), when the store's assignment cannot be decoded,
@@ -363,9 +369,11 @@ so applications' tests exercise the same path.
   integration): a 1,500-task × 150-range job (225,000 ranges); one task
   leaves; a delta-accepting watch and a full watch read the next generation
   over the real Connect stack with gzip, and the delta reproduces the full
-  assignment's digest. The test logs both wire byte counts and requires the
-  delta to be under 5% of the full one; the SDK Router following the job
-  reaches the same digest.
+  assignment's digest; the SDK Router following the job reaches the same
+  digest. Measured: the full assignment is 2,576,641 bytes (95,679 on the
+  wire: a fresh bootstrap's evenly spaced, round-robin ranges compress far
+  better than a long-running job's), the delta 1,537 bytes (552 on the
+  wire) — 0.58% of the wire bytes. The test requires under 5%.
 - Correctness: `TestDeltaProperty` (3,000 random histories of 4 steps,
   LEASED and EVENTUAL, task churn, splits, merges, rewrites: apply(prev,
   delta(prev, next)) == next and digests equal), `FuzzApplyDelta` (a malformed
