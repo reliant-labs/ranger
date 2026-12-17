@@ -34,12 +34,16 @@ const (
 // Version is one cached assignment of a job: the wire form every watcher is
 // sent, and — when deltas are on and it decodes — its digest and the deltas
 // that lead to it from the generations before. It is immutable and shared.
+//
+// It holds no decoded model: a decoded 150,000-range assignment is about
+// 5.6 times its encoding, and a Version lives as long as the slowest stream
+// still sending it. Only the cache entry keeps the newest model, which the
+// next publish's delta is computed from.
 type Version struct {
 	wire *sharedv1.Assignment
 	size int // proto.Size(wire)
 
-	// model and digest are set when the assignment decoded (hasDigest).
-	model     *keyspace.Assignment
+	// digest is set when the assignment decoded (hasDigest).
 	digest    keyspace.Digest
 	hasDigest bool
 
@@ -74,38 +78,41 @@ func (v *Version) Size() int { return v.size }
 func (v *Version) Digest() (d keyspace.Digest, ok bool) { return v.digest, v.hasDigest }
 
 // newVersion builds the cached version of a, with the delta from prev when
-// deltas are on and both decode. It is the costly step of a publish — a
+// deltas are on and both decode; prevModel is prev's decoded assignment (nil
+// when it did not decode). It returns the version and a's decoded
+// assignment, which the caller keeps for the next publish (nil when deltas
+// are off or it does not decode). It is the costly step of a publish — a
 // decode, a digest and a diff of the whole assignment — done once per
 // replica, whatever the number of watchers.
-func newVersion(prev *Version, a *sharedv1.Assignment, deltas bool) *Version {
+func newVersion(prev *Version, prevModel *keyspace.Assignment, a *sharedv1.Assignment, deltas bool) (*Version, *keyspace.Assignment) {
 	if a == nil {
-		return nil
+		return nil, nil
 	}
 	v := &Version{wire: a, size: proto.Size(a)}
 	if !deltas {
-		return v
+		return v, nil
 	}
 	m, err := keyspace.FromProto(a)
 	if err != nil {
 		// The SDK would refuse it too; it is sent whole and fails there.
-		return v
+		return v, nil
 	}
-	v.model, v.digest, v.hasDigest = m, m.Digest(), true
-	if prev == nil || !prev.hasDigest || prev.model.JobID != m.JobID || m.Generation <= prev.model.Generation {
+	v.digest, v.hasDigest = m.Digest(), true
+	if prev == nil || !prev.hasDigest || prevModel == nil || prevModel.JobID != m.JobID || m.Generation <= prevModel.Generation {
 		// A first load, a recreated job, a restored history: no chain.
-		return v
+		return v, m
 	}
 	v.prev = prev.digest
-	d, err := keyspace.NewDelta(prev.model, m, prev.digest, v.digest)
+	d, err := keyspace.NewDelta(prevModel, m, prev.digest, v.digest)
 	if err != nil {
 		v.prevReason = FallbackUnavailable
-		return v
+		return v, m
 	}
 	d.CreatedAt = a.GetCreatedAt()
 	l := link{base: prev.digest, delta: d, size: proto.Size(d)}
 	if l.size > v.size/2 {
 		v.prevReason = FallbackTooLarge
-		return v
+		return v, m
 	}
 	// Keep the newest links that fit: at most maxChain, together within
 	// half the full size (a longer path would not be sent).
@@ -119,7 +126,7 @@ func newVersion(prev *Version, a *sharedv1.Assignment, deltas bool) *Version {
 		chain = chain[1:]
 	}
 	v.chain = chain
-	return v
+	return v, m
 }
 
 // Held is what a watcher holds: the job id, the generation and, when known,
@@ -140,8 +147,9 @@ type Plan struct {
 	Fallback string
 }
 
-// Plan returns how to bring a watcher holding h to v, given that the stream
-// has sent sinceFull deltas since its last full assignment.
+// Plan returns how to bring a watcher holding h to v, given that it has been
+// sent sinceFull deltas since its last full assignment. A watcher that holds
+// v already gets an empty plan: nothing to send.
 func (v *Version) Plan(h Held, sinceFull int) Plan {
 	switch {
 	case !v.hasDigest:

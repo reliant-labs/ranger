@@ -133,9 +133,14 @@ type WatchAssignmentRequest struct {
 	// assignment_digest of a full one, or the digest of an applied delta), so
 	// the server can answer with deltas against it. Empty: the first
 	// assignment sent is a full one.
-	KnownDigest   []byte `protobuf:"bytes,5,opt,name=known_digest,json=knownDigest,proto3" json:"known_digest,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	KnownDigest []byte `protobuf:"bytes,5,opt,name=known_digest,json=knownDigest,proto3" json:"known_digest,omitempty"`
+	// With known_digest: how many deltas the caller has applied since the
+	// last full assignment it received, across streams. The server sends a
+	// full assignment at the latest every 64 deltas counting from this value,
+	// so the periodic resync also reaches callers whose streams are recycled.
+	DeltasSinceFull uint32 `protobuf:"varint,6,opt,name=deltas_since_full,json=deltasSinceFull,proto3" json:"deltas_since_full,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *WatchAssignmentRequest) Reset() {
@@ -203,6 +208,13 @@ func (x *WatchAssignmentRequest) GetKnownDigest() []byte {
 	return nil
 }
 
+func (x *WatchAssignmentRequest) GetDeltasSinceFull() uint32 {
+	if x != nil {
+		return x.DeltasSinceFull
+	}
+	return 0
+}
+
 type WatchAssignmentResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Types that are valid to be assigned to Event:
@@ -216,8 +228,13 @@ type WatchAssignmentResponse struct {
 	// presence is how a caller learns the server sends deltas; a caller sends
 	// it back as known_digest when it redials.
 	AssignmentDigest []byte `protobuf:"bytes,4,opt,name=assignment_digest,json=assignmentDigest,proto3" json:"assignment_digest,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	// With delta: more deltas follow at once that continue this one (a caller
+	// several generations behind is sent the path to the newest). The caller
+	// applies the whole path and verifies and installs only its end, so it
+	// sees one change, as with a full assignment.
+	MoreFollows   bool `protobuf:"varint,5,opt,name=more_follows,json=moreFollows,proto3" json:"more_follows,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *WatchAssignmentResponse) Reset() {
@@ -289,6 +306,13 @@ func (x *WatchAssignmentResponse) GetAssignmentDigest() []byte {
 		return x.AssignmentDigest
 	}
 	return nil
+}
+
+func (x *WatchAssignmentResponse) GetMoreFollows() bool {
+	if x != nil {
+		return x.MoreFollows
+	}
+	return false
 }
 
 type isWatchAssignmentResponse_Event interface {
@@ -647,21 +671,23 @@ const file_services_assignments_v1_assignments_proto_rawDesc = "" +
 	"\x15GetAssignmentResponse\x125\n" +
 	"\n" +
 	"assignment\x18\x01 \x01(\v2\x15.shared.v1.AssignmentR\n" +
-	"assignment\"\xd2\x01\n" +
+	"assignment\"\xfe\x01\n" +
 	"\x16WatchAssignmentRequest\x12#\n" +
 	"\x03job\x18\x01 \x01(\v2\x11.shared.v1.JobRefR\x03job\x12)\n" +
 	"\x10known_generation\x18\x02 \x01(\x04R\x0fknownGeneration\x12 \n" +
 	"\fknown_job_id\x18\x03 \x01(\tR\n" +
 	"knownJobId\x12#\n" +
 	"\raccept_deltas\x18\x04 \x01(\bR\facceptDeltas\x12!\n" +
-	"\fknown_digest\x18\x05 \x01(\fR\vknownDigest\"\x80\x02\n" +
+	"\fknown_digest\x18\x05 \x01(\fR\vknownDigest\x12*\n" +
+	"\x11deltas_since_full\x18\x06 \x01(\rR\x0fdeltasSinceFull\"\xa3\x02\n" +
 	"\x17WatchAssignmentResponse\x127\n" +
 	"\n" +
 	"assignment\x18\x01 \x01(\v2\x15.shared.v1.AssignmentH\x00R\n" +
 	"assignment\x12B\n" +
 	"\tkeepalive\x18\x02 \x01(\v2\".services.assignments.v1.KeepaliveH\x00R\tkeepalive\x122\n" +
 	"\x05delta\x18\x03 \x01(\v2\x1a.shared.v1.AssignmentDeltaH\x00R\x05delta\x12+\n" +
-	"\x11assignment_digest\x18\x04 \x01(\fR\x10assignmentDigestB\a\n" +
+	"\x11assignment_digest\x18\x04 \x01(\fR\x10assignmentDigest\x12!\n" +
+	"\fmore_follows\x18\x05 \x01(\bR\vmoreFollowsB\a\n" +
 	"\x05event\"o\n" +
 	"\tKeepalive\x12+\n" +
 	"\x11latest_generation\x18\x01 \x01(\x04R\x10latestGeneration\x125\n" +

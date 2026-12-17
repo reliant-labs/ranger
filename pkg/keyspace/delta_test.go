@@ -3,8 +3,10 @@ package keyspace
 import (
 	"errors"
 	"fmt"
+	"math"
 	"math/rand"
 	"reflect"
+	"runtime"
 	"slices"
 	"testing"
 
@@ -365,11 +367,17 @@ func TestApplyDeltaRejectsMalformed(t *testing.T) {
 		t.Fatalf("good delta: %v", err)
 	}
 	for name, mutate := range map[string]func(d *sharedv1.AssignmentDelta){
-		"no advance":        func(d *sharedv1.AssignmentDelta) { d.Generation = 10 },
-		"short digest":      func(d *sharedv1.AssignmentDelta) { d.Digest = d.Digest[:5] },
-		"count mismatch":    func(d *sharedv1.AssignmentDelta) { d.RangeEdits.Add = nil },
-		"keep past base":    func(d *sharedv1.AssignmentDelta) { d.RangeEdits.Keep[0] = 3 },
-		"keep overflow":     func(d *sharedv1.AssignmentDelta) { d.RangeEdits.Keep[0] = 1 << 31 },
+		"no advance":     func(d *sharedv1.AssignmentDelta) { d.Generation = 10 },
+		"short digest":   func(d *sharedv1.AssignmentDelta) { d.Digest = d.Digest[:5] },
+		"count mismatch": func(d *sharedv1.AssignmentDelta) { d.RangeEdits.Add = nil },
+		"keep past base": func(d *sharedv1.AssignmentDelta) { d.RangeEdits.Keep[0] = 3 },
+		"keep overflow":  func(d *sharedv1.AssignmentDelta) { d.RangeEdits.Keep[0] = 1 << 31 },
+		// Negative as a 32-bit int (review m1: a panic under GOARCH=386).
+		"keep max":          func(d *sharedv1.AssignmentDelta) { d.RangeEdits.Keep[0] = math.MaxUint32 },
+		"remove max":        func(d *sharedv1.AssignmentDelta) { d.RangeEdits.Remove[0] = math.MaxUint32 },
+		"add max":           func(d *sharedv1.AssignmentDelta) { d.RangeEdits.Add[0] = math.MaxUint32 },
+		"count max":         func(d *sharedv1.AssignmentDelta) { d.RangeEdits.Ranges.ReplicaCounts[0] = math.MaxUint32 },
+		"task max":          func(d *sharedv1.AssignmentDelta) { d.RangeEdits.Ranges.ReplicaTasks[0] = math.MaxUint32 },
 		"remove none":       func(d *sharedv1.AssignmentDelta) { d.RangeEdits.Remove[0] = 0 },
 		"remove past base":  func(d *sharedv1.AssignmentDelta) { d.RangeEdits.Remove[0] = 3 },
 		"add none":          func(d *sharedv1.AssignmentDelta) { d.RangeEdits.Add[0] = 0 },
@@ -574,15 +582,132 @@ func TestDeltaCarriesEveryAssignmentField(t *testing.T) {
 	}
 }
 
-// FuzzApplyDelta feeds arbitrary deltas, made to pass the base check, to
-// ApplyDelta: it must return an error or a valid assignment with the
-// delta's digest, never panic.
-func FuzzApplyDelta(f *testing.F) {
+// TestApplyDeltaBoundedAllocation (review m2): a delta's replica counts are
+// checked against the columns it carries before anything is allocated for
+// them, so claiming few replicas while carrying many is refused cheaply.
+func TestApplyDeltaBoundedAllocation(t *testing.T) {
+	base := asg(10, []uint64{0, 100, 200}, [][]TaskID{own("a"), own("b"), own("a")})
+	base.JobID = "j"
+	next := base.Clone()
+	next.Generation = 11
+	next.Ranges[1].Replicas = []Replica{{Task: "a", Since: 11}}
+	d := mustDelta(t, base, next)
+	const extra = 1 << 20
+	tbl := d.RangeEdits.Ranges
+	tbl.ReplicaTasks = append(tbl.ReplicaTasks, make([]uint32, extra)...)
+	tbl.ReplicaSince = append(tbl.ReplicaSince, make([]uint64, extra)...)
+	digest := base.Digest()
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	_, _, err := ApplyDelta(base, digest, d)
+	runtime.ReadMemStats(&after)
+	if !errors.Is(err, ErrInvalid) {
+		t.Fatalf("err %v, want ErrInvalid", err)
+	}
+	// The replica columns alone would be 32 MiB of Replica values.
+	if alloc := after.TotalAlloc - before.TotalAlloc; alloc > 1<<20 {
+		t.Errorf("refusing the delta allocated %d bytes, want under 1 MiB", alloc)
+	}
+}
+
+// TestApplyDeltaPath (review m4): a path of deltas applies as one, each delta
+// continuing the one before; only the end is verified, so the result is
+// exactly the assignment the last digest names or nothing.
+func TestApplyDeltaPath(t *testing.T) {
+	rng := rand.New(rand.NewSource(7))
+	gens := []*Assignment{smallAssignment(rng, true)}
+	for range 3 {
+		gens = append(gens, evolve(rng, gens[len(gens)-1], 0.3, true))
+	}
+	var path []*sharedv1.AssignmentDelta
+	for i := 1; i < len(gens); i++ {
+		path = append(path, mustDelta(t, gens[i-1], gens[i]))
+	}
+	base, baseDigest := gens[0], gens[0].Digest()
+	got, dg, err := ApplyDeltaPath(base, baseDigest, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := wireOnly(gens[3]); !reflect.DeepEqual(got, want) || dg != gens[3].Digest() {
+		t.Fatal("path did not reach the last generation exactly")
+	}
+
+	clone := func() []*sharedv1.AssignmentDelta {
+		out := make([]*sharedv1.AssignmentDelta, len(path))
+		for i, d := range path {
+			out[i] = proto.Clone(d).(*sharedv1.AssignmentDelta)
+		}
+		return out
+	}
+	// A link that does not continue the one before: the server's path is
+	// broken, which is not a base mismatch of the watcher's.
+	broken := clone()
+	broken[1].BaseDigest[0] ^= 1
+	if _, _, err := ApplyDeltaPath(base, baseDigest, broken); !errors.Is(err, ErrInvalid) || errors.Is(err, ErrDeltaBase) {
+		t.Errorf("broken link: err %v, want ErrInvalid", err)
+	}
+	skipped := clone()
+	skipped[1].BaseGeneration++
+	if _, _, err := ApplyDeltaPath(base, baseDigest, skipped); !errors.Is(err, ErrInvalid) {
+		t.Errorf("link from another generation: err %v, want ErrInvalid", err)
+	}
+	// The first delta must start at what is held.
+	if _, _, err := ApplyDeltaPath(gens[1], gens[1].Digest(), path); !errors.Is(err, ErrDeltaBase) {
+		t.Errorf("path from another base: err %v, want ErrDeltaBase", err)
+	}
+	// An intermediate that lies about its digest (and the next link that
+	// follows the lie) changes nothing about the end, which is verified.
+	lied := clone()
+	lied[0].Digest[0] ^= 1
+	lied[1].BaseDigest[0] ^= 1
+	if got, _, err := ApplyDeltaPath(base, baseDigest, lied); err != nil || got.Digest() != gens[3].Digest() {
+		t.Errorf("a relabelled intermediate: err %v; the end must still be exactly the last generation", err)
+	}
+	// An intermediate whose content is wrong, where no later delta
+	// overwrites it, is caught at the end; a wrong field a later delta
+	// replaces anyway (stats) changes nothing.
+	wrong := clone()
+	wrong[0].UpsertedTasks = append(wrong[0].UpsertedTasks, &sharedv1.AssignedTask{TaskId: string(untouched(t, path, gens[3])), Zone: "elsewhere"})
+	if _, _, err := ApplyDeltaPath(base, baseDigest, wrong); !errors.Is(err, ErrDeltaDigest) {
+		t.Errorf("a wrong intermediate: err %v, want ErrDeltaDigest", err)
+	}
+	wrong = clone()
+	wrong[0].Stats.Imbalance++
+	if got, _, err := ApplyDeltaPath(base, baseDigest, wrong); err != nil || got.Digest() != gens[3].Digest() {
+		t.Errorf("an intermediate's replaced stats: err %v; the end must still be exactly the last generation", err)
+	}
+	if _, _, err := ApplyDeltaPath(base, baseDigest, nil); !errors.Is(err, ErrInvalid) {
+		t.Errorf("empty path: err %v", err)
+	}
+	if _, _, err := ApplyDeltaPath(base, baseDigest, make([]*sharedv1.AssignmentDelta, MaxDeltaPath+1)); !errors.Is(err, ErrInvalid) {
+		t.Errorf("overlong path: err %v", err)
+	}
+}
+
+// untouched returns a task of final that no delta of path upserts.
+func untouched(t *testing.T, path []*sharedv1.AssignmentDelta, final *Assignment) TaskID {
+	t.Helper()
+	for _, id := range sortedTaskIDs(final.Tasks) {
+		hit := false
+		for _, d := range path {
+			hit = hit || slices.ContainsFunc(d.GetUpsertedTasks(), func(u *sharedv1.AssignedTask) bool { return u.GetTaskId() == string(id) })
+		}
+		if !hit {
+			return id
+		}
+	}
+	t.Fatal("test setup: every task is upserted on the path")
+	return ""
+}
+
+// fuzzSeeds are real deltas from base, with correct digests, so the fuzzers
+// start from inputs that apply.
+func fuzzSeeds(f *testing.F, base *Assignment) {
 	rng := rand.New(rand.NewSource(1))
-	base := smallAssignment(rng, false)
-	baseDigest := base.Digest()
 	for range 4 {
-		d, err := NewDelta(base, evolve(rng, base, 0.5, true), baseDigest, Digest{})
+		next := evolve(rng, base, 0.5, true)
+		d, err := NewDelta(base, next, base.Digest(), next.Digest())
 		if err != nil {
 			f.Fatal(err)
 		}
@@ -592,6 +717,15 @@ func FuzzApplyDelta(f *testing.F) {
 		}
 		f.Add(raw)
 	}
+}
+
+// FuzzApplyDelta feeds arbitrary deltas, made to pass the base check, to
+// ApplyDelta: it must return an error or a valid assignment with the
+// delta's digest, never panic.
+func FuzzApplyDelta(f *testing.F) {
+	base := smallAssignment(rand.New(rand.NewSource(1)), false)
+	baseDigest := base.Digest()
+	fuzzSeeds(f, base)
 	f.Fuzz(func(t *testing.T, raw []byte) {
 		var d sharedv1.AssignmentDelta
 		if proto.Unmarshal(raw, &d) != nil {
@@ -607,6 +741,27 @@ func FuzzApplyDelta(f *testing.F) {
 		}
 		if a.Digest() != dg || string(dg[:]) != string(d.GetDigest()) {
 			t.Fatal("returned digest is not the result's and the delta's")
+		}
+	})
+}
+
+// FuzzBuildFromDelta feeds arbitrary deltas to the unverified build: whatever
+// it returns without an error must be a valid assignment, digest or not —
+// the guarantee intermediate steps of a path rely on.
+func FuzzBuildFromDelta(f *testing.F) {
+	base := smallAssignment(rand.New(rand.NewSource(2)), true)
+	fuzzSeeds(f, base)
+	f.Fuzz(func(t *testing.T, raw []byte) {
+		var d sharedv1.AssignmentDelta
+		if proto.Unmarshal(raw, &d) != nil {
+			return
+		}
+		a, err := buildFromDelta(base, &d)
+		if err != nil {
+			return
+		}
+		if err := a.Validate(); err != nil {
+			t.Fatalf("built an invalid assignment: %v", err)
 		}
 	})
 }

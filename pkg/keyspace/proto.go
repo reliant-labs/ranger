@@ -185,7 +185,7 @@ func FromProto(p *sharedv1.Assignment) (*Assignment, error) {
 		reps := make([]Replica, cnt)
 		for j := range reps {
 			ti := tbl.GetReplicaTasks()[k]
-			if int(ti) >= len(ids) {
+			if uint64(ti) >= uint64(len(ids)) { // an int is 32 bits on some platforms
 				return nil, fmt.Errorf("%w: range %d replica %d task index %d out of range", ErrInvalid, i, j, ti)
 			}
 			age := tbl.GetReplicaSince()[k]

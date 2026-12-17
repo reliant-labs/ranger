@@ -2205,6 +2205,11 @@
               "Name": "known_digest",
               "ProtoType": "bytes",
               "IsOptional": false
+            },
+            {
+              "Name": "deltas_since_full",
+              "ProtoType": "uint32",
+              "IsOptional": false
             }
           ],
           "WatchAssignmentResponse": [
@@ -2229,6 +2234,11 @@
             {
               "Name": "assignment_digest",
               "ProtoType": "bytes",
+              "IsOptional": false
+            },
+            {
+              "Name": "more_follows",
+              "ProtoType": "bool",
               "IsOptional": false
             }
           ]
@@ -2336,6 +2346,10 @@
             {
               "name": "known_digest",
               "kind": "bytes"
+            },
+            {
+              "name": "deltas_since_full",
+              "kind": "uint32"
             }
           ],
           "services.assignments.v1.WatchAssignmentResponse": [
@@ -2360,6 +2374,10 @@
             {
               "name": "assignment_digest",
               "kind": "bytes"
+            },
+            {
+              "name": "more_follows",
+              "kind": "bool"
             }
           ],
           "shared.v1.AssignedTask": [

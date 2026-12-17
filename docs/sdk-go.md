@@ -34,13 +34,17 @@ that supports them sends each new generation as the changes since the one
 held — for a large job, a fraction of a percent of the bytes. The SDK applies
 a delta only to the exact assignment it was computed against, checks that
 the result's SHA-256 digest is the server's, and otherwise discards it, keeps
-serving what it holds and redials for the full assignment; after three
-deltas in a row fail verification it stops asking. Hooks, `Subscribe`,
+serving what it holds and redials for the full assignment, backing off while
+deltas keep being rejected; after three deltas in a row fail verification (or
+a full assignment's digest differs from its own) it stops asking, which
+`Watcher.AcceptsDeltas` reports. A watcher several generations behind
+applies the whole path of deltas and installs once, so hooks, `Subscribe`,
 `WaitGeneration` and fail-static behave the same either way. Set
 `DisableDeltas: true` to ask for full assignments only. In tests,
 `rangertest` sends deltas like the real server (`rangertest.WithoutDeltas()`
-for one that predates them; `CorruptDeltas` and `AssignmentsSent` exercise
-and observe the fallback).
+for one that predates them; `CorruptDeltas`, `CorruptAssignmentDigests`,
+`SendBaselessDeltas` and `AssignmentsSent` exercise and observe the
+fallback).
 
 The SDK methods use Ranger's own types, not generated Connect clients or
 protobuf messages. Use the generated types directly only when calling the

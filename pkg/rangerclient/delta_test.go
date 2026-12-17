@@ -3,6 +3,7 @@ package rangerclient_test
 import (
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/reliant-labs/ranger/pkg/keyspace"
 	"github.com/reliant-labs/ranger/pkg/rangerclient"
@@ -238,4 +239,145 @@ func TestWatcherDeltaFailStatic(t *testing.T) {
 	srv.Publish(generation(3))
 	waitGen(t, w, 3)
 	sameAs(t, w, generation(3))
+}
+
+// TestWatcherResyncAcrossRedials (review m3): the periodic full assignment
+// reaches a watcher whose stream is recycled, because the watcher reports the
+// deltas it applied since its last full assignment when it redials.
+func TestWatcherResyncAcrossRedials(t *testing.T) {
+	srv := rangertest.New(t)
+	srv.Publish(generation(1))
+	w, rec := watch(t, srv, srv.Config())
+	waitGen(t, w, 1)
+	published := []*keyspace.Assignment{generation(1)}
+	for gen := uint64(2); gen <= 41; gen++ {
+		published = append(published, generation(gen))
+		publish(t, srv, generation(gen))
+		waitGen(t, w, gen)
+	}
+	srv.KillStreams()
+	if err := srv.WaitWatchRequests(testCtx(t), 2); err != nil {
+		t.Fatal(err)
+	}
+	if got := srv.WatchRequests()[1].GetDeltasSinceFull(); got != 40 {
+		t.Errorf("redial reported %d deltas since the last full assignment, want 40", got)
+	}
+	for gen := uint64(42); gen <= 81; gen++ {
+		published = append(published, generation(gen))
+		publish(t, srv, generation(gen))
+		waitGen(t, w, gen)
+	}
+	sameAs(t, w, generation(81))
+	if full, deltas := srv.AssignmentsSent(); full != 2 || deltas != 79 {
+		t.Errorf("sent %d full, %d deltas; want 2 (the first and the resync after 64 deltas), 79", full, deltas)
+	}
+	rec.all(t, published...)
+}
+
+// TestWatcherDeltaRejectionsBackOff (review m5): a server that keeps sending
+// deltas the watcher cannot use — against an assignment it does not hold,
+// then ones it never asked for — is redialed with a growing backoff, and the
+// watcher stops asking for deltas.
+func TestWatcherDeltaRejectionsBackOff(t *testing.T) {
+	srv := rangertest.New(t)
+	srv.SendBaselessDeltas(1000)
+	srv.Publish(generation(1))
+	cfg := srv.Config()
+	cfg.Backoff = rangerclient.Backoff{Initial: 40 * time.Millisecond, Max: 5 * time.Second}
+	w, _ := watch(t, srv, cfg)
+	ctx := testCtx(t)
+	var dials []time.Time
+	for n := 1; n <= 6; n++ {
+		if err := srv.WaitWatchRequests(ctx, n); err != nil {
+			t.Fatal(err)
+		}
+		dials = append(dials, time.Now())
+	}
+	first, last := dials[1].Sub(dials[0]), dials[5].Sub(dials[4])
+	t.Logf("first redial after %v, fifth after %v", first, last)
+	if last < 3*first {
+		t.Errorf("redials after rejected deltas do not back off: first %v, fifth %v", first, last)
+	}
+	if w.AcceptsDeltas() {
+		t.Error("still asking for deltas after a streak of rejected ones")
+	}
+	if reqs := srv.WatchRequests(); reqs[len(reqs)-1].GetAcceptDeltas() {
+		t.Error("the latest dial still asks for deltas")
+	}
+	if w.Current() != nil {
+		t.Error("installed something from base-less deltas")
+	}
+}
+
+// TestWatcherBaseMismatchIsNotAVerificationFailure (review test gap a): a
+// delta against an assignment the watcher does not hold has an innocent
+// cause and does not count toward turning deltas off.
+func TestWatcherBaseMismatchIsNotAVerificationFailure(t *testing.T) {
+	srv := rangertest.New(t)
+	srv.Publish(generation(1))
+	w, _ := watch(t, srv, srv.Config())
+	waitGen(t, w, 1)
+	srv.CorruptDeltas(1)
+	publish(t, srv, generation(2)) // verification failure; resync
+	waitGen(t, w, 2)
+	srv.SendBaselessDeltas(1)
+	publish(t, srv, generation(3)) // base mismatch; resync
+	waitGen(t, w, 3)
+	srv.CorruptDeltas(1)
+	publish(t, srv, generation(4)) // verification failure; resync
+	waitGen(t, w, 4)
+	if !w.AcceptsDeltas() {
+		t.Fatal("deltas turned off after two verification failures and a base mismatch")
+	}
+	publish(t, srv, generation(5))
+	waitGen(t, w, 5)
+	if _, deltas := srv.AssignmentsSent(); deltas != 4 {
+		t.Errorf("%d deltas sent, want 4 (the last one applied)", deltas)
+	}
+}
+
+// TestWatcherVerificationFailuresMustBeConsecutive (review test gap b): a
+// delta that applies resets the count of verification failures.
+func TestWatcherVerificationFailuresMustBeConsecutive(t *testing.T) {
+	srv := rangertest.New(t)
+	srv.Publish(generation(1))
+	w, _ := watch(t, srv, srv.Config())
+	waitGen(t, w, 1)
+	for gen := uint64(2); gen <= 6; gen++ {
+		if gen%2 == 0 {
+			srv.CorruptDeltas(1) // fail, ok, fail, ok, fail
+		}
+		publish(t, srv, generation(gen))
+		waitGen(t, w, gen)
+		sameAs(t, w, generation(gen))
+	}
+	if !w.AcceptsDeltas() {
+		t.Error("deltas turned off by failures that were not consecutive")
+	}
+}
+
+// TestWatcherRecomputesFullAssignmentDigest (review test gap d, n2): the
+// watcher checks a full assignment's digest against its own; one that
+// differs turns deltas off and the watcher redials at once to say so.
+func TestWatcherRecomputesFullAssignmentDigest(t *testing.T) {
+	srv := rangertest.New(t)
+	srv.CorruptAssignmentDigests(1)
+	srv.Publish(generation(1))
+	w, _ := watch(t, srv, srv.Config())
+	waitGen(t, w, 1)
+	sameAs(t, w, generation(1))
+	if err := srv.WaitWatchRequests(testCtx(t), 2); err != nil {
+		t.Fatalf("no redial after a full assignment with a wrong digest: %v", err)
+	}
+	if req := srv.WatchRequests()[1]; req.GetAcceptDeltas() || len(req.GetKnownDigest()) != 0 {
+		t.Errorf("redial asks for deltas (%v) with a %d-byte digest", req.GetAcceptDeltas(), len(req.GetKnownDigest()))
+	}
+	if w.AcceptsDeltas() {
+		t.Error("AcceptsDeltas after a digest mismatch")
+	}
+	publish(t, srv, generation(2))
+	waitGen(t, w, 2)
+	if _, deltas := srv.AssignmentsSent(); deltas != 0 {
+		t.Errorf("%d deltas sent after the watcher stopped asking", deltas)
+	}
 }

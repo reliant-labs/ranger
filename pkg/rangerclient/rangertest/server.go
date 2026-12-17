@@ -32,6 +32,7 @@ import (
 	"github.com/reliant-labs/ranger/gen/services/load/v1/loadv1connect"
 	tasksv1 "github.com/reliant-labs/ranger/gen/services/tasks/v1"
 	"github.com/reliant-labs/ranger/gen/services/tasks/v1/tasksv1connect"
+	sharedv1 "github.com/reliant-labs/ranger/gen/shared/v1"
 	"github.com/reliant-labs/ranger/pkg/keyspace"
 	"github.com/reliant-labs/ranger/pkg/rangerclient"
 )
@@ -129,6 +130,8 @@ type Server struct {
 	fullsSent  int
 	deltasSent int
 	corrupt    int
+	badDigests int
+	baseless   int
 }
 
 // Heartbeat is one heartbeat the server received.
@@ -158,6 +161,9 @@ type stream struct {
 	accept bool
 	held   *keyspace.Assignment
 	digest keyspace.Digest
+	// sinceFull counts the deltas the watcher has had since its last full
+	// assignment, seeded from its request.
+	sinceFull int
 }
 
 func (st *stream) end() { st.once.Do(func() { close(st.kill) }) }
@@ -541,6 +547,7 @@ func (h assignmentsHandler) WatchAssignment(ctx context.Context, req *assignment
 		copy(st.digest[:], d)
 		if a := s.sent[st.digest]; a != nil && a.JobID == req.GetKnownJobId() && a.Generation == req.GetKnownGeneration() {
 			st.held = a
+			st.sinceFull = int(min(req.GetDeltasSinceFull(), resyncAfter))
 		}
 	}
 	s.streams[st] = struct{}{}
@@ -668,21 +675,41 @@ func (s *Server) SendKeepalive() {
 	}
 }
 
+// resyncAfter is how many deltas in a row the server sends a watcher, across
+// its streams, before a full assignment again (the real server's every-64th
+// resync).
+const resyncAfter = 64
+
 // sendAssignment sends a to one stream: as a delta when the watcher accepts
 // them and holds an earlier generation of the same job, whole otherwise (with
-// its digest to a delta-accepting watcher), like the real server.
+// its digest to a delta-accepting watcher, every resyncAfter deltas, and
+// whenever the delta cannot be computed), like the real server.
 func (s *Server) sendAssignment(out assignmentsv1connect.AssignmentsServiceWatchAssignmentServerStream, st *stream, a *keyspace.Assignment) error {
 	s.mu.Lock()
 	muted := s.muted
+	baseless := s.baseless > 0
+	if baseless {
+		s.baseless--
+	}
 	s.mu.Unlock()
 	if muted {
 		return nil
 	}
+	if baseless {
+		// A delta against an assignment nobody holds, to any stream: a
+		// misbehaving server. What the watcher holds does not change.
+		digest := a.Digest()
+		s.count(true)
+		return out.Send(&assignmentsv1.WatchAssignmentResponse{Event: &assignmentsv1.WatchAssignmentResponse_Delta{Delta: &sharedv1.AssignmentDelta{
+			JobId: a.JobID, BaseGeneration: a.Generation - 1, BaseDigest: make([]byte, len(digest)),
+			Generation: a.Generation, Digest: digest[:],
+		}}})
+	}
+	p, err := a.ToProto()
+	if err != nil {
+		return connect.NewError(connect.CodeInternal, err.Error())
+	}
 	if !st.accept {
-		p, err := a.ToProto()
-		if err != nil {
-			return connect.NewError(connect.CodeInternal, err.Error())
-		}
 		s.count(false)
 		return out.Send(&assignmentsv1.WatchAssignmentResponse{Event: &assignmentsv1.WatchAssignmentResponse_Assignment{Assignment: p}})
 	}
@@ -694,28 +721,32 @@ func (s *Server) sendAssignment(out assignmentsv1connect.AssignmentsServiceWatch
 	if held == nil || held.JobID != a.JobID || a.Generation > held.Generation {
 		st.held, st.digest = a, digest
 	}
-	if held != nil && held.JobID == a.JobID && a.Generation > held.Generation {
-		d, err := keyspace.NewDelta(held, a, heldDigest, digest)
-		if err != nil {
-			return connect.NewError(connect.CodeInternal, err.Error())
+	if held != nil && held.JobID == a.JobID && a.Generation > held.Generation && st.sinceFull < resyncAfter {
+		// A delta that cannot be computed falls back to the full assignment.
+		if d, err := keyspace.NewDelta(held, a, heldDigest, digest); err == nil {
+			s.mu.Lock()
+			if s.corrupt > 0 {
+				s.corrupt--
+				d.Digest[0] ^= 0xff
+			}
+			s.mu.Unlock()
+			st.sinceFull++
+			s.count(true)
+			return out.Send(&assignmentsv1.WatchAssignmentResponse{Event: &assignmentsv1.WatchAssignmentResponse_Delta{Delta: d}})
 		}
-		s.mu.Lock()
-		if s.corrupt > 0 {
-			s.corrupt--
-			d.Digest[0] ^= 0xff
-		}
-		s.mu.Unlock()
-		s.count(true)
-		return out.Send(&assignmentsv1.WatchAssignmentResponse{Event: &assignmentsv1.WatchAssignmentResponse_Delta{Delta: d}})
 	}
-	p, err := a.ToProto()
-	if err != nil {
-		return connect.NewError(connect.CodeInternal, err.Error())
+	st.sinceFull = 0
+	sent := digest
+	s.mu.Lock()
+	if s.badDigests > 0 {
+		s.badDigests--
+		sent[0] ^= 0xff
 	}
+	s.mu.Unlock()
 	s.count(false)
 	return out.Send(&assignmentsv1.WatchAssignmentResponse{
 		Event:            &assignmentsv1.WatchAssignmentResponse_Assignment{Assignment: p},
-		AssignmentDigest: digest[:],
+		AssignmentDigest: sent[:],
 	})
 }
 
@@ -761,6 +792,24 @@ func (s *Server) AssignmentsSent() (full, deltas int) {
 func (s *Server) CorruptDeltas(n int) {
 	s.mu.Lock()
 	s.corrupt += n
+	s.mu.Unlock()
+}
+
+// CorruptAssignmentDigests makes the next n full assignments sent to
+// delta-accepting watchers carry a wrong assignment_digest, as a server that
+// digests assignments differently would.
+func (s *Server) CorruptAssignmentDigests(n int) {
+	s.mu.Lock()
+	s.badDigests += n
+	s.mu.Unlock()
+}
+
+// SendBaselessDeltas makes the next n assignments sent, on any stream, go out
+// as deltas against an assignment nobody holds — to watchers that did not ask
+// for deltas too — as a misbehaving server would.
+func (s *Server) SendBaselessDeltas(n int) {
+	s.mu.Lock()
+	s.baseless += n
 	s.mu.Unlock()
 }
 

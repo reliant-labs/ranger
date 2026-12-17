@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math/rand"
+	"runtime"
 	"slices"
 	"sync"
 	"testing"
@@ -95,7 +96,20 @@ func (h *history) replaced() *sharedv1.Assignment {
 	return h.wire()
 }
 
-func digestOf(t *testing.T, v *Version) keyspace.Digest {
+// cv is a Version with the decoded assignment the cache entry would keep
+// beside it.
+type cv struct {
+	*Version
+	m *keyspace.Assignment
+}
+
+// build is newVersion over cv: the next version from prev.
+func build(prev cv, a *sharedv1.Assignment, deltas bool) cv {
+	v, m := newVersion(prev.Version, prev.m, a, deltas)
+	return cv{v, m}
+}
+
+func digestOf(t *testing.T, v cv) keyspace.Digest {
 	t.Helper()
 	d, ok := v.Digest()
 	if !ok {
@@ -104,18 +118,18 @@ func digestOf(t *testing.T, v *Version) keyspace.Digest {
 	return d
 }
 
-func heldAt(t *testing.T, v *Version) Held {
+func heldAt(t *testing.T, v cv) Held {
 	return Held{JobID: v.Wire().GetJobId(), Generation: v.Wire().GetGeneration(), Digest: digestOf(t, v), HasDigest: true}
 }
 
 // follow applies p's deltas to the model of from and checks the result is
 // exactly to.
-func follow(t *testing.T, from, to *Version, p Plan) {
+func follow(t *testing.T, from, to cv, p Plan) {
 	t.Helper()
 	if p.Fallback != "" {
 		t.Fatalf("plan falls back (%s), want deltas", p.Fallback)
 	}
-	cur, d := from.model, digestOf(t, from)
+	cur, d := from.m, digestOf(t, from)
 	for _, delta := range p.Deltas {
 		next, nd, err := keyspace.ApplyDelta(cur, d, delta)
 		if err != nil {
@@ -133,9 +147,9 @@ func follow(t *testing.T, from, to *Version, p Plan) {
 // one a few behind gets several, and the chain stays bounded.
 func TestVersionChain(t *testing.T) {
 	h := newHistory(t, "job-a", 20, 50, false)
-	versions := []*Version{newVersion(nil, h.wire(), true)}
+	versions := []cv{build(cv{}, h.wire(), true)}
 	for range 12 {
-		versions = append(versions, newVersion(versions[len(versions)-1], h.next(0.02), true))
+		versions = append(versions, build(versions[len(versions)-1], h.next(0.02), true))
 	}
 	latest := versions[len(versions)-1]
 	if len(latest.chain) != maxChain {
@@ -170,8 +184,8 @@ func TestVersionChain(t *testing.T) {
 // a full assignment.
 func TestVersionFallbacks(t *testing.T) {
 	h := newHistory(t, "job-a", 10, 20, false)
-	v1 := newVersion(nil, h.wire(), true)
-	v2 := newVersion(v1, h.next(0.05), true)
+	v1 := build(cv{}, h.wire(), true)
+	v2 := build(v1, h.next(0.05), true)
 
 	if p := v2.Plan(Held{JobID: "job-a", Generation: 1}, 0); p.Fallback != FallbackNoBase {
 		t.Errorf("no digest held: %q, want %q", p.Fallback, FallbackNoBase)
@@ -194,7 +208,7 @@ func TestVersionFallbacks(t *testing.T) {
 	}
 
 	// A rewrite of every range: the delta is no smaller than the assignment.
-	v3 := newVersion(v2, h.replaced(), true)
+	v3 := build(v2, h.replaced(), true)
 	if p := v3.Plan(heldAt(t, v2), 0); p.Fallback != FallbackTooLarge {
 		t.Errorf("rewrite: %q, want %q", p.Fallback, FallbackTooLarge)
 	}
@@ -203,7 +217,7 @@ func TestVersionFallbacks(t *testing.T) {
 	}
 
 	// Deltas off: no digest, no chain, every plan full.
-	off := newVersion(newVersion(nil, v1.Wire(), false), v2.Wire(), false)
+	off := build(build(cv{}, v1.Wire(), false), v2.Wire(), false)
 	if _, ok := off.Digest(); ok || len(off.chain) != 0 {
 		t.Error("deltas off: version has a digest or chain")
 	}
@@ -212,7 +226,7 @@ func TestVersionFallbacks(t *testing.T) {
 	}
 
 	// An assignment that does not decode is served whole.
-	bad := newVersion(v2, &sharedv1.Assignment{JobId: "job-a", Generation: 9}, true)
+	bad := build(v2, &sharedv1.Assignment{JobId: "job-a", Generation: 9}, true)
 	if p := bad.Plan(heldAt(t, v2), 0); p.Fallback != FallbackUnavailable {
 		t.Errorf("undecodable: %q, want %q", p.Fallback, FallbackUnavailable)
 	}
@@ -223,19 +237,19 @@ func TestVersionFallbacks(t *testing.T) {
 // LEASED republish with another publish id) or a recreated job.
 func TestVersionRestoreAndRecreate(t *testing.T) {
 	h := newHistory(t, "job-a", 10, 20, true)
-	v1 := newVersion(nil, h.wire(), true)
-	v2 := newVersion(v1, h.next(0.05), true)
-	v3 := newVersion(v2, h.next(0.05), true)
+	v1 := build(cv{}, h.wire(), true)
+	v2 := build(v1, h.next(0.05), true)
+	v3 := build(v2, h.next(0.05), true)
 
 	// The history is restored to generation 2, then the leader republishes
 	// generation 3 with other content (and another publish id).
-	restored := newVersion(v3, v2.Wire(), true)
+	restored := build(v3, v2.Wire(), true)
 	if len(restored.chain) != 0 {
 		t.Fatalf("a version installed downwards kept a chain of %d", len(restored.chain))
 	}
-	h.model = v2.model.Clone()
+	h.model = v2.m.Clone()
 	h.rng = rand.New(rand.NewSource(99))
-	republished := newVersion(restored, h.next(0.05), true)
+	republished := build(restored, h.next(0.05), true)
 	if republished.Wire().GetGeneration() != 3 || republished.Wire().GetPublishId() == v3.Wire().GetPublishId() {
 		t.Fatalf("test setup: republished generation %d publish id %q", republished.Wire().GetGeneration(), republished.Wire().GetPublishId())
 	}
@@ -249,7 +263,7 @@ func TestVersionRestoreAndRecreate(t *testing.T) {
 
 	// The job is deleted and recreated: generations restart under a new id.
 	h2 := newHistory(t, "job-b", 10, 20, true)
-	recreated := newVersion(republished, h2.wire(), true)
+	recreated := build(republished, h2.wire(), true)
 	if len(recreated.chain) != 0 {
 		t.Errorf("a recreated job's version kept a chain of %d", len(recreated.chain))
 	}
@@ -323,7 +337,7 @@ func TestDistributorBuildsChainOnInstall(t *testing.T) {
 			notify := testkit.Receive(t, "listener registration", f.listen, testkit.Within(wait))
 
 			sub := subscribe(t, s, "job-a")
-			first := sub.Version()
+			first := cv{sub.Version(), entryModel(s, "job-a")}
 			for gen := uint64(2); gen <= 4; gen++ {
 				f.set("job-a", h.next(0.05))
 				notify("job-a", gen)
@@ -342,7 +356,133 @@ func TestDistributorBuildsChainOnInstall(t *testing.T) {
 			if len(v.chain) != 3 {
 				t.Fatalf("chain of %d, want 3", len(v.chain))
 			}
-			follow(t, first, v, v.Plan(heldAt(t, first), 0))
+			follow(t, first, cv{Version: v}, v.Plan(heldAt(t, first), 0))
 		})
 	}
+}
+
+// entryModel is the decoded assignment the cache entry of job keeps.
+func entryModel(s *service, job string) *keyspace.Assignment {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.jobs[job].model
+}
+
+// TestVersionChainTrimmedToHalf: the chain keeps only the newest deltas that
+// together stay within half the full assignment, since a longer path is never
+// sent.
+func TestVersionChainTrimmedToHalf(t *testing.T) {
+	h := newHistory(t, "job-a", 10, 20, false)
+	cur := build(cv{}, h.wire(), true)
+	total := 0
+	for range maxChain {
+		cur = build(cur, h.next(0.15), true)
+		if cur.prevReason != "" {
+			t.Fatalf("test setup: one delta fell back (%s); lower the churn", cur.prevReason)
+		}
+		total += cur.chain[len(cur.chain)-1].size
+	}
+	if total <= cur.Size()/2 {
+		t.Fatalf("test setup: %d deltas total %d bytes, not over half of %d; raise the churn", maxChain, total, cur.Size())
+	}
+	kept := 0
+	for _, l := range cur.chain {
+		kept += l.size
+	}
+	if kept > cur.Size()/2 || len(cur.chain) >= maxChain {
+		t.Errorf("chain of %d deltas, %d bytes, for a %d-byte assignment: want it trimmed to at most half", len(cur.chain), kept, cur.Size())
+	}
+}
+
+// heapInUse is the live heap after a full collection.
+func heapInUse() uint64 {
+	runtime.GC()
+	runtime.GC()
+	var ms runtime.MemStats
+	runtime.ReadMemStats(&ms)
+	return ms.HeapAlloc
+}
+
+// largeHistory is a 1,000-task × 150-range job (150,000 ranges).
+func largeHistory(t *testing.T) *history {
+	testkit.Slow(t, "builds, decodes and diffs 150,000-range assignments")
+	return newHistory(t, "job-big", 1000, 150, false)
+}
+
+// TestVersionMemory (review M1): a Version retains its encoding and its
+// deltas, never the decoded assignment, which is several times larger and
+// is the cache entry's alone.
+func TestVersionMemory(t *testing.T) {
+	h := largeHistory(t)
+	prev := build(cv{}, h.wire(), true)
+	wire := h.next(0.02)
+	before := heapInUse()
+	v, m := newVersion(prev.Version, prev.m, wire, true)
+	withModel := heapInUse()
+	runtime.KeepAlive(m)
+	alone := heapInUse() // m is dead from here
+	runtime.KeepAlive(v)
+	runtime.KeepAlive(prev)
+	runtime.KeepAlive(wire)
+	modelBytes, versionBytes := int64(withModel)-int64(alone), int64(alone)-int64(before)
+	t.Logf("wire %d bytes encoded; decoded model %d bytes (%.1fx); Version alone %d bytes", v.Size(), modelBytes, float64(modelBytes)/float64(v.Size()), versionBytes)
+	if versionBytes > int64(v.Size()/4) {
+		t.Errorf("a Version retains %d bytes beyond its wire assignment, want under a quarter of its %d-byte encoding", versionBytes, v.Size())
+	}
+}
+
+// TestOldVersionRetainsNoModel (review M1): a stream still sending an old
+// version (a slow watcher) pins that version's encoding, not a decoded
+// assignment.
+func TestOldVersionRetainsNoModel(t *testing.T) {
+	h := largeHistory(t)
+	f := newContentStore()
+	f.set("job-big", h.wire())
+	s, notify := startContent(t, f)
+	sub := subscribe(t, s, "job-big")
+	for gen := uint64(2); gen <= 3; gen++ {
+		f.set("job-big", h.next(0.01))
+		notify("job-big", gen)
+		waitGen(t, sub, gen)
+	}
+	// A slow stream still holds generation 3 while two more are installed.
+	old := sub.Version()
+	for gen := uint64(4); gen <= 5; gen++ {
+		f.set("job-big", h.next(0.01))
+		notify("job-big", gen)
+		waitGen(t, sub, gen)
+	}
+	modelBytes := func() int64 {
+		before := heapInUse()
+		m, err := keyspace.FromProto(old.Wire())
+		if err != nil {
+			t.Fatal(err)
+		}
+		after := heapInUse()
+		runtime.KeepAlive(m)
+		return int64(after) - int64(before)
+	}()
+	held := heapInUse()
+	runtime.KeepAlive(old)
+	retained := int64(held) - int64(heapInUse()) // old is dead from here
+	runtime.KeepAlive(sub)
+	t.Logf("an old version pins %d bytes; a decoded model is %d", retained, modelBytes)
+	if retained > modelBytes*3/4 {
+		t.Errorf("an old Version held by a stream pins %d bytes: it retains a decoded model (%d bytes)", retained, modelBytes)
+	}
+}
+
+// startContent runs a distributor over f until the test ends.
+func startContent(t *testing.T, f *contentStore) (*service, func(string, uint64)) {
+	t.Helper()
+	svc, err := New(Deps{Store: f, Logger: testkit.DiscardLogger()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := svc.(*service)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- s.Run(ctx) }()
+	t.Cleanup(func() { cancel(); testkit.Receive(t, "Run exit", done, testkit.Within(wait)) })
+	return s, testkit.Receive(t, "listener registration", f.listen, testkit.Within(wait))
 }

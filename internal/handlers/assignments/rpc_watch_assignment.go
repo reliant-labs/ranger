@@ -71,6 +71,9 @@ func (s *Service) WatchAssignment(
 	if d := req.GetKnownDigest(); w.accept && len(d) == len(w.held.Digest) {
 		copy(w.held.Digest[:], d)
 		w.held.HasDigest = true
+		// The periodic resync counts the caller's deltas across streams,
+		// so a caller whose streams are recycled is still resynced.
+		w.sinceFull = int(min(req.GetDeltasSinceFull(), distributor.ResyncAfter))
 	}
 	var (
 		seen    bool   // a non-nil assignment has been looked at
@@ -123,12 +126,15 @@ type watch struct {
 	// anything else (a job it left) fails the next delta's base check and
 	// redials.
 	held distributor.Held
-	// sinceFull counts deltas sent since the last full assignment.
+	// sinceFull counts deltas the caller has received since its last full
+	// assignment: seeded from the request, then counted on this stream.
 	sinceFull int
 }
 
-// send brings the caller to v: deltas when it accepts them and v's plan has
-// some, a full assignment otherwise.
+// send brings the caller to v: nothing when it holds v already, deltas when
+// it accepts them and v's plan has some (all but the last marked
+// more_follows, so the caller installs only the end), a full assignment
+// otherwise.
 func (w *watch) send(ctx context.Context, v *distributor.Version) error {
 	a := v.Wire()
 	digest, hasDigest := v.Digest()
@@ -142,9 +148,15 @@ func (w *watch) send(ctx context.Context, v *distributor.Version) error {
 		return w.stream.Send(&pb.WatchAssignmentResponse{Event: &pb.WatchAssignmentResponse_Assignment{Assignment: a}})
 	}
 	plan := v.Plan(w.held, w.sinceFull)
-	if plan.Fallback == "" && len(plan.Deltas) > 0 {
-		for _, d := range plan.Deltas {
-			if err := w.stream.Send(&pb.WatchAssignmentResponse{Event: &pb.WatchAssignmentResponse_Delta{Delta: d}}); err != nil {
+	if plan.Fallback == "" && len(plan.Deltas) == 0 {
+		// It holds v already (after a restore it ignored, the history
+		// came back to what it holds).
+		return nil
+	}
+	if plan.Fallback == "" {
+		for i, d := range plan.Deltas {
+			resp := &pb.WatchAssignmentResponse{Event: &pb.WatchAssignmentResponse_Delta{Delta: d}, MoreFollows: i < len(plan.Deltas)-1}
+			if err := w.stream.Send(resp); err != nil {
 				return err
 			}
 		}

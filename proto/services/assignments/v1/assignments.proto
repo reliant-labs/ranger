@@ -75,6 +75,11 @@ message WatchAssignmentRequest {
   // the server can answer with deltas against it. Empty: the first
   // assignment sent is a full one.
   bytes known_digest = 5;
+  // With known_digest: how many deltas the caller has applied since the
+  // last full assignment it received, across streams. The server sends a
+  // full assignment at the latest every 64 deltas counting from this value,
+  // so the periodic resync also reaches callers whose streams are recycled.
+  uint32 deltas_since_full = 6;
 }
 
 message WatchAssignmentResponse {
@@ -93,6 +98,11 @@ message WatchAssignmentResponse {
   // presence is how a caller learns the server sends deltas; a caller sends
   // it back as known_digest when it redials.
   bytes assignment_digest = 4;
+  // With delta: more deltas follow at once that continue this one (a caller
+  // several generations behind is sent the path to the newest). The caller
+  // applies the whole path and verifies and installs only its end, so it
+  // sees one change, as with a full assignment.
+  bool more_follows = 5;
 }
 
 // Keepalive proves the stream is alive and says what the server holds.

@@ -75,11 +75,13 @@ message WatchAssignmentResponse {
     shared.v1.AssignmentDelta delta = 3;   // new
   }
   bytes assignment_digest = 4;             // new: with `assignment`, to callers that accept deltas
+  bool more_follows = 5;                   // new: with `delta`, more deltas of one path follow
 }
 message WatchAssignmentRequest {
   ...
   bool accept_deltas = 4;                  // new
   bytes known_digest = 5;                  // new
+  uint32 deltas_since_full = 6;            // new: for the resync, across streams
 }
 ```
 
@@ -201,6 +203,16 @@ digest makes "the result is exactly the server's assignment" a statement
 nobody has to argue about. The digest protects against bugs and mismatched
 bases; the server is trusted for content, as it is for full assignments.
 
+**Changing the encoding later.** A client that finds a full assignment's
+digest differs from its own turns deltas off for good (Decision 4), so a
+server must never start sending digests of another encoding to clients that
+did not ask for it: one server upgrade would silently turn deltas off across
+the fleet. A `v2` encoding therefore comes with a new request field (say
+`repeated uint32 digest_versions`, the encodings the client can compute); a
+server sends `v2` digests and `v2`-based deltas only to clients that list it
+and keeps sending `v1` to every other. `v1` is the implied version of a
+request that lists none.
+
 ### Decision 4: the client verifies, and on any doubt falls back to a full assignment
 
 The Go SDK's Watcher:
@@ -213,23 +225,43 @@ The Go SDK's Watcher:
    older server it spends no CPU on them. It computes the digest of the full
    assignment it decoded and compares: a mismatch means the two sides
    canonicalize differently (a future digest version, a bug), so it logs an
-   error, installs the assignment (it is a valid full one) and stops asking
-   for deltas for its lifetime.
+   error, installs the assignment (it is a valid full one), stops asking for
+   deltas for its lifetime and redials at once so the server stops computing
+   them for it. `Watcher.AcceptsDeltas` reports the state.
 3. **Applies** a delta only when it holds the base: same job id, generation
    `base_generation`, digest `base_digest`. `keyspace.ApplyDelta` checks every
-   count and index against the base and the delta's own columns (a hostile
-   or corrupt delta is an error, never a panic or an unbounded allocation —
-   fuzzed), validates the result like `FromProto` does, and compares its
-   digest with `digest`.
+   count and index against the base and the delta's own columns before
+   allocating anything for them, in 64-bit arithmetic so no wire value wraps
+   on a 32-bit platform (a hostile or corrupt delta is an error, never a
+   panic or an unbounded allocation — fuzzed, and tested under
+   `GOARCH=386` in CI), validates the result like `FromProto` does, and
+   compares its digest with `digest`.
+   A watcher several generations behind is sent a **path** of deltas, each
+   but the last marked `more_follows` on the response. It collects the path
+   and applies it with `keyspace.ApplyDeltaPath`: the first delta must start
+   at the held assignment, each later one must continue the one before (same
+   job, based on its generation and the digest it claims), and only the end
+   is digested and compared. That is sound because the end's digest covers the
+   whole assignment: an intermediate that is wrong either changes the end
+   (and the comparison fails) or is entirely replaced by a later delta (and
+   does not matter). The Watcher installs once, so hooks see one change.
+   Rejected: a `more_follows` field on `AssignmentDelta` — the deltas in the
+   distributor's chain are shared by every stream and immutable, while
+   whether one is followed is a property of one stream's send; the response
+   carries it.
 4. **Falls back**: on any failure — base mismatch, malformed delta, digest
    mismatch — it discards the delta, **keeps serving the assignment it holds**
    (fail static, unchanged), and redials _without_ `known_digest`, so the
-   server answers with a full assignment. Redials after a failed delta are
-   paced like the existing "stream is behind" redial. Three deltas in a row
-   that fail verification turn deltas off for the Watcher (an error is
-   logged): a server that keeps sending deltas the client cannot verify costs
-   one redial per generation at most, then nothing. A base mismatch does not
-   count: it has an innocent cause (Decision 7).
+   server answers with a full assignment. Redials after a rejected delta
+   back off by how many streams in a row ended so with nothing installed in
+   between. Three deltas in a row that fail verification turn deltas off for
+   the Watcher (an error is logged); so do three streams in a row ended by a
+   rejected delta of any kind — one never asked for, one against an
+   assignment the Watcher does not hold — with nothing installed in between,
+   so a server that keeps sending unusable deltas cannot keep the Watcher
+   redialing every few hundred milliseconds. A single base mismatch is not a
+   verification failure: it has an innocent cause (Decision 7), and the full
+   assignment its redial brings ends the streak.
 
 Nothing else changes for consumers: `OnApply` hooks, `Subscribe`, `Current`,
 `WaitGeneration`, the refusal to re-adopt a job it left, and the rule that a
@@ -249,10 +281,27 @@ publish) gets several small deltas instead of one large assignment.
 
 The chain is bounded twice: at most 8 deltas, and only as many as together
 stay within half the full assignment's encoded size — a path longer than that
-is never sent (Decision 6), so it is not kept. Memory per cached job is
-therefore at most half an assignment of deltas plus the decoded latest
-assignment (~2–3× the encoded size), and CPU is one decode, one digest and one
-diff per publish per replica, independent of the number of watchers.
+is never sent (Decision 6), so it is not kept.
+
+Memory: a `Version` (what streams hold and send) keeps the wire assignment,
+its digest and its chain, never a decoded assignment. Only the cache entry
+keeps the newest decoded assignment, to diff the next publish against. A
+decoded 150,000-range assignment is about 9.8 MB, 5.9× its 1.66 MB encoding
+(`TestVersionMemory`); a stream stuck sending an old version to a slow client
+pins that version's encoding and deltas, never a decoded one
+(`TestOldVersionRetainsNoModel`). Per cached job: one decoded assignment,
+plus at most half an assignment of deltas per version still referenced. CPU
+is one decode, one digest and one diff per publish per replica (~40 ms at
+150,000 ranges), independent of the number of watchers.
+
+The decode is eager: every publish of a cached job is decoded and diffed,
+whether or not a delta-accepting watcher is connected. Rejected: decoding only
+once such a watcher exists. Every Go SDK watcher accepts deltas by default,
+so a watched job almost always has one, and the saving is for jobs read only
+by `GetAssignment` or watched only by old clients. Lazy decoding would add a
+state — a version without a digest — that either puts the first deltas one
+generation late or a ~40 ms decode in the subscribe path, for a cost that is
+bounded per publish and has an off switch (`ranger.disable_watch_deltas`).
 
 Every replica builds its own chain, but digests are derived from content
 alone, so the chains of two replicas that installed the same generations
@@ -290,7 +339,7 @@ reason:
 | `no_base`      | the watcher holds nothing, sent no `known_digest`, or holds another job                             |
 | `base_unknown` | its digest is not in the chain (too old, restored history, a replica that skipped that generation)  |
 | `too_large`    | the deltas from its base add up to more than half the full assignment                               |
-| `resync`       | it has received 64 deltas in a row on this stream                                                   |
+| `resync`       | it has received 64 deltas since its last full assignment, across streams (`deltas_since_full`)      |
 | `unavailable`  | deltas are off on the server (`ranger.disable_watch_deltas`) or the assignment could not be decoded |
 
 **Half** because past that the saving no longer pays for a second code path
@@ -300,7 +349,11 @@ well. **Resync every 64**: every delta is verified by a digest covering the
 whole model, so a resync is not needed for correctness of anything the digest
 covers; it bounds the damage of a future field that both the delta and the
 digest forgot (the field test of Decision 3 guards that too), at ~1.5% of
-full-assignment bandwidth.
+full-assignment bandwidth. The count is the client's: it reports the deltas
+it applied since its last full assignment when it redials
+(`deltas_since_full`), so a client whose streams are recycled (proxy
+timeouts, replica drains) more often than every 64 generations is still
+resynced. A watcher that already holds the version to send is sent nothing.
 
 Old clients (no `accept_deltas`) get exactly what they got before: full
 assignments, no digest, no new events.

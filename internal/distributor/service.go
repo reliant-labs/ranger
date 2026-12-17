@@ -45,6 +45,7 @@ import (
 	"github.com/reliant-labs/ranger/internal/config"
 	"github.com/reliant-labs/ranger/internal/metrics"
 	"github.com/reliant-labs/ranger/internal/store"
+	"github.com/reliant-labs/ranger/pkg/keyspace"
 )
 
 // Defaults for a RangerConfig whose field is unset.
@@ -111,6 +112,11 @@ type entry struct {
 	// when the job had published nothing then.
 	loaded bool
 	latest *Version
+	// model is latest decoded (nil when deltas are off or it did not
+	// decode): what the next publish's delta is computed from. Only the
+	// entry holds it, so a Version still being sent to a slow watcher
+	// never pins a decoded assignment.
+	model *keyspace.Assignment
 	// stale is set when a refresh found a load already in flight: that load
 	// may have read the store before the publish being refreshed for, so its
 	// holder reads once more before releasing the slot.
@@ -448,13 +454,14 @@ func (s *service) loadOnce(ctx context.Context, e *entry) error {
 	// Build the version (decode, digest, delta) outside s.mu: e's load slot,
 	// held by the caller, already keeps prev from changing under us.
 	s.mu.Lock()
-	prev := e.latest
+	prev, prevModel := e.latest, e.model
 	s.mu.Unlock()
 	if sameAssignment(prev.Wire(), a) {
-		s.install(e, prev)
+		s.install(e, prev, prevModel)
 		return nil
 	}
-	s.install(e, newVersion(prev, a, s.deltas))
+	v, m := newVersion(prev, prevModel, a, s.deltas)
+	s.install(e, v, m)
 	return nil
 }
 
@@ -537,17 +544,18 @@ func (s *service) dropDeleted(jobID string) {
 	}
 }
 
-// install makes v (nil: no assignment) the cached version of e and offers it
-// to every subscriber, unless it is the one already cached. It installs any
-// other generation, lower included: the store is the authority.
-func (s *service) install(e *entry, v *Version) {
+// install makes v (nil: no assignment), decoded as m, the cached version of
+// e and offers it to every subscriber, unless it is the one already cached.
+// It installs any other generation, lower included: the store is the
+// authority.
+func (s *service) install(e *entry, v *Version, m *keyspace.Assignment) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	e.loaded = true
 	if sameAssignment(e.latest.Wire(), v.Wire()) {
 		return
 	}
-	e.latest = v
+	e.latest, e.model = v, m
 	for sub := range e.subs {
 		sub.offer(v)
 	}

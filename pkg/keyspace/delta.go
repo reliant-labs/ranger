@@ -163,6 +163,10 @@ func addRanges(tbl *sharedv1.RangeTable, target *Assignment, from, to int, first
 	return nil
 }
 
+// MaxDeltaPath bounds how many deltas ApplyDeltaPath applies in one go: a
+// server keeps far fewer (the distributor's chain holds 8).
+const MaxDeltaPath = 64
+
 // ApplyDelta builds the assignment d describes from base, whose digest the
 // caller holds as baseDigest. It refuses (ErrDeltaBase) a delta computed
 // against anything else — another job, generation or digest — and every
@@ -173,59 +177,117 @@ func addRanges(tbl *sharedv1.RangeTable, target *Assignment, from, to int, first
 // returned with that digest. Unchanged ranges share their replica slices with
 // base, which, like every published Assignment, must not be modified.
 func ApplyDelta(base *Assignment, baseDigest Digest, d *sharedv1.AssignmentDelta) (*Assignment, Digest, error) {
+	return ApplyDeltaPath(base, baseDigest, []*sharedv1.AssignmentDelta{d})
+}
+
+// ApplyDeltaPath applies deltas in order, each to the result of the one
+// before, and verifies only the end: it is ApplyDelta for a watcher several
+// generations behind, which installs one assignment instead of each one in
+// between. The first delta must be computed against base (ErrDeltaBase
+// otherwise); each later one must continue the one before it — same job,
+// based on its generation and on the digest it claims (ErrInvalid
+// otherwise). The intermediate results are not digested, so a delta that
+// lies about its digest can only make the path fail: the end is checked
+// against the last delta's digest, which covers the whole assignment, so
+// whatever is returned is exactly the assignment that digest names.
+func ApplyDeltaPath(base *Assignment, baseDigest Digest, path []*sharedv1.AssignmentDelta) (*Assignment, Digest, error) {
 	var zero Digest
 	switch {
-	case d == nil:
-		return nil, zero, fmt.Errorf("%w: nil delta", ErrInvalid)
+	case len(path) == 0 || len(path) > MaxDeltaPath:
+		return nil, zero, fmt.Errorf("%w: a path of %d deltas", ErrInvalid, len(path))
 	case base == nil:
 		return nil, zero, fmt.Errorf("%w: no base assignment", ErrDeltaBase)
-	case d.GetJobId() != base.JobID || d.GetBaseGeneration() != base.Generation || !bytes.Equal(d.GetBaseDigest(), baseDigest[:]):
-		return nil, zero, fmt.Errorf("%w: delta is from job %q generation %d, held job %q generation %d", ErrDeltaBase,
-			d.GetJobId(), d.GetBaseGeneration(), base.JobID, base.Generation)
-	case d.GetGeneration() <= base.Generation:
-		return nil, zero, fmt.Errorf("%w: delta to generation %d does not advance %d", ErrInvalid, d.GetGeneration(), base.Generation)
-	case len(d.GetDigest()) != len(zero):
-		return nil, zero, fmt.Errorf("%w: delta digest of %d bytes", ErrInvalid, len(d.GetDigest()))
+	}
+	cur, curDigest := base, baseDigest[:]
+	for i, d := range path {
+		switch {
+		case d == nil:
+			return nil, zero, fmt.Errorf("%w: nil delta", ErrInvalid)
+		case d.GetJobId() != cur.JobID || d.GetBaseGeneration() != cur.Generation || !bytes.Equal(d.GetBaseDigest(), curDigest):
+			err := ErrDeltaBase
+			if i > 0 {
+				// The server's own path does not hold together.
+				err = ErrInvalid
+			}
+			return nil, zero, fmt.Errorf("%w: delta %d is from job %q generation %d, held job %q generation %d", err,
+				i, d.GetJobId(), d.GetBaseGeneration(), cur.JobID, cur.Generation)
+		case len(d.GetDigest()) != len(zero):
+			return nil, zero, fmt.Errorf("%w: delta digest of %d bytes", ErrInvalid, len(d.GetDigest()))
+		}
+		next, err := buildFromDelta(cur, d)
+		if err != nil {
+			return nil, zero, err
+		}
+		cur, curDigest = next, d.GetDigest()
+	}
+	got := cur.Digest()
+	if !bytes.Equal(got[:], curDigest) {
+		return nil, zero, fmt.Errorf("%w (generation %d)", ErrDeltaDigest, cur.Generation)
+	}
+	return cur, got, nil
+}
+
+// buildFromDelta builds the assignment d describes from base without
+// checking that d was computed against base or that the result has d's
+// digest (ApplyDeltaPath does both). It never returns an invalid assignment:
+// the added ranges are validated as they are built, a kept range may not name
+// a task d removes, and a change of Leased (which changes what states are
+// valid) validates everything.
+func buildFromDelta(base *Assignment, d *sharedv1.AssignmentDelta) (*Assignment, error) {
+	if d.GetGeneration() <= base.Generation {
+		return nil, fmt.Errorf("%w: delta to generation %d does not advance %d", ErrInvalid, d.GetGeneration(), base.Generation)
 	}
 	tasks, ids, err := applyTaskEdits(base.Tasks, d)
 	if err != nil {
-		return nil, zero, err
+		return nil, err
 	}
 	leased := d.GetLeased()
 	ranges, err := applyRangeEdits(base.Ranges, d.GetRangeEdits(), ids, tasks, d.GetGeneration(), leased)
 	if err != nil {
-		return nil, zero, err
+		return nil, err
 	}
 	a := &Assignment{
 		JobID:       d.GetJobId(),
 		Namespace:   d.GetJob().GetNamespace(),
 		JobName:     d.GetJob().GetName(),
 		Generation:  d.GetGeneration(),
-		Leased:      d.GetLeased(),
+		Leased:      leased,
 		PublishID:   d.GetPublishId(),
 		MinReplicas: int(d.GetMinReplicas()),
 		Tasks:       tasks,
 		Ranges:      ranges,
 		Stats:       statsFromProto(d.GetStats()),
 	}
-	// The added ranges were validated as they were built, and the kept ones
-	// were valid in base, in the same order: what is left to check is that
-	// no kept range names a task the delta removed, which the digest's pass
-	// does. Only a change of Leased (which changes what states are valid)
-	// needs the whole Validate.
 	if leased != base.Leased {
 		if err := a.Validate(); err != nil {
-			return nil, zero, err
+			return nil, err
+		}
+		return a, nil
+	}
+	if len(d.GetRemovedTaskIds()) > 0 {
+		if err := noRemovedTasks(a.Ranges, tasks); err != nil {
+			return nil, err
 		}
 	}
-	got, err := a.digest(true)
-	if err != nil {
-		return nil, zero, err
+	return a, nil
+}
+
+// noRemovedTasks checks that every replica names a task of tasks. Kept ranges
+// were valid in the base, so it only needs running when tasks were removed.
+func noRemovedTasks(ranges []RangeAssignment, tasks map[TaskID]Task) error {
+	var prev TaskID
+	for i, r := range ranges {
+		for _, rep := range r.Replicas {
+			if rep.Task == prev {
+				continue
+			}
+			if _, ok := tasks[rep.Task]; !ok {
+				return fmt.Errorf("%w: range %d names task %q, which the delta removed", ErrInvalid, i, rep.Task)
+			}
+			prev = rep.Task
+		}
 	}
-	if !bytes.Equal(got[:], d.GetDigest()) {
-		return nil, zero, fmt.Errorf("%w (generation %d)", ErrDeltaDigest, a.Generation)
-	}
-	return a, got, nil
+	return nil
 }
 
 // applyTaskEdits returns base's task table with d's removals and upserts,
@@ -261,6 +323,41 @@ func applyTaskEdits(base map[TaskID]Task, d *sharedv1.AssignmentDelta) (map[Task
 	return tasks, sortedTaskIDs(tasks), nil
 }
 
+// checkEditShape checks the edits' counts against base and the added-range
+// table before anything is allocated, in uint64 so that no wire value can
+// wrap a comparison (an int is 32 bits on some platforms): the result's
+// range count, and that the replica counts are each between 1 and the
+// number of tasks and add up to exactly the replica columns' length.
+func checkEditShape(nbase int, keep, remove, add, counts []uint32, nreps, ntasks int) (size int, err error) {
+	n := uint64(len(counts))
+	var used, added uint64
+	total := uint64(nbase)
+	for i := range keep {
+		k, r, a := uint64(keep[i]), uint64(remove[i]), uint64(add[i])
+		if r == 0 || a == 0 || k > uint64(nbase)-used || r > uint64(nbase)-used-k || a > n-added {
+			return 0, fmt.Errorf("%w: edit %d (keep %d, remove %d, add %d) does not fit %d base and %d added ranges", ErrInvalid, i, k, r, a, nbase, n)
+		}
+		used, added, total = used+k+r, added+a, total-r+a
+	}
+	if added != n {
+		return 0, fmt.Errorf("%w: edits add %d ranges but the table has %d", ErrInvalid, added, n)
+	}
+	if total > MaxWireRanges {
+		return 0, fmt.Errorf("%w: %d ranges exceeds the limit of %d", ErrInvalid, total, MaxWireRanges)
+	}
+	var sum uint64
+	for k, c := range counts {
+		if c == 0 || uint64(c) > uint64(ntasks) {
+			return 0, fmt.Errorf("%w: added range %d has %d replicas, of %d tasks", ErrInvalid, k, c, ntasks)
+		}
+		sum += uint64(c)
+	}
+	if sum != uint64(nreps) {
+		return 0, fmt.Errorf("%w: added ranges claim %d replicas but the table has %d", ErrInvalid, sum, nreps)
+	}
+	return int(total), nil
+}
+
 // applyRangeEdits builds the target's ranges from base's and the edits,
 // validating each added range like Validate does (tasks is the target's
 // table).
@@ -285,21 +382,12 @@ func applyRangeEdits(base []RangeAssignment, e *sharedv1.RangeEdits, ids []TaskI
 	case !leased && len(states) != 0:
 		return nil, fmt.Errorf("%w: replica states in a delta that is not leased", ErrInvalid)
 	}
-	// The result's size, checked before allocating it: every count is
-	// bounded by base or by the delta's own columns.
-	size, used, added := len(base), 0, 0
-	for i := range keep {
-		k, r, a := int(keep[i]), int(remove[i]), int(add[i])
-		if r == 0 || a == 0 || k > len(base)-used || r > len(base)-used-k || a > n-added {
-			return nil, fmt.Errorf("%w: edit %d (keep %d, remove %d, add %d) does not fit %d base and %d added ranges", ErrInvalid, i, k, r, a, len(base), n)
-		}
-		used, added, size = used+k+r, added+a, size-r+a
-	}
-	if added != n {
-		return nil, fmt.Errorf("%w: edits add %d ranges but the table has %d", ErrInvalid, added, n)
-	}
-	if size > MaxWireRanges {
-		return nil, fmt.Errorf("%w: %d ranges exceeds the limit of %d", ErrInvalid, size, MaxWireRanges)
+	// Every count is checked before anything is allocated, so the
+	// allocations below are bounded by base and by the replica columns
+	// the delta actually carries, never by a count it merely claims.
+	size, err := checkEditShape(len(base), keep, remove, add, counts, len(reps), len(ids))
+	if err != nil {
+		return nil, err
 	}
 
 	out := make([]RangeAssignment, 0, size)
@@ -324,14 +412,12 @@ func applyRangeEdits(base []RangeAssignment, e *sharedv1.RangeEdits, ids []TaskI
 				}
 				start += starts[k]
 			}
+			// The counts add up to len(reps) (checkEditShape).
 			cnt := int(counts[k])
-			if cnt > len(reps)-ri {
-				return nil, fmt.Errorf("%w: added range %d claims %d replicas, only %d remain", ErrInvalid, k, cnt, len(reps)-ri)
-			}
 			rs := backing[ri : ri+cnt : ri+cnt]
 			for x := range rs {
 				ti, age := reps[ri], since[ri]
-				if int(ti) >= len(ids) {
+				if uint64(ti) >= uint64(len(ids)) {
 					return nil, fmt.Errorf("%w: added range %d replica %d task index %d out of range", ErrInvalid, k, x, ti)
 				}
 				if age > gen {
@@ -347,9 +433,6 @@ func applyRangeEdits(base []RangeAssignment, e *sharedv1.RangeEdits, ids []TaskI
 				}
 				ri++
 			}
-			if cnt == 0 {
-				return nil, fmt.Errorf("%w: added range %d has no replicas", ErrInvalid, k)
-			}
 			if err := checkReplicas(len(out), rs, tasks); err != nil {
 				return nil, err
 			}
@@ -360,9 +443,6 @@ func applyRangeEdits(base []RangeAssignment, e *sharedv1.RangeEdits, ids []TaskI
 		}
 	}
 	out = append(out, base[bi:]...)
-	if ri != len(reps) {
-		return nil, fmt.Errorf("%w: %d replica entries but added ranges claim %d", ErrInvalid, len(reps), ri)
-	}
 	return out, nil
 }
 
