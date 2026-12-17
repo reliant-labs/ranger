@@ -261,7 +261,7 @@ Retain`) and revokes its keys; an existing job is never taken over without
 
 - Zone-aware placement of hot-range replicas
 - Envoy: key extraction from JSON request bodies; a WASM/native router once a second hash implementation exists
-- ~~Routing and Rangelet SDKs in other languages~~: via `ranger adapter` and generated stubs ([docs/adapter.md](docs/adapter.md)); more thin clients (TypeScript, Java) and the Python client on PyPI next
+- ~~Routing and Rangelet SDKs in other languages~~: via `ranger adapter` and generated stubs ([docs/adapter.md](docs/adapter.md)); the Python client is on PyPI as `ranger-adapter`; more thin clients (TypeScript, Java) next
 - Delta-encoded watch streams and hierarchical distributors for very large fan-out
 - Hosted, multi-tenant Ranger (namespaces are already in the schema)
 
