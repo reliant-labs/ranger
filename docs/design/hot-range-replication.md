@@ -435,5 +435,36 @@ Through the real control plane (`TestHotRangeReplication`, 6 tasks, a key
 taking 40% of 20,000 requests/s): the key's range reaches 3 replicas in the
 first rebalance and requests spread over all three; imbalance falls from 2.6
 to 1.15–1.19 and holds; one round after the key cools, no range is
-replicated. A LEASED job does the same once its bootstrap leases are active,
-and no more than 3 tasks ever own the key at once.
+replicated.
+
+In a LEASED job the same holds once the job has ACTIVE leases (the test
+starts its clock at the first ACTIVE owner of the key; before that the
+bootstrap quarantine keeps every replica PENDING for about one lease): 3
+replicas serving the key within 2–3 rounds, no range replicated 1–3 rounds
+after it cools, and never more than 3 tasks owning the key at any 10 ms
+tick, in every run since the replicate step: 25 of 25, 10 in a row and 15
+three at a time on 2 CPUs each. Before it, 2 of 3 runs failed in review:
+
+- One stalled at 2 replicas with nothing in flight: the phase-4 trap the
+  replicate step removes (Decision 2). Reproduced on the old balancer in 1
+  of 12 runs, never after.
+- One froze after cooling, its generation unchanged for 30 rounds with the
+  key still on 3 replicas. Not reproduced in 49 LEASED runs (on the old and
+  the new balancer, with and without the lease wait, 15 of them three at a
+  time on 2 CPUs each). `PinInFlight` can hold a range at its replicas only
+  while one of them is in flight or one of its tasks has a `REVOKING`
+  replica, and each such replica leaves when its task acknowledges the fence
+  or its fence snapshot (taken when the fence rose; heartbeats do not move
+  it) passes the lease gap, which the leader re-checks by timer. A 30-round
+  freeze therefore needs a release that never comes, not a pin. The one
+  mechanism found that does that is a leader that keeps re-entering its
+  post-takeover quarantine, in which it trusts no release fact for one lease:
+  repeated losses of its 2 s job lease on a starved machine would do it, and
+  the review's log carries no assigner output to tell. Pinning was left
+  unchanged: relaxing it re-fences a task that is already releasing, which is
+  what design fix 17a prevents. The test now names
+  every replica that is not `ACTIVE`, and the hot range's states, when it
+  fails, so a recurrence says what it waits on. It also used to count a
+  replica moving between tasks twice (`REVOKING` and `PENDING`), which made
+  one run report 5 replicas with `max_replicas` 3; it counts only those that
+  are not `REVOKING` now.

@@ -302,7 +302,10 @@ than any task can hold, and removes the replicas once they cool
 - **Asymmetric.** A continuous hot spot that splitting can fix ends with no
   replicated range; v0.6.0's phase 4 replicated any range it found convenient
   and never took a replica back, leaving thousands. Every `/r1` row of the
-  matrix is unchanged, number for number.
+  matrix is unchanged, number for number. Heavier skews replicate every key
+  hotter than a task's fair share and nothing else: 7 ranges for Zipf 1.0
+  at 100 tasks, 11 for Zipf 1.2 and 1.5, 44 for Zipf 0.8 at 1,000 tasks
+  (where the fair share is 0.1%).
 - **Isolating a key.** Phase 5 keeps halving the hot key's range (11 times a
   round here) until it is one key wide; the cold pieces inherit its replicas
   and lose them the next round. In `hotkey-30/t100/r8` that is 4 rounds with up
