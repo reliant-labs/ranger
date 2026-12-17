@@ -148,20 +148,19 @@ func (w *watch) send(ctx context.Context, v *distributor.Version) error {
 		return w.stream.Send(&pb.WatchAssignmentResponse{Event: &pb.WatchAssignmentResponse_Assignment{Assignment: a}})
 	}
 	plan := v.Plan(w.held, w.sinceFull)
-	if plan.Fallback == "" && len(plan.Deltas) == 0 {
-		// It holds v already (after a restore it ignored, the history
-		// came back to what it holds).
-		return nil
-	}
 	if plan.Fallback == "" {
+		// An empty plan: it holds v already (after a restore it ignored,
+		// the history came back to what it holds), and is sent nothing.
 		for i, d := range plan.Deltas {
 			resp := &pb.WatchAssignmentResponse{Event: &pb.WatchAssignmentResponse_Delta{Delta: d}, MoreFollows: i < len(plan.Deltas)-1}
 			if err := w.stream.Send(resp); err != nil {
 				return err
 			}
 		}
-		w.sinceFull += len(plan.Deltas)
-		metrics.RecordWatchDelta(ctx, plan.Bytes, v.Size())
+		if len(plan.Deltas) > 0 {
+			w.sinceFull += len(plan.Deltas)
+			metrics.RecordWatchDelta(ctx, plan.Bytes, v.Size())
+		}
 		return nil
 	}
 	if plan.Fallback != "" {

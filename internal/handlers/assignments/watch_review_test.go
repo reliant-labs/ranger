@@ -7,6 +7,7 @@ import (
 	"context"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -168,9 +169,10 @@ func TestWatchAssignment_ResyncAcrossStreams(t *testing.T) {
 // gate holds new requests while closed, so a test can keep a watcher from
 // redialing until the server has moved on.
 type gate struct {
-	base http.RoundTripper
-	mu   sync.Mutex
-	open chan struct{}
+	base  http.RoundTripper
+	mu    sync.Mutex
+	open  chan struct{}
+	dials atomic.Int32
 }
 
 func newGate() *gate {
@@ -188,6 +190,7 @@ func (g *gate) RoundTrip(r *http.Request) (*http.Response, error) {
 	case <-r.Context().Done():
 		return nil, r.Context().Err()
 	}
+	g.dials.Add(1)
 	return g.base.RoundTrip(r)
 }
 
@@ -262,5 +265,10 @@ func TestWatchAssignment_SDKBehindInstallsOnce(t *testing.T) {
 	defer mu.Unlock()
 	if len(changes) != 1 || changes[0] != (change{1, 4}) {
 		t.Errorf("hooks saw %v, want one change 1 -> 4", changes)
+	}
+	// By the path of deltas, not by refusing it and fetching the whole
+	// assignment on another dial.
+	if n := g.dials.Load(); n != 2 {
+		t.Errorf("%d dials, want 2 (the first and the one after the stream was lost)", n)
 	}
 }

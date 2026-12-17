@@ -701,6 +701,38 @@ func untouched(t *testing.T, path []*sharedv1.AssignmentDelta, final *Assignment
 	return ""
 }
 
+// TestBuildFromDeltaValidates: the unverified build never returns an invalid
+// assignment, even for deltas only the final digest check would otherwise
+// catch: a kept range naming a task the delta removes, a replica naming a
+// task twice, a change of Leased with states that do not fit.
+func TestBuildFromDeltaValidates(t *testing.T) {
+	base := asg(10, []uint64{0, 100, 200}, [][]TaskID{own("a"), own("b"), own("a")})
+	base.JobID = "j"
+	next := base.Clone()
+	next.Generation = 11
+	next.Ranges[1].Replicas = []Replica{{Task: "a", Since: 11}}
+	good := mustDelta(t, base, next)
+	for name, mutate := range map[string]func(d *sharedv1.AssignmentDelta){
+		"kept range names a removed task": func(d *sharedv1.AssignmentDelta) { d.RemovedTaskIds = []string{"a"} },
+		"task twice in a range": func(d *sharedv1.AssignmentDelta) {
+			tbl := d.RangeEdits.Ranges
+			tbl.ReplicaCounts[0] = 2
+			tbl.ReplicaTasks = append(tbl.ReplicaTasks, tbl.ReplicaTasks[0])
+			tbl.ReplicaSince = append(tbl.ReplicaSince, 0)
+		},
+		"leased without leased states": func(d *sharedv1.AssignmentDelta) {
+			d.Leased = true
+			d.RangeEdits.Ranges.ReplicaStates = []sharedv1.ReplicaState{sharedv1.ReplicaState_REPLICA_STATE_REVOKING}
+		},
+	} {
+		d := proto.Clone(good).(*sharedv1.AssignmentDelta)
+		mutate(d)
+		if a, err := buildFromDelta(base, d); !errors.Is(err, ErrInvalid) {
+			t.Errorf("%s: built %v, err %v; want ErrInvalid", name, a != nil, err)
+		}
+	}
+}
+
 // fuzzSeeds are real deltas from base, with correct digests, so the fuzzers
 // start from inputs that apply.
 func fuzzSeeds(f *testing.F, base *Assignment) {
