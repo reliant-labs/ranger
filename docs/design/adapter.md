@@ -73,13 +73,13 @@ service (each service's `GetStatus` answers for its own role).
 
 `RouterService`:
 
-| RPC               | What                                                                                                                               |
-| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| `Route`           | key → chosen replica (task id, address), every routable replica, generation, slice key. UNAVAILABLE before the first assignment.   |
-| `RouteBatch`      | ≤ 10,000 keys per call, answered in order.                                                                                         |
-| `WatchAssignment` | server stream of the routing table (or generation-only summaries): the current one at once, then the newest after every change.    |
-| `RecordLoad`      | batched load samples for the `router` load source (needs `--report-load` and a `proxy` key).                                       |
-| `GetStatus`       | ready, job, job id, generation, leased, prehashed, picker; `wait_ready` blocks (bounded by the deadline) for the first assignment. |
+| RPC               | What                                                                                                                                           |
+| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Route`           | key → chosen replica (task id, address), every routable replica, generation, slice key. UNAVAILABLE before the first assignment.               |
+| `RouteBatch`      | ≤ 10,000 keys per call, answered in order.                                                                                                     |
+| `WatchAssignment` | server stream of the routing table (or generation-only summaries): the current one at once, then the newest after every change.                |
+| `RecordLoad`      | batched load samples for the `router` load source (needs `--report-load` and a `proxy` key).                                                   |
+| `GetStatus`       | ready, job, job id, generation, leased, prehashed, picker, hot picker; `wait_ready` blocks (bounded by the deadline) for the first assignment. |
 
 `RangeletService`:
 
@@ -342,6 +342,16 @@ slice_key)` as an unsigned 64-bit integer, the earliest on a tie, where
 
    With `--picker random` any replica will do (uniformly at random is the
    Go SDK's default).
+
+5. **Hot ranges.** Before step 4, the range is _load-replicated_ when
+   `RoutingTable.min_replicas > 0` and the range lists more than
+   `min_replicas` replicas (`routing.LoadReplicated`; `min_replicas` 0 is
+   "unknown", so never). Such a range is picked with `--hot-picker`
+   (`random`, the default, or `rendezvous`, scored exactly as above) instead
+   of `--picker`. The reasoning is
+   [hot-range-replication.md, Decision 6](hot-range-replication.md#decision-6-routers-spread-load-replicated-ranges-uniformly);
+   `GetStatus` reports `hot_picker`, and the conformance vectors mark each
+   case's `load_replicated`.
 
 **Why rendezvous is the adapter's default** although the Go Router's default
 is uniformly random: it is deterministic, so a client routing locally from

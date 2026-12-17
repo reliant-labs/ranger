@@ -82,6 +82,7 @@ class RouterClient:
         return RouterStatus(
             s.ready, s.job, s.job_id, s.generation, s.leased, s.prehashed,
             s.reporting_load, s.picker, s.adapter_incarnation,
+            s.hot_picker,
         )
 
     def wait_ready(self, timeout: Optional[float] = 30.0) -> RouterStatus:

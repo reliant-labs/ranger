@@ -84,9 +84,9 @@ func TestPrometheusDistribution(t *testing.T) {
 			tasks: liveTasks("a", "b"),
 			prev:  testAssignment(),
 			want: []keyspace.RangeLoad{
-				{Range: r(0, quarter), Load: 10},
-				{Range: r(quarter, 2*quarter), Load: 8},
-				{Range: r(2*quarter, keyspace.Size), Load: 20},
+				{Range: r(0, quarter), Load: 10, Task: "a"},
+				{Range: r(quarter, 2*quarter), Load: 8, Task: "b"},
+				{Range: r(2*quarter, keyspace.Size), Load: 20, Task: "a"},
 			},
 		},
 		{
@@ -95,7 +95,7 @@ func TestPrometheusDistribution(t *testing.T) {
 			body:   vector(sample("instance", "b", "4"), sample("pod", "a", "99")),
 			tasks:  liveTasks("a", "b"),
 			prev:   testAssignment(),
-			want:   []keyspace.RangeLoad{{Range: r(quarter, 2*quarter), Load: 4}},
+			want:   []keyspace.RangeLoad{{Range: r(quarter, 2*quarter), Load: 4, Task: "b"}},
 		},
 		{
 			name:  "unknown and non-live tasks are ignored",
@@ -103,8 +103,8 @@ func TestPrometheusDistribution(t *testing.T) {
 			tasks: liveTasks("a"),
 			prev:  testAssignment(),
 			want: []keyspace.RangeLoad{
-				{Range: r(0, quarter), Load: 2},
-				{Range: r(2*quarter, keyspace.Size), Load: 4},
+				{Range: r(0, quarter), Load: 2, Task: "a"},
+				{Range: r(2*quarter, keyspace.Size), Load: 4, Task: "a"},
 			},
 		},
 		{
@@ -112,7 +112,7 @@ func TestPrometheusDistribution(t *testing.T) {
 			body:  vector(sample("pod", "a", "6"), sample("pod", "b", "7")),
 			tasks: liveTasks("b"),
 			prev:  testAssignment(),
-			want:  []keyspace.RangeLoad{{Range: r(quarter, 2*quarter), Load: 7}},
+			want:  []keyspace.RangeLoad{{Range: r(quarter, 2*quarter), Load: 7, Task: "b"}},
 		},
 		{
 			name: "NaN, Inf, negative and malformed values are ignored; duplicates sum",
@@ -123,7 +123,7 @@ func TestPrometheusDistribution(t *testing.T) {
 			),
 			tasks: liveTasks("a", "b"),
 			prev:  testAssignment(),
-			want:  []keyspace.RangeLoad{{Range: r(quarter, 2*quarter), Load: 3.5}},
+			want:  []keyspace.RangeLoad{{Range: r(quarter, 2*quarter), Load: 3.5, Task: "b"}},
 		},
 		{
 			name:  "no series",
@@ -144,9 +144,9 @@ func TestPrometheusDistribution(t *testing.T) {
 			},
 			// a holds both ranges (half each): 5+5. b holds only the first: 6.
 			want: []keyspace.RangeLoad{
-				{Range: r(0, 2*quarter), Load: 5},
-				{Range: r(0, 2*quarter), Load: 6},
-				{Range: r(2*quarter, keyspace.Size), Load: 5},
+				{Range: r(0, 2*quarter), Load: 5, Task: "a"},
+				{Range: r(0, 2*quarter), Load: 6, Task: "b"},
+				{Range: r(2*quarter, keyspace.Size), Load: 5, Task: "a"},
 			},
 		},
 	}

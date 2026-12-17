@@ -1,6 +1,7 @@
 package extproc
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -18,6 +20,9 @@ import (
 	corev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 	extprocfilterv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/ext_proc/v3"
 	extprocv3 "github.com/envoyproxy/go-control-plane/envoy/service/ext_proc/v3"
+	"go.opentelemetry.io/otel"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
@@ -906,5 +911,143 @@ func TestReadyWaitsForFirstResolve(t *testing.T) {
 	}
 	if d := srv.proc.decide("", hdrs(":path", "/kv/k1"), nil, caller{}, false); d.dest != "10.9.0.1:9000" {
 		t.Fatalf("first decision after ready = %+v, want the resolved address", d)
+	}
+}
+
+// destinationsFor sends n requests for one key through the server and returns
+// how often each destination was chosen.
+func destinationsFor(t *testing.T, h *harness, n int) map[string]int {
+	t.Helper()
+	ctx := testCtx(t)
+	got := map[string]int{}
+	for range n {
+		st, err := h.client.Process(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := st.Send(headersReq(":path", "/kv/hot-key")); err != nil {
+			t.Fatal(err)
+		}
+		resp, err := st.Recv()
+		if err != nil {
+			t.Fatal(err)
+		}
+		got[destOf(resp)]++
+		_ = st.CloseSend()
+	}
+	return got
+}
+
+// A load-replicated range's requests for one key spread over its replicas by
+// default and stay on one with hot_picker: rendezvous; a range at the job's
+// min_replicas (or of an assignment that carries none) keeps the key on one
+// replica either way.
+func TestHotPicker(t *testing.T) {
+	read := hotRoutesReader(t)
+	const jobs = `
+jobs: [{name: test/job%s}]
+routes:
+  - name: kv
+    job: test/job
+    match: {path_prefix: /kv/}
+    key: [{path_segment: 1}]
+`
+	for _, tc := range []struct {
+		name   string
+		cfg    string
+		min    int
+		spread bool
+		hot    bool // counted by ranger_extproc_hot_routes: the range is load-replicated
+	}{
+		{"default hot picker spreads", "", 1, true, true},
+		{"explicit random spreads", ", hot_picker: random", 1, true, true},
+		{"rendezvous keeps affinity", ", hot_picker: rendezvous", 1, false, true},
+		{"at min_replicas", "", 2, false, false},
+		{"min_replicas unknown", "", 0, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarnessWith(t, fmt.Sprintf(jobs, tc.cfg))
+			a := ipAssignment(1, "10.0.0.1:80")
+			a.Ranges[0].Replicas = append(a.Ranges[0].Replicas, keyspace.Replica{Task: "b", Since: 1})
+			a.Tasks["b"] = keyspace.Task{ID: "b", Address: "10.0.0.2:80"}
+			a.MinReplicas = tc.min
+			h.fake.Publish(a)
+			h.waitReady(t)
+			before := read()
+			got := destinationsFor(t, h, 200)
+			if hot, want := read()-before, int64(0); tc.hot {
+				if want = 200; hot != want {
+					t.Errorf("ranger_extproc_hot_routes{job=test/job} rose by %d, want %d", hot, want)
+				}
+			} else if hot != want {
+				t.Errorf("ranger_extproc_hot_routes{job=test/job} rose by %d, want 0 for a range that is not load-replicated", hot)
+			}
+			if tc.spread && (len(got) != 2 || got["10.0.0.1:80"] < 60 || got["10.0.0.2:80"] < 60) {
+				t.Errorf("hot key destinations %v, want both replicas near half each", got)
+			}
+			if !tc.spread && len(got) != 1 {
+				t.Errorf("hot key destinations %v, want one replica", got)
+			}
+		})
+	}
+}
+
+// hotRoutesReader installs (once per process) a reader on the global meter
+// provider, which the metrics package's instruments delegate to, and returns
+// a func reading the sum of ranger_extproc_hot_routes{job="test/job"}.
+func hotRoutesReader(t *testing.T) func() int64 {
+	t.Helper()
+	extprocMetricsOnce.Do(func() {
+		extprocReader = sdkmetric.NewManualReader()
+		otel.SetMeterProvider(sdkmetric.NewMeterProvider(sdkmetric.WithReader(extprocReader)))
+	})
+	return func() int64 {
+		var rm metricdata.ResourceMetrics
+		if err := extprocReader.Collect(context.Background(), &rm); err != nil {
+			t.Fatal(err)
+		}
+		var sum int64
+		for _, sm := range rm.ScopeMetrics {
+			for _, m := range sm.Metrics {
+				if d, ok := m.Data.(metricdata.Sum[int64]); ok && m.Name == "ranger_extproc_hot_routes" {
+					for _, dp := range d.DataPoints {
+						if v, _ := dp.Attributes.Value("job"); v.AsString() == "test/job" {
+							sum += dp.Value
+						}
+					}
+				}
+			}
+		}
+		return sum
+	}
+}
+
+var (
+	extprocMetricsOnce sync.Once
+	extprocReader      *sdkmetric.ManualReader
+)
+
+// New logs each job's effective pickers, in words.
+func TestHotPickerStartupLog(t *testing.T) {
+	for _, tc := range []struct{ cfg, hot, effect string }{
+		{"", "random", "load-replicated ranges are spread per request; others keep key affinity"},
+		{", hot_picker: rendezvous", "rendezvous", "every range uses rendezvous routing"},
+	} {
+		var buf bytes.Buffer
+		f, err := ParseFile([]byte("jobs: [{name: test/job" + tc.cfg + "}]\nroutes: [{name: kv, job: test/job, key: [{header: k}]}]\n"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = New(Options{Routes: f, Ranger: rangertest.New(t).Config(), Logger: slog.New(slog.NewTextHandler(&buf, nil)),
+			NewRouter: func(routing.Config) (Router, error) { return nil, errors.New("stop") }})
+		if err == nil {
+			t.Fatal("New succeeded")
+		}
+		out := buf.String()
+		for _, want := range []string{"job=test/job", "picker=rendezvous", "hot_picker=" + tc.hot, tc.effect} {
+			if !strings.Contains(out, want) {
+				t.Errorf("startup log for %q lacks %q:\n%s", tc.cfg, want, out)
+			}
+		}
 	}
 }

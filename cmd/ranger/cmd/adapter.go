@@ -31,6 +31,7 @@ func resolveAdapter(cfg *config.AdapterConfig, labels []string, hostname func() 
 			Job:    rangerclient.Job{Namespace: cfg.GetNamespace(), Name: cfg.GetJob()},
 		},
 		Picker:       cfg.GetPicker(),
+		HotPicker:    cfg.GetHotPicker(),
 		ReportLoad:   cfg.GetReportLoad(),
 		ReporterID:   cfg.GetReporterId(),
 		TaskID:       cfg.GetTaskId(),

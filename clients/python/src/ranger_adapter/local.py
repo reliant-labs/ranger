@@ -5,6 +5,11 @@ keeps the newest one and applies the routing rule of docs/design/adapter.md
 itself: hash (XXH64_63), binary search over range starts, rendezvous over the
 range's replicas. No RPC per key; the adapter only distributes the table.
 
+A range is *load-replicated* when the table's ``min_replicas`` is positive and
+the range lists more replicas than that: the extra replicas exist because the
+range was hot. Those ranges are picked with ``hot_picker`` (random by default,
+spreading even one hot key), every other range with ``picker``.
+
 A route says where to SEND a key. It is not proof that the replica may SERVE it:
 only ``RangeletClient.owns()`` / ``handle()`` on that task say so (in a LEASED job a
 route can name a PENDING replica that does not own the key yet).
@@ -40,7 +45,7 @@ class RoutingTable:
 
     __slots__ = (
         "job_id", "generation", "leased", "starts", "offsets", "replica_tasks",
-        "states", "tasks", "task_hashes", "since",
+        "states", "tasks", "task_hashes", "since", "min_replicas",
     )
 
     def __init__(self, job_id: str, generation: int, leased: bool, msg: "router_pb2.RoutingTable"):
@@ -64,6 +69,7 @@ class RoutingTable:
             raise ValueError("every range of a routing table needs at least one replica")
         if rtasks and max(rtasks) >= len(tasks):
             raise ValueError("routing table replica index outside the task table")
+        self.min_replicas = int(msg.min_replicas)
         self.job_id = job_id
         self.generation = generation
         self.leased = leased
@@ -82,11 +88,27 @@ class RoutingTable:
         """Index of the range containing ``slice_key``."""
         return bisect_right(self.starts, slice_key) - 1
 
-    def route(self, slice_key: int, picker: str = "rendezvous") -> Route:
-        """The route the adapter's ``Route`` would answer for ``slice_key`` (same replicas, state and since)."""
+    def load_replicated(self, i: int) -> bool:
+        """Whether range ``i`` lists more replicas than a known (positive) ``min_replicas``."""
+        return self.min_replicas > 0 and self.offsets[i + 1] - self.offsets[i] > self.min_replicas
+
+    def route(self, slice_key: int, picker: str = "rendezvous", hot_picker: str = "random") -> Route:
+        """The route the adapter's ``Route`` would answer for ``slice_key`` (same replicas, state and since).
+
+        ``picker`` chooses among an ordinary range's replicas, ``hot_picker``
+        among a load-replicated range's (see :meth:`load_replicated`).
+
+        The defaults (``"rendezvous"``, ``"random"``) are the adapter's own
+        defaults. A caller routing for an adapter started with other pickers
+        (``--picker``, ``--hot-picker``) must pass the same ones, or its routes
+        will differ from the adapter's; :class:`LocalRouter` does, from its own
+        ``picker`` and ``hot_picker`` arguments.
+        """
         i = self.locate(slice_key)
         lo, hi = self.offsets[i], self.offsets[i + 1]
         pos = range(lo, hi)
+        if self.load_replicated(i):
+            picker = hot_picker
         if hi - lo == 1:
             chosen = lo
         elif picker == "random":
@@ -113,9 +135,12 @@ class LocalRouter:
     """Routes keys in-process from the adapter's streamed routing table.
 
     ``source`` is a :class:`RouterClient` (left open on :meth:`close`) or an
-    adapter target (a channel the router owns). ``picker`` must match the
-    adapter's ``--picker`` for ``route`` to agree with the adapter's own
-    answers; with ``"random"`` any replica is chosen uniformly.
+    adapter target (a channel the router owns). ``picker`` and ``hot_picker``
+    must match the adapter's ``--picker`` and ``--hot-picker`` for ``route`` to
+    agree with the adapter's own answers; with ``"random"`` any replica is
+    chosen uniformly. ``hot_picker`` (default ``"random"``) applies to
+    load-replicated ranges, the replicas Ranger added because a range was hot;
+    use ``"rendezvous"`` where per-key affinity (a KV cache) beats spreading.
 
     The router fails static: when the stream drops it keeps routing from the
     last table and redials with jittered backoff. Before the first table,
@@ -134,16 +159,20 @@ class LocalRouter:
         source: Union[RouterClient, str] = DEFAULT_TARGET,
         *,
         picker: str = "rendezvous",
+        hot_picker: str = "random",
         on_change: Optional[Callable[[int], None]] = None,
         autostart: bool = True,
     ) -> None:
         if picker not in ("rendezvous", "random"):
             raise ValueError("picker must be 'rendezvous' or 'random'")
+        if hot_picker not in ("rendezvous", "random"):
+            raise ValueError("hot_picker must be 'rendezvous' or 'random'")
         if isinstance(source, RouterClient):
             self._client, self._owns_client = source, False
         else:
             self._client, self._owns_client = RouterClient(source), True
         self.picker = picker
+        self.hot_picker = hot_picker
         self.on_change: Optional[Callable[[int], None]] = on_change
         self._table: Optional[RoutingTable] = None
         self._prehashed = False
@@ -200,7 +229,7 @@ class LocalRouter:
             raise AdapterUnavailableError("no routing table yet (the adapter has no assignment)")
         if self._prehashed and not isinstance(key, SliceKey):
             raise InvalidArgumentError("the job is PREHASHED: route with SliceKey keys")
-        return table.route(resolve_slice_key(key), self.picker)
+        return table.route(resolve_slice_key(key), self.picker, self.hot_picker)
 
     def route_batch(self, keys: Sequence[KeyLike]) -> List[Route]:
         """Route many keys, all from one table."""
@@ -209,7 +238,7 @@ class LocalRouter:
             raise AdapterUnavailableError("no routing table yet (the adapter has no assignment)")
         if self._prehashed and any(not isinstance(k, SliceKey) for k in keys):
             raise InvalidArgumentError("the job is PREHASHED: route with SliceKey keys")
-        return [table.route(resolve_slice_key(k), self.picker) for k in keys]
+        return [table.route(resolve_slice_key(k), self.picker, self.hot_picker) for k in keys]
 
     def close(self) -> None:
         self._stop.set()

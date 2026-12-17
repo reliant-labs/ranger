@@ -267,20 +267,29 @@ func (m move) better(o move) bool {
 	return m.kind < o.kind
 }
 
+// moveStats is what phase 4 did: moves applied (added and removed count the
+// replica additions and removals among them) and the churn spent.
+type moveStats struct {
+	moves, added, removed int
+	churn                 float64
+}
+
 // weightedMoves is phase 4. Each iteration it finds the hottest task h and
 // the coldest task c and, for every range on h, considers reassigning it to
 // the coldest task not already serving it, adding a replica there, and
 // removing h's replica; moves that would break the replica bounds are not
-// generated. A move's benefit is the reduction in the largest utilization
+// generated, nor are hot-range replication's gated ones: a replica is added
+// only to a range that is hot (state.canAdd), and removed only from one the
+// cooling step would unreplicate (state.canRemove). A move's benefit is the reduction in the largest utilization
 // among the tasks it touches, over the mean utilization; its weight is
 // benefit / churn. The best-weighted move that fits the remaining budget
 // is applied, and everything is recomputed, until the budget is spent, no
 // move improves, or imbalance falls below stopAt. With sample counts known
 // (s.samples) a move whose benefit does not exceed margin times the noise of
 // the load it moves is not a candidate (see noise.go).
-func (s *state) weightedMoves(budget, stopAt, margin float64) (moves int, churn float64) {
+func (s *state) weightedMoves(budget, stopAt, margin float64) (st moveStats) {
 	if budget <= 0 || len(s.tasks) < 2 {
-		return 0, 0
+		return st
 	}
 	per := make([][]int, len(s.tasks))
 	for i, sl := range s.ranges {
@@ -317,7 +326,7 @@ func (s *state) weightedMoves(budget, stopAt, margin float64) (moves int, churn 
 			}
 			try := func(kind moveKind, reps []int) {
 				cost := moveCost(sl.width(), sl.reps, reps)
-				if cost <= 0 || churn+cost > budget+epsilon {
+				if cost <= 0 || st.churn+cost > budget+epsilon {
 					return
 				}
 				buf = deltasFor(buf[:0], sl.load, sl.reps, sl.load, reps)
@@ -341,12 +350,12 @@ func (s *state) weightedMoves(budget, stopAt, margin float64) (moves int, churn 
 					}
 				}
 				try(moveReassign, reassign)
-				if len(sl.reps) < s.maxReps {
+				if len(sl.reps) < s.maxReps && s.canAdd(sl) {
 					addRep = append(append(addRep[:0], sl.reps...), dest)
 					try(moveAddReplica, addRep)
 				}
 			}
-			if len(sl.reps) > s.minReps {
+			if len(sl.reps) > s.minReps && s.canRemove(sl) {
 				remRep = remRep[:0]
 				for _, t := range sl.reps {
 					if t != hot {
@@ -373,10 +382,16 @@ func (s *state) weightedMoves(budget, stopAt, margin float64) (moves int, churn 
 		// best.reps is reused as scratch by the next iteration's winner, so
 		// the range owns its own copy.
 		s.setReps(best.index, append([]int(nil), best.reps...))
-		moves++
-		churn += best.cost
+		st.moves++
+		st.churn += best.cost
+		switch best.kind {
+		case moveAddReplica:
+			st.added++
+		case moveRemoveReplica:
+			st.removed++
+		}
 	}
-	return moves, churn
+	return st
 }
 
 func removeInt(xs []int, x int) []int {

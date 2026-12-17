@@ -61,7 +61,20 @@ type JobConfig struct {
 	// Prehashed declares the job's hash PREHASHED: extracted keys are then
 	// 63-bit integers (decimal, or hex with 0x) rather than bytes to hash.
 	Prehashed bool `json:"prehashed,omitempty"`
+	// HotPicker chooses among the replicas of a load-replicated range, one
+	// Ranger replicated because it was hot: HotPickerRandom (the default)
+	// spreads even a single hot key's requests over every replica;
+	// HotPickerRendezvous keeps each key on one replica, for jobs where
+	// per-key affinity (a KV cache) beats spreading. Every other range
+	// always uses rendezvous.
+	HotPicker string `json:"hot_picker,omitempty"`
 }
+
+// Hot pickers a JobConfig may name.
+const (
+	HotPickerRandom     = "random"
+	HotPickerRendezvous = "rendezvous"
+)
 
 // RouteConfig is one route.
 type RouteConfig struct {
@@ -198,6 +211,13 @@ func (f *File) Validate() error {
 			return fmt.Errorf("jobs[%d]: %w", i, err)
 		}
 		j.Name = ns + "/" + name
+		switch j.HotPicker {
+		case "":
+			j.HotPicker = HotPickerRandom
+		case HotPickerRandom, HotPickerRendezvous:
+		default:
+			return fmt.Errorf("jobs[%d]: hot_picker %q: want %q or %q", i, j.HotPicker, HotPickerRandom, HotPickerRendezvous)
+		}
 		if jobs[j.Name] {
 			return fmt.Errorf("jobs[%d]: job %q listed twice", i, j.Name)
 		}

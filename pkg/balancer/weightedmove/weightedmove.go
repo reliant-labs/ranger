@@ -83,6 +83,24 @@
 //     that also counts as progress (several tasks may tie for hottest).
 //     Otherwise the paid changes are undone, keeping only free merges and
 //     splits. This avoids spending merge_churn at a hot-key plateau.
+//   - Hot-range replication (docs/design/hot-range-replication.md), when
+//     max_replicas exceeds min_replicas. A range is hot when its load per
+//     replica exceeds replicate_above times the fair load of the largest
+//     task (total load x its share of capacity): no task could hold it
+//     alone. A cooling step, before the trigger is evaluated, removes
+//     replicas above min_replicas from every range whose load per replica
+//     after the removal is at most unreplicate_below times that fair load.
+//     On load-driven rounds a replicate step then raises every hot range to
+//     the replica count that makes it not hot (capped at max_replicas),
+//     committed whatever phase 4 achieves, so a hot range never waits for an
+//     add-replica move to pay off. Phase 4 adds a replica only to a hot range
+//     and removes one only where cooling would. The band between the two
+//     thresholds keeps a replica count from flapping; with sample counts a
+//     replica is added on the lower confidence bound of the range's load and
+//     removed on the upper one. Both steps spend move_churn (cooling first),
+//     and neither runs on membership-only rounds or without measured load
+//     (fail static: a lost load source keeps a hot key replicated).
+//     replicate_above 0 is the paper's phase 4, with neither step.
 //
 // The balancer is deterministic: ties are broken by task ID and key order,
 // never by map iteration order.
@@ -111,6 +129,8 @@ const (
 	ParamNoiseAware             = "noise_aware"
 	ParamNoiseMargin            = "noise_margin"
 	ParamMinImprovement         = "min_improvement"
+	ParamReplicateAbove         = "replicate_above"
+	ParamUnreplicateBelow       = "unreplicate_below"
 )
 
 // Bounds on the parameters. They exist because balancer_params come from a
@@ -128,6 +148,8 @@ const (
 	MaxMinImbalance = 1e3
 	// MaxNoiseMargin bounds noise_margin.
 	MaxNoiseMargin = 100.0
+	// MaxReplicateAbove bounds replicate_above.
+	MaxReplicateAbove = 1e6
 	// DefaultMaxTotalRanges is max_total_ranges when unset (see
 	// balancer.DefaultMaxTotalRanges for the sizing).
 	DefaultMaxTotalRanges = balancer.DefaultMaxTotalRanges
@@ -168,13 +190,25 @@ type Config struct {
 	// produce more, and phase 3 merges toward it when an assignment is
 	// already above it. It keeps the encoded assignment deliverable.
 	MaxTotalRanges int
+	// ReplicateAbove: a range gains replicas (the replicate step, phase 4)
+	// while its load per replica exceeds this many times the largest
+	// task's fair load. 0 is the paper's phase 4: no replicate or cooling
+	// step, and add/remove-replica moves compete on weight alone.
+	ReplicateAbove float64
+	// UnreplicateBelow: a range above min_replicas loses replicas (the
+	// cooling step) while its load per replica after a removal is at most
+	// this many times the largest task's fair load. 0 disables cooling;
+	// otherwise it must be below ReplicateAbove, the band between them
+	// being the hysteresis.
+	UnreplicateBelow float64
 }
 
 // DefaultConfig is the paper's constants (50, 150, 1%, 9%, 2x) plus
 // bootstrap_ranges_per_task 50 (the merge floor, so a fresh job neither
 // merges nor splits at once), min_imbalance 1.05 (the digest's suggested
 // hysteresis), max_total_ranges DefaultMaxTotalRanges, noise awareness with
-// a margin of 1.5 and a material improvement of 1%.
+// a margin of 1.5, a material improvement of 1%, and replication of ranges
+// above 1x the fair load of a task down to below 0.5x (a 2x band).
 //
 // A margin of 1.5 puts the noise threshold 1.5x the expected noise excess
 // above 1: pure noise crosses it in well under 1% of rounds for N >= 10
@@ -193,6 +227,8 @@ func DefaultConfig() Config {
 		NoiseAware:             true,
 		NoiseMargin:            1.5,
 		MinImprovement:         0.01,
+		ReplicateAbove:         1.0,
+		UnreplicateBelow:       0.5,
 	}
 }
 
@@ -224,6 +260,10 @@ func (c Config) Validate() error {
 		return fmt.Errorf("%s must be in [0, %g], got %v", ParamNoiseMargin, MaxNoiseMargin, c.NoiseMargin)
 	case !(c.MinImprovement >= 0 && c.MinImprovement <= 1):
 		return fmt.Errorf("%s must be in [0, 1], got %v", ParamMinImprovement, c.MinImprovement)
+	case !(c.ReplicateAbove >= 0 && c.ReplicateAbove <= MaxReplicateAbove):
+		return fmt.Errorf("%s must be in [0, %g], got %v", ParamReplicateAbove, MaxReplicateAbove, c.ReplicateAbove)
+	case !(c.UnreplicateBelow == 0 || (c.UnreplicateBelow > 0 && c.UnreplicateBelow < c.ReplicateAbove)):
+		return fmt.Errorf("%s must be 0 (no cooling) or in (0, %s=%v), got %v", ParamUnreplicateBelow, ParamReplicateAbove, c.ReplicateAbove, c.UnreplicateBelow)
 	}
 	return nil
 }
@@ -251,7 +291,7 @@ func ConfigFromParams(p balancer.Params) (Config, error) {
 	if err := balancer.CheckParams(Name, p,
 		ParamMergeRangesPerTask, ParamSplitRangesPerTask, ParamMergeChurn, ParamMoveChurn,
 		ParamSplitHotFactor, ParamBootstrapRangesPerTask, ParamMinImbalance, ParamMaxTotalRanges,
-		ParamNoiseAware, ParamNoiseMargin, ParamMinImprovement); err != nil {
+		ParamNoiseAware, ParamNoiseMargin, ParamMinImprovement, ParamReplicateAbove, ParamUnreplicateBelow); err != nil {
 		return Config{}, err
 	}
 	c := DefaultConfig()
@@ -289,6 +329,12 @@ func ConfigFromParams(p balancer.Params) (Config, error) {
 	if c.MinImprovement, err = p.Float(ParamMinImprovement, c.MinImprovement); err != nil {
 		return Config{}, err
 	}
+	if c.ReplicateAbove, err = p.Float(ParamReplicateAbove, c.ReplicateAbove); err != nil {
+		return Config{}, err
+	}
+	if c.UnreplicateBelow, err = p.Float(ParamUnreplicateBelow, c.UnreplicateBelow); err != nil {
+		return Config{}, err
+	}
 	if err := c.Validate(); err != nil {
 		return Config{}, fmt.Errorf("balancer %q: %w", Name, err)
 	}
@@ -315,6 +361,7 @@ func (b *Balancer) Balance(in balancer.Input) (balancer.Result, error) {
 	minReps, maxReps := balancer.ReplicaBounds(in)
 	prof := balancer.NewLoadProfile(in.Load)
 	st := newState(tasks, prof, minReps, maxReps)
+	st.replicateAbove, st.unreplicateBelow = b.cfg.ReplicateAbove, b.cfg.UnreplicateBelow
 	if b.cfg.NoiseAware && b.cfg.NoiseMargin > 0 && prof.Measured() {
 		st.samples = balancer.NewSampleProfile(in.Load)
 	}
@@ -327,7 +374,9 @@ func (b *Balancer) Balance(in balancer.Input) (balancer.Result, error) {
 		rep.orphaned = st.fromPrevious(in.Previous)
 		rep.repaired = st.repair() // phases 1 and 2
 	}
-	rep.before = st.imbalance()
+	st.fair = st.fairLoad()
+	st.noiseMargin = b.cfg.NoiseMargin
+	st.perSample = st.loadPerSample()
 	rep.noise = st.noiseExcess()
 	trigger := max(b.cfg.MinImbalance, 1+b.cfg.NoiseMargin*rep.noise)
 	stopAt := trigger
@@ -335,6 +384,18 @@ func (b *Balancer) Balance(in balancer.Input) (balancer.Result, error) {
 		stopAt = 1 + (trigger-1)/2
 	}
 	rep.trigger = trigger
+
+	// The cooling step runs whatever the imbalance (a hot spot that went
+	// away leaves a balanced job with replicas it no longer needs), but
+	// never on a membership-only round or without measured load: with the
+	// load source down, a hot key keeps its replicas (fail static). It
+	// spends move_churn first; phase 4 gets the rest.
+	moveBudget := b.cfg.MoveChurn
+	if !in.MembershipOnly && prof.Measured() {
+		rep.unreplicated, rep.coolChurn = st.cool(moveBudget)
+		moveBudget -= rep.coolChurn
+	}
+	rep.before = st.imbalance()
 
 	// Phase 3 is also how an assignment above max_total_ranges (the operator
 	// lowered the cap, or it was published under a looser one) heals: it is
@@ -345,24 +406,35 @@ func (b *Balancer) Balance(in balancer.Input) (balancer.Result, error) {
 		mergeBudget -= rep.mergeChurn
 	}
 	if !in.MembershipOnly && rep.before >= trigger {
+		// The replicate step is committed like cooling, outside the
+		// tentative phases 3-4: a new replica usually lands on a task
+		// still holding its share of background, so the round's imbalance
+		// may get worse before phase 4 (this round and the next) sheds that
+		// task's other ranges. Undoing it as immaterial would leave the hot
+		// range short of replicas for good.
+		if prof.Measured() {
+			rep.replicated, rep.replicateChurn = st.replicate(moveBudget)
+			moveBudget -= rep.replicateChurn
+		}
 		mergeLimit := b.cfg.rangeLimit(b.cfg.MergeRangesPerTask, len(tasks))
 		snap := st.snapshot()
-		before := st.imbalance()                                                         // the mandatory cap shrink is not part of the tentative pass
-		m, c := st.merge(mergeBudget, mergeLimit)                                        // phase 3
-		moves, moveChurn := st.weightedMoves(b.cfg.MoveChurn, stopAt, b.cfg.NoiseMargin) // phase 4
+		before := st.imbalance()                                      // the mandatory cap shrink is not part of the tentative pass
+		m, c := st.merge(mergeBudget, mergeLimit)                     // phase 3
+		mv := st.weightedMoves(moveBudget, stopAt, b.cfg.NoiseMargin) // phase 4
 		st.recompute()
 		// Several tasks can tie for hottest. Keep locally useful moves even
 		// when a tight budget leaves the global max unchanged, e.g. loading
 		// an idle joiner. A merge-only pass must not spend churn that way.
-		if after := st.imbalance(); c+moveChurn > 0 && after >= trigger && !st.materialProgress(snap, before, after, b.cfg.MinImprovement, moves) {
+		if after := st.imbalance(); c+mv.churn > 0 && after >= trigger && !st.materialProgress(snap, before, after, b.cfg.MinImprovement, mv.moves) {
 			// Not worth its churn: keep only what is free.
 			st.restore(snap)
 			m, c = st.merge(0, mergeLimit)
-			moves, moveChurn = 0, 0
+			mv = moveStats{}
 			rep.held = true
 		}
 		rep.merged, rep.mergeChurn = rep.merged+m, rep.mergeChurn+c
-		rep.moves, rep.moveChurn = moves, moveChurn
+		rep.moves, rep.moveChurn = mv.moves, mv.churn
+		rep.replicated, rep.unreplicated = rep.replicated+mv.added, rep.unreplicated+mv.removed
 		rep.splits = st.split(b.cfg.SplitHotFactor, b.cfg.rangeLimit(b.cfg.SplitRangesPerTask, len(tasks))) // phase 5
 		rep.loadDriven = true
 	}
@@ -387,6 +459,11 @@ type report struct {
 	merged, moves, splits int
 	mergeChurn, moveChurn float64
 	before, after         float64
+	// replicated and unreplicated count replicas added by the replicate
+	// step and phase 4, and removed by the cooling step and phase 4;
+	// replicateChurn and coolChurn are the two steps' spend.
+	replicated, unreplicated  int
+	replicateChurn, coolChurn float64
 }
 
 func (r report) String(membershipOnly bool) string {
@@ -396,14 +473,22 @@ func (r report) String(membershipOnly bool) string {
 	case membershipOnly:
 		return fmt.Sprintf("membership: %d ranges lost replicas, %d repaired; imbalance %.3f", r.orphaned, r.repaired, r.after)
 	case !r.loadDriven:
-		return fmt.Sprintf("repaired %d ranges (%d lost replicas), merged %d; imbalance %.3f below threshold%s", r.repaired, r.orphaned, r.merged, r.after, r.noiseNote())
+		return fmt.Sprintf("repaired %d ranges (%d lost replicas), merged %d%s; imbalance %.3f below threshold%s", r.repaired, r.orphaned, r.merged, r.replicaNote(), r.after, r.noiseNote())
 	}
 	held := ""
 	if r.held {
 		held = "; moves held: improvement below min_improvement"
 	}
-	return fmt.Sprintf("repaired %d, merged %d (churn %.4f), moved %d (churn %.4f), split %d; imbalance %.3f -> %.3f%s%s",
-		r.repaired, r.merged, r.mergeChurn, r.moves, r.moveChurn, r.splits, r.before, r.after, held, r.noiseNote())
+	return fmt.Sprintf("repaired %d, merged %d (churn %.4f), moved %d (churn %.4f)%s, split %d; imbalance %.3f -> %.3f%s%s",
+		r.repaired, r.merged, r.mergeChurn, r.moves, r.moveChurn, r.replicaNote(), r.splits, r.before, r.after, held, r.noiseNote())
+}
+
+// replicaNote describes the round's hot-range replica changes, if any.
+func (r report) replicaNote() string {
+	if r.replicated == 0 && r.unreplicated == 0 {
+		return ""
+	}
+	return fmt.Sprintf(", replicated %d (churn %.4f), unreplicated %d (cooling churn %.4f)", r.replicated, r.replicateChurn, r.unreplicated, r.coolChurn)
 }
 
 // noiseNote describes the noise threshold when one was in force.

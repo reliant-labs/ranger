@@ -341,3 +341,41 @@ func ImbalanceOf(util []float64) float64 {
 func AssignmentImbalance(tasks []keyspace.Task, a *keyspace.Assignment, p *LoadProfile) float64 {
 	return Imbalance(tasks, TaskLoads(a.Ranges, p.Project(RangeBounds(a.Ranges))))
 }
+
+// MeasuredImbalance is the imbalance of what tasks actually served: each
+// task's own reported load (keyspace.RangeLoad.Task), over its capacity,
+// max/mean over tasks. Where AssignmentImbalance projects an assignment
+// under the model that a range's load splits equally among its replicas,
+// this does no projection, so it shows when that model is wrong — routers
+// that do not spread a replicated range (an older router, a rendezvous hot
+// picker, a custom picker). ok is false, and the result 0, when some load
+// is not attributed to a task (the router load source), or no task in
+// tasks reported any. Load from tasks not in tasks is ignored.
+func MeasuredImbalance(tasks []keyspace.Task, load []keyspace.RangeLoad) (imbalance float64, ok bool) {
+	if len(tasks) == 0 {
+		return 0, false
+	}
+	in := make(map[keyspace.TaskID]bool, len(tasks))
+	for _, t := range tasks {
+		in[t.ID] = true
+	}
+	per := make(map[keyspace.TaskID]float64, len(tasks))
+	var total float64
+	for _, rl := range load {
+		if !(rl.Load > 0) || math.IsInf(rl.Load, 0) {
+			continue
+		}
+		if rl.Task == "" {
+			return 0, false
+		}
+		if in[rl.Task] {
+			l := min(rl.Load, MaxRangeLoad)
+			per[rl.Task] += l
+			total += l
+		}
+	}
+	if !(total > 0) || math.IsInf(total, 0) {
+		return 0, false
+	}
+	return Imbalance(tasks, per), true
+}

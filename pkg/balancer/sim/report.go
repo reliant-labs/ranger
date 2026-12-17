@@ -125,6 +125,7 @@ func recoveryCell(rs []Recovery) string {
 var tableHeader = []string{
 	"scenario", "balancer", "tasks", "replicas", "initial", "rounds_to_target", "rounds_to_achievable", "rounds_to_steady",
 	"final", "lower_bound", "final_over_bound", "cumulative_churn", "max_round_churn", "oscillation", "recoveries",
+	"replicated", "peak_replicas",
 }
 
 func tableRow(r Result) []string {
@@ -133,7 +134,7 @@ func tableRow(r Result) []string {
 		fmt.Sprintf("%.2f", r.InitialImbalance), rounds(r.RoundsToTarget), rounds(r.RoundsToAchievable), rounds(r.RoundsToSteady),
 		fmt.Sprintf("%.3f", r.FinalImbalance), fmt.Sprintf("%.3f", r.LowerBound), fmt.Sprintf("%.3f", r.BoundRatio),
 		fmt.Sprintf("%.4f", r.CumulativeChurn), fmt.Sprintf("%.4f", r.MaxRoundChurn), yesNo(r.Oscillating),
-		recoveryCell(r.Recoveries),
+		recoveryCell(r.Recoveries), strconv.Itoa(r.FinalReplicas.Ranges), strconv.Itoa(r.PeakReplicas),
 	}
 }
 
@@ -148,7 +149,9 @@ func tasksCell(r Result) string {
 // rebalances; "never" means the condition did not hold before the run ended.
 // rounds_to_achievable is rounds to target against Result.AchievableTarget.
 // The recoveries column is "<disturbances>x: <worst rounds to re-reach
-// target>/<worst rounds to re-settle>".
+// target>/<worst rounds to re-settle>". replicated is the number of ranges
+// the final assignment holds on more than min_replicas replicas (replicated
+// for load), peak_replicas the most replicas any range had during the run.
 func WriteTable(w io.Writer, results []Result) error {
 	tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
 	_, _ = fmt.Fprintln(tw, strings.ToUpper(strings.Join(tableHeader, "\t")))
@@ -160,7 +163,7 @@ func WriteTable(w io.Writer, results []Result) error {
 
 // WriteMarkdown writes results as a GitHub-flavored markdown table.
 func WriteMarkdown(w io.Writer, results []Result) error {
-	head := []string{"scenario", "balancer", "tasks", "repl", "initial", "→target", "→achievable", "→steady", "final", "bound", "final/bound", "cum churn", "max churn", "osc", "recoveries"}
+	head := []string{"scenario", "balancer", "tasks", "repl", "initial", "→target", "→achievable", "→steady", "final", "bound", "final/bound", "cum churn", "max churn", "osc", "recoveries", "replicated", "peak R"}
 	if _, err := fmt.Fprintf(w, "| %s |\n|%s\n", strings.Join(head, " | "), strings.Repeat("---|", len(head))); err != nil {
 		return err
 	}
@@ -203,6 +206,7 @@ func WriteTraceCSV(w io.Writer, results []Result, traces []*Trace) error {
 	if err := cw.Write([]string{
 		"scenario", "balancer", "round", "tasks", "ranges", "generation", "changed", "membership_only",
 		"disturbance", "imbalance", "model_imbalance", "churn", "repair_churn",
+		"replicated_ranges", "extra_replicas", "max_range_replicas",
 	}); err != nil {
 		return err
 	}
@@ -217,9 +221,11 @@ func WriteTraceCSV(w io.Writer, results []Result, traces []*Trace) error {
 			dist[d] = true
 		}
 		b := tr.Bootstrap
+		br := CountReplicas(b, tr.MinReplicas)
 		if err := cw.Write([]string{
 			r.Scenario, r.Balancer, "-1", strconv.Itoa(r.Tasks), strconv.Itoa(len(b.Ranges)), strconv.FormatUint(b.Generation, 10),
 			"true", "false", "false", f(tr.BootstrapImbalance), f(b.Stats.Imbalance), "1", "0",
+			strconv.Itoa(br.Ranges), strconv.Itoa(br.Extra), strconv.Itoa(br.Max),
 		}); err != nil {
 			return err
 		}
@@ -228,6 +234,7 @@ func WriteTraceCSV(w io.Writer, results []Result, traces []*Trace) error {
 				r.Scenario, r.Balancer, strconv.Itoa(rd.Round), strconv.Itoa(rd.Tasks), strconv.Itoa(rd.Ranges),
 				strconv.FormatUint(rd.Generation, 10), strconv.FormatBool(rd.Changed), strconv.FormatBool(rd.MembershipOnly),
 				strconv.FormatBool(dist[rd.Round]), f(rd.Imbalance), f(rd.ModelImbalance), f(rd.Churn), f(rd.RepairChurn),
+				strconv.Itoa(rd.Replicas.Ranges), strconv.Itoa(rd.Replicas.Extra), strconv.Itoa(rd.Replicas.Max),
 			}); err != nil {
 				return err
 			}

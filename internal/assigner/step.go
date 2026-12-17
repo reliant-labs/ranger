@@ -255,16 +255,20 @@ func (r *runner) step(ctx context.Context, trig trigger) error {
 		load = nil
 	}
 
+	measured := r.measuredImbalance(ctx, eligible, load, p)
 	next, detail, err := r.balance(ctx, st, eligible, load, p)
 	if err != nil {
 		log.ErrorContext(ctx, "assigner: balancer failed; nothing published", "balancer", st.Balancer, "reason", p.reason, "error", err)
 		return nil
 	}
+	if next != nil {
+		next.Stats.MeasuredImbalance = measured
+	}
 	if next == nil && r.regressed && r.prev != nil {
 		// The balancer is happy with the assignment, but the store's history
 		// no longer reaches it (or tasks hold generations above it): publish
 		// it again, above everything seen, so every watcher converges.
-		next = r.finish(r.prev, r.prev.Stats.Balancer, reasonResync)
+		next = r.finish(r.prev, st.MinReplicas, r.prev.Stats.Balancer, reasonResync)
 		detail = "history regressed; republishing the current assignment"
 	}
 	if next == nil {
@@ -341,6 +345,26 @@ func (r *runner) measure(ctx context.Context, job store.Job, st jobspec.Settings
 	}
 }
 
+// measuredImbalance is balancer.MeasuredImbalance of the load just read,
+// over the eligible tasks the previous assignment gave ranges to (the ones
+// that could have served any), recorded as the job's gauge on load-driven
+// rounds. 0 when the load is not attributable to tasks, or the round did not
+// read load for a rebalance.
+func (r *runner) measuredImbalance(ctx context.Context, eligible []store.Task, load []keyspace.RangeLoad, p plan) float64 {
+	if !p.needLoad || r.prev == nil {
+		return 0
+	}
+	var serving []keyspace.Task
+	for _, t := range keyspaceTasks(r.jobID, eligible) {
+		if _, ok := r.prev.Tasks[t.ID]; ok {
+			serving = append(serving, t)
+		}
+	}
+	v, ok := balancer.MeasuredImbalance(serving, load)
+	metrics.RecordMeasuredImbalance(ctx, r.label, v, ok)
+	return v
+}
+
 // balance runs the balancer and finishes its result into the next generation;
 // next is nil when the previous assignment stands. detail is the balancer's
 // own account of what it did. A balancer that errors, panics or returns an
@@ -375,7 +399,7 @@ func (r *runner) balance(ctx context.Context, st jobspec.Settings, eligible []st
 		err = r.guarded(ctx, "check_result", func() error { return balancer.CheckResult(in, res) })
 	}
 	if err == nil && res.Changed {
-		next = r.finish(res.Assignment, b.Name(), p.reason)
+		next = r.finish(res.Assignment, st.MinReplicas, b.Name(), p.reason)
 		if verr := next.Validate(); verr != nil {
 			err = fmt.Errorf("balancer produced an invalid assignment: %w", verr)
 		}
@@ -394,11 +418,13 @@ func (r *runner) balance(ctx context.Context, st jobspec.Settings, eligible []st
 }
 
 // finish turns a balancer's proposal into the next generation: identity,
-// generation number, continuity stamps and the stats the caller owns.
-func (r *runner) finish(a *keyspace.Assignment, balancerName, reason string) *keyspace.Assignment {
+// generation number, continuity stamps, the job's min_replicas (which routers
+// use to tell load replicas from the floor) and the stats the caller owns.
+func (r *runner) finish(a *keyspace.Assignment, minReplicas int, balancerName, reason string) *keyspace.Assignment {
 	job := r.currentJob()
 	next := a.Clone()
 	next.JobID, next.Namespace, next.JobName = job.ID, job.Namespace, job.Name
+	next.MinReplicas = minReplicas
 	next.Generation = r.nextGeneration()
 	keyspace.StampSince(r.prev, next)
 	next.Stats.KeyChurn = keyspace.KeyChurn(r.prev, next)

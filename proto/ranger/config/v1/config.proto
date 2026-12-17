@@ -1175,4 +1175,11 @@ message AdapterConfig {
     default_value: "false"
     description: "Allow the socket's directory to be writable by group or others (anyone there could replace the socket). Needed for a Kubernetes emptyDir, which is world-writable but mounted only by this pod's containers."
   }];
+
+  string hot_picker = 29 [(forge.v1.config) = {
+    env_var: "RANGER_ADAPTER_HOT_PICKER"
+    flag: "hot-picker"
+    default_value: "random"
+    description: "How Route chooses among the replicas of a load-replicated range (one the balancer replicated because it was hot): random (spreads even one hot key) or rendezvous (a key keeps to one replica; use it where per-key affinity beats spreading, e.g. a KV cache). Other ranges use --picker."
+  }];
 }

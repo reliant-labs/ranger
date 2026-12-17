@@ -450,7 +450,9 @@ func (x *WatchAssignmentResponse) GetPrehashed() bool {
 // To route a key exactly as the adapter does: hash it (XXH64_63), find the
 // last start <= the key (binary search), and among its replicas pick the one
 // with the highest rendezvous score (docs/design/adapter.md, "Routing
-// rule"), or any one if the adapter was started with --picker random.
+// rule"), or any one if the adapter was started with --picker random. A
+// load-replicated range (min_replicas > 0 and more replicas than that) is
+// picked with the adapter's --hot-picker instead: any one by default.
 type RoutingTable struct {
 	state          protoimpl.MessageState `protogen:"open.v1"`
 	Starts         []uint64               `protobuf:"varint,1,rep,packed,name=starts,proto3" json:"starts,omitempty"`
@@ -459,8 +461,14 @@ type RoutingTable struct {
 	RangeStates    []ReplicaState         `protobuf:"varint,4,rep,packed,name=range_states,json=rangeStates,proto3,enum=ranger.adapter.v1.ReplicaState" json:"range_states,omitempty"`
 	Tasks          []*Task                `protobuf:"bytes,5,rep,name=tasks,proto3" json:"tasks,omitempty"`
 	ReplicaSince   []uint64               `protobuf:"varint,6,rep,packed,name=replica_since,json=replicaSince,proto3" json:"replica_since,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// min_replicas is the job's min_replicas when the assignment was
+	// published; 0 means unknown. A range is load-replicated when it lists
+	// more replicas than min_replicas (and min_replicas > 0): pick among its
+	// replicas with the hot picker (--hot-picker) instead of the picker; see
+	// docs/design/hot-range-replication.md.
+	MinReplicas   uint32 `protobuf:"varint,7,opt,name=min_replicas,json=minReplicas,proto3" json:"min_replicas,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *RoutingTable) Reset() {
@@ -533,6 +541,13 @@ func (x *RoutingTable) GetReplicaSince() []uint64 {
 		return x.ReplicaSince
 	}
 	return nil
+}
+
+func (x *RoutingTable) GetMinReplicas() uint32 {
+	if x != nil {
+		return x.MinReplicas
+	}
+	return 0
 }
 
 // Task is one entry of a RoutingTable's task table.
@@ -752,8 +767,11 @@ type RouterServiceGetStatusResponse struct {
 	// adapter_incarnation is random per adapter process: it changes when the
 	// adapter restarts.
 	AdapterIncarnation string `protobuf:"bytes,9,opt,name=adapter_incarnation,json=adapterIncarnation,proto3" json:"adapter_incarnation,omitempty"`
-	unknownFields      protoimpl.UnknownFields
-	sizeCache          protoimpl.SizeCache
+	// hot_picker is the replica choice for load-replicated ranges: "random"
+	// or "rendezvous".
+	HotPicker     string `protobuf:"bytes,10,opt,name=hot_picker,json=hotPicker,proto3" json:"hot_picker,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *RouterServiceGetStatusResponse) Reset() {
@@ -849,6 +867,13 @@ func (x *RouterServiceGetStatusResponse) GetAdapterIncarnation() string {
 	return ""
 }
 
+func (x *RouterServiceGetStatusResponse) GetHotPicker() string {
+	if x != nil {
+		return x.HotPicker
+	}
+	return ""
+}
+
 var File_ranger_adapter_v1_router_proto protoreflect.FileDescriptor
 
 const file_ranger_adapter_v1_router_proto_rawDesc = "" +
@@ -882,14 +907,15 @@ const file_ranger_adapter_v1_router_proto_rawDesc = "" +
 	"generation\x12\x16\n" +
 	"\x06leased\x18\x03 \x01(\bR\x06leased\x125\n" +
 	"\x05table\x18\x04 \x01(\v2\x1f.ranger.adapter.v1.RoutingTableR\x05table\x12\x1c\n" +
-	"\tprehashed\x18\x05 \x01(\bR\tprehashed\"\x8c\x02\n" +
+	"\tprehashed\x18\x05 \x01(\bR\tprehashed\"\xaf\x02\n" +
 	"\fRoutingTable\x12\x16\n" +
 	"\x06starts\x18\x01 \x03(\x04R\x06starts\x12'\n" +
 	"\x0freplica_offsets\x18\x02 \x03(\rR\x0ereplicaOffsets\x12#\n" +
 	"\rreplica_tasks\x18\x03 \x03(\rR\freplicaTasks\x12B\n" +
 	"\frange_states\x18\x04 \x03(\x0e2\x1f.ranger.adapter.v1.ReplicaStateR\vrangeStates\x12-\n" +
 	"\x05tasks\x18\x05 \x03(\v2\x17.ranger.adapter.v1.TaskR\x05tasks\x12#\n" +
-	"\rreplica_since\x18\x06 \x03(\x04R\freplicaSince\"M\n" +
+	"\rreplica_since\x18\x06 \x03(\x04R\freplicaSince\x12!\n" +
+	"\fmin_replicas\x18\a \x01(\rR\vminReplicas\"M\n" +
 	"\x04Task\x12\x17\n" +
 	"\atask_id\x18\x01 \x01(\tR\x06taskId\x12\x18\n" +
 	"\aaddress\x18\x02 \x01(\tR\aaddress\x12\x12\n" +
@@ -900,7 +926,7 @@ const file_ranger_adapter_v1_router_proto_rawDesc = "" +
 	"\baccepted\x18\x01 \x01(\rR\baccepted\">\n" +
 	"\x1dRouterServiceGetStatusRequest\x12\x1d\n" +
 	"\n" +
-	"wait_ready\x18\x01 \x01(\bR\twaitReady\"\xa5\x02\n" +
+	"wait_ready\x18\x01 \x01(\bR\twaitReady\"\xc4\x02\n" +
 	"\x1eRouterServiceGetStatusResponse\x12\x14\n" +
 	"\x05ready\x18\x01 \x01(\bR\x05ready\x12\x10\n" +
 	"\x03job\x18\x02 \x01(\tR\x03job\x12\x15\n" +
@@ -912,7 +938,10 @@ const file_ranger_adapter_v1_router_proto_rawDesc = "" +
 	"\tprehashed\x18\x06 \x01(\bR\tprehashed\x12%\n" +
 	"\x0ereporting_load\x18\a \x01(\bR\rreportingLoad\x12\x16\n" +
 	"\x06picker\x18\b \x01(\tR\x06picker\x12/\n" +
-	"\x13adapter_incarnation\x18\t \x01(\tR\x12adapterIncarnation2\x9d\x04\n" +
+	"\x13adapter_incarnation\x18\t \x01(\tR\x12adapterIncarnation\x12\x1d\n" +
+	"\n" +
+	"hot_picker\x18\n" +
+	" \x01(\tR\thotPicker2\x9d\x04\n" +
 	"\rRouterService\x12O\n" +
 	"\x05Route\x12\x1f.ranger.adapter.v1.RouteRequest\x1a .ranger.adapter.v1.RouteResponse\"\x03\x90\x02\x01\x12^\n" +
 	"\n" +

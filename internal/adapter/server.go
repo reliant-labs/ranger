@@ -106,6 +106,10 @@ type Config struct {
 	// Picker chooses among a range's replicas: PickerRendezvous (empty) or
 	// PickerRandom.
 	Picker string
+	// HotPicker chooses among the replicas of a load-replicated range
+	// (routing.LoadReplicated): PickerRandom (empty) or PickerRendezvous.
+	// Other ranges use Picker.
+	HotPicker string
 	// ReportLoad makes RouterService.RecordLoad report to the router load
 	// source (router mode; needs a proxy-role key).
 	ReportLoad bool
@@ -147,6 +151,8 @@ func (c *Config) validate() error {
 		return fmt.Errorf("adapter: mode %q: want %q or %q", c.Mode, ModeRouter, ModeRangelet)
 	case c.Picker != "" && c.Picker != PickerRendezvous && c.Picker != PickerRandom:
 		return fmt.Errorf("adapter: picker %q: want %q or %q", c.Picker, PickerRendezvous, PickerRandom)
+	case c.HotPicker != "" && c.HotPicker != PickerRendezvous && c.HotPicker != PickerRandom:
+		return fmt.Errorf("adapter: hot picker %q: want %q or %q", c.HotPicker, PickerRandom, PickerRendezvous)
 	case c.Mode == ModeRangelet && c.ReportLoad:
 		return errors.New("adapter: --report-load is for router mode; a rangelet reports its load with its heartbeats")
 	case c.Mode == ModeRangelet && c.TaskID == "":
@@ -160,6 +166,9 @@ func (c *Config) validate() error {
 	}
 	if c.Picker == "" {
 		c.Picker = PickerRendezvous
+	}
+	if c.HotPicker == "" {
+		c.HotPicker = PickerRandom
 	}
 	if c.MaxWatchers == 0 {
 		c.MaxWatchers = DefaultMaxWatchers
@@ -381,6 +390,8 @@ func (a *Adapter) Start(ctx context.Context) error {
 	if err := c.router.Start(context.WithoutCancel(ctx)); err != nil {
 		return fmt.Errorf("adapter: start router: %w", err)
 	}
+	a.log.InfoContext(ctx, "routing pickers", "job", a.label, "picker", a.cfg.Picker, "hot_picker", a.cfg.HotPicker,
+		"effect", pickerEffect(a.cfg.Picker, a.cfg.HotPicker))
 	a.core.Store(c)
 	close(a.coreReady)
 	a.log.InfoContext(ctx, "serving", "mode", a.cfg.Mode, "job", a.label, "prehashed", info.Prehashed, "leased", info.Leased)
@@ -390,6 +401,18 @@ func (a *Adapter) Start(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// pickerEffect says in words what the pickers do, for the startup log.
+func pickerEffect(picker, hotPicker string) string {
+	switch {
+	case picker == hotPicker:
+		return "every range uses " + picker + " routing"
+	case picker == PickerRendezvous:
+		return "load-replicated ranges are spread per request; others keep key affinity"
+	default:
+		return "load-replicated ranges keep key affinity; others are spread per request"
+	}
 }
 
 // build creates the Router (and Rangelet) for the job.
@@ -402,6 +425,11 @@ func (a *Adapter) build(info jobinfo.Info) (*core, error) {
 	rcfg := routing.Config{Config: rc, ReportLoad: a.cfg.ReportLoad, ReporterID: a.cfg.ReporterID}
 	if a.cfg.Picker == PickerRendezvous {
 		rcfg.Picker = routing.Rendezvous
+	}
+	// Explicit, not nil: a nil HotPicker would follow Picker.
+	rcfg.HotPicker = routing.UniformRandom
+	if a.cfg.HotPicker == PickerRendezvous {
+		rcfg.HotPicker = routing.Rendezvous
 	}
 	router, err := routing.New(rcfg)
 	if err != nil {

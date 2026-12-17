@@ -242,9 +242,24 @@ Retain`) and revokes its keys; an existing job is never taken over without
 - Tested only on Istio 1.32.1 (nothing before 1.27 can work; the `InferencePool`
   path needs 1.32.1 or later); ambient waypoints are not supported
 
+**Unreleased — hot-range replication** ([concepts](docs/concepts.md#hot-range-replication), [design](docs/design/hot-range-replication.md)):
+
+- Slicer's asymmetric key redundancy: with `max_replicas > min_replicas`, a
+  range hotter than any task can hold (one hot key no split can divide) gets
+  more replicas, up to `max_replicas`, and loses them when it cools; a 2×
+  hysteresis band and the churn budget keep it from flapping
+- Only hot ranges are replicated (`replicate_above`, `unreplicate_below`):
+  a splittable hot spot ends with no replicated range instead of thousands
+- Routers spread a load-replicated range's requests uniformly over its
+  replicas, keeping rendezvous affinity everywhere else (`HotPicker`,
+  `hot_picker`, `--hot-picker`)
+- In the simulator, a key carrying 30% of 100 tasks' load: 30× the mean with
+  one replica, 3.75× (its bound) with eight; `ranger sim` reports replica
+  counts and has a `hotkey-cooling` scenario
+
 **Roadmap:**
 
-- Asymmetric replication tuning: more replicas for hot ranges
+- Zone-aware placement of hot-range replicas
 - Envoy: key extraction from JSON request bodies; a WASM/native router once a second hash implementation exists
 - ~~Routing and Rangelet SDKs in other languages~~: via `ranger adapter` and generated stubs ([docs/adapter.md](docs/adapter.md)); the Python client is on PyPI as `ranger-adapter`; more thin clients (TypeScript, Java) next
 - Delta-encoded watch streams and hierarchical distributors for very large fan-out

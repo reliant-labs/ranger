@@ -519,3 +519,32 @@ func TestLeasedSameNumberOtherContentIsRegression(t *testing.T) {
 		t.Errorf("fencing = %+v, want the start-over's FenceAll", f)
 	}
 }
+
+// TestLeasedStampsMinReplicas: a LEASED publish carries the job's min_replicas
+// through the target, Plan and Reconcile, on the bootstrap and on the two-phase
+// move of a departing task.
+func TestLeasedStampsMinReplicas(t *testing.T) {
+	w, _ := leasedWorld()
+	w.tasks = []store.Task{leasedTask("a", 0, 0), leasedTask("b", 0, 0)}
+	spec := leasedSpec()
+	spec.MinReplicas, spec.MaxReplicas = 2, 3
+	r := newTestRunner(t, w, spec)
+	r.quarantineFrom = r.s.now().Add(-time.Hour)
+	if err := r.step(t.Context(), trigMembership); err != nil {
+		t.Fatal(err)
+	}
+	g1 := decodeLast(t, w)
+	if !g1.Leased || g1.MinReplicas != 2 {
+		t.Fatalf("bootstrap: leased %v min_replicas %d, want true 2", g1.Leased, g1.MinReplicas)
+	}
+
+	b := leasedTask("b", g1.Generation, 0)
+	b.State = store.TaskStateDraining
+	w.tasks = []store.Task{leasedTask("a", g1.Generation, 0), b}
+	if err := r.step(t.Context(), trigMembership); err != nil {
+		t.Fatal(err)
+	}
+	if g2 := decodeLast(t, w); g2.Generation <= g1.Generation || g2.MinReplicas != 2 {
+		t.Fatalf("handoff: min_replicas %d at generation %d, want 2", g2.MinReplicas, g2.Generation)
+	}
+}

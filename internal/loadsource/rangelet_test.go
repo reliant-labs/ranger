@@ -50,7 +50,7 @@ func sameLoads(t *testing.T, got, want []keyspace.RangeLoad) {
 		t.Fatalf("got %d loads %v, want %d %v", len(got), got, len(want), want)
 	}
 	for i := range got {
-		if got[i].Range != want[i].Range || math.Abs(got[i].Load-want[i].Load) > 1e-9*math.Max(1, want[i].Load) {
+		if got[i].Range != want[i].Range || got[i].Task != want[i].Task || math.Abs(got[i].Load-want[i].Load) > 1e-9*math.Max(1, want[i].Load) {
 			t.Errorf("load[%d] = %+v, want %+v", i, got[i], want[i])
 		}
 	}
@@ -72,8 +72,8 @@ func TestRangeletLoad(t *testing.T) {
 				report("b", 30*time.Second, 2*time.Second, rangeLoad(100, 200, 60)),
 			},
 			want: []keyspace.RangeLoad{
-				{Range: keyspace.Range{Start: 0, End: 100}, Load: 10},
-				{Range: keyspace.Range{Start: 100, End: 200}, Load: 2},
+				{Range: keyspace.Range{Start: 0, End: 100}, Load: 10, Task: "a"},
+				{Range: keyspace.Range{Start: 100, End: 200}, Load: 2, Task: "b"},
 			},
 		},
 		{
@@ -87,8 +87,8 @@ func TestRangeletLoad(t *testing.T) {
 				report("b", 30*time.Second, time.Second, rangeLoad(100, 200, 60)),
 			},
 			want: []keyspace.RangeLoad{
-				{Range: keyspace.Range{Start: 0, End: 100}, Load: 100.0 / 30},
-				{Range: keyspace.Range{Start: 100, End: 200}, Load: 2},
+				{Range: keyspace.Range{Start: 0, End: 100}, Load: 100.0 / 30, Task: "a"},
+				{Range: keyspace.Range{Start: 100, End: 200}, Load: 2, Task: "b"},
 			},
 		},
 		{
@@ -98,7 +98,7 @@ func TestRangeletLoad(t *testing.T) {
 				report("a", time.Second, 0, rangeLoad(0, 10, 1)),
 				report("gone", time.Second, 0, rangeLoad(10, 20, 5)),
 			},
-			want: []keyspace.RangeLoad{{Range: keyspace.Range{Start: 0, End: 10}, Load: 1}},
+			want: []keyspace.RangeLoad{{Range: keyspace.Range{Start: 0, End: 10}, Load: 1, Task: "a"}},
 		},
 		{
 			name:  "stale reports are dropped, default max age is five minutes",
@@ -108,7 +108,7 @@ func TestRangeletLoad(t *testing.T) {
 				report("a", time.Second, 4*time.Minute, rangeLoad(0, 10, 1)),
 				report("b", time.Second, 5*time.Minute, rangeLoad(10, 20, 5)),
 			},
-			want: []keyspace.RangeLoad{{Range: keyspace.Range{Start: 0, End: 10}, Load: 1}},
+			want: []keyspace.RangeLoad{{Range: keyspace.Range{Start: 0, End: 10}, Load: 1, Task: "a"}},
 		},
 		{
 			name:  "configured max age",
@@ -118,7 +118,7 @@ func TestRangeletLoad(t *testing.T) {
 				report("a", time.Second, 9*time.Second, rangeLoad(0, 10, 1)),
 				report("b", time.Second, 11*time.Second, rangeLoad(10, 20, 5)),
 			},
-			want: []keyspace.RangeLoad{{Range: keyspace.Range{Start: 0, End: 10}, Load: 1}},
+			want: []keyspace.RangeLoad{{Range: keyspace.Range{Start: 0, End: 10}, Load: 1, Task: "a"}},
 		},
 		{
 			name:  "bad windows and nil reports are skipped",
@@ -129,7 +129,7 @@ func TestRangeletLoad(t *testing.T) {
 				{TaskID: "c", WindowStart: epoch, WindowEnd: epoch.Add(time.Second)},
 				report("d", time.Second, 0, rangeLoad(0, 10, 4)),
 			},
-			want: []keyspace.RangeLoad{{Range: keyspace.Range{Start: 0, End: 10}, Load: 4}},
+			want: []keyspace.RangeLoad{{Range: keyspace.Range{Start: 0, End: 10}, Load: 4, Task: "d"}},
 		},
 		{
 			name:  "overlapping ranges are kept and malformed ranges dropped",
@@ -139,8 +139,8 @@ func TestRangeletLoad(t *testing.T) {
 				report("b", 2*time.Second, 0, rangeLoad(0, 10, 2)),
 			},
 			want: []keyspace.RangeLoad{
-				{Range: keyspace.Range{Start: 0, End: 10}, Load: 2},
-				{Range: keyspace.Range{Start: 0, End: 10}, Load: 1},
+				{Range: keyspace.Range{Start: 0, End: 10}, Load: 2, Task: "a"},
+				{Range: keyspace.Range{Start: 0, End: 10}, Load: 1, Task: "b"},
 			},
 		},
 		{name: "no reports", tasks: liveTasks("a")},

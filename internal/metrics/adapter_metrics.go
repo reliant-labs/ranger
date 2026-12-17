@@ -52,6 +52,12 @@ var (
 		Description: "Handles forgotten because the table was full (--max-handles). An evicted handle is never continuous: a steady rate means the application leaks handles.",
 		Since:       "v0.6.0",
 	})
+	adapterHotRoutes = metrics.Default().Int64Counter(metrics.Spec{
+		Name:        "ranger_adapter_hot_routes",
+		Unit:        "{key}",
+		Description: "Keys Route and RouteBatch answered with a replica chosen by --hot-picker, because Ranger had load-replicated the key's range (more routable replicas than the assignment's min_replicas).",
+		Since:       "v0.7.0",
+	})
 	adapterWatchers = metrics.Default().Int64UpDownCounter(metrics.Spec{
 		Name:        "ranger_adapter_watchers",
 		Unit:        "{stream}",
@@ -72,6 +78,9 @@ func AddAdapterHandles(delta int64) { adapterHandles.Add(context.Background(), d
 
 // AdapterHandleEvicted counts one handle evicted from a full table.
 func AdapterHandleEvicted() { adapterHandleEvictions.Add(context.Background(), 1) }
+
+// AdapterHotRoutes counts n keys routed by the hot picker.
+func AdapterHotRoutes(ctx context.Context, n int64) { adapterHotRoutes.Add(ctx, n) }
 
 // AddAdapterWatchers moves the open-streams gauge of stream ("assignment" or
 // "ownership").

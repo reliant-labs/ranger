@@ -185,6 +185,23 @@ The exclusivity then comes from the backends' `Owns` checks, not from Envoy.
 
 ## 3. Run ranger extproc
 
+> **Note: `hot_picker` and key affinity.** When a job's `max_replicas` is above
+> its `min_replicas`, Ranger replicates hot ranges, and `hot_picker: random`
+> (the default) then spreads those ranges' requests per request, so a key on
+> such a range no longer keeps to one replica. Jobs where affinity matters more
+> than spreading (an LLM's per-session KV cache) should set
+> `hot_picker: rendezvous` or keep `max_replicas = 1`.
+>
+> **Upgrading:** a job already running with `max_replicas > 1` before this
+> release has replicas the old balancer added. They count as load-replicated, so
+> their requests are spread until the new balancer's cooling step removes them,
+> which takes a few rebalances (bounded by `move_churn` per round). Set
+> `hot_picker: rendezvous` when you upgrade to avoid the transient.
+>
+> At startup `ranger extproc` logs each job's effective `picker` and
+> `hot_picker`; `ranger_extproc_hot_routes{job}` counts the requests the hot
+> picker routed.
+
 The route table says which jobs to follow and, per route, where the key is:
 
 ```yaml
@@ -192,6 +209,7 @@ jobs: # every job is followed from startup (at most max_jobs, default 64)
   - name: default/kvcache
   # - name: default/sessions
   #   prehashed: true      # PREHASHED job: keys are 63-bit integers, decimal or 0x-hex
+  #   hot_picker: random   # random (default) | rendezvous; see "Hot ranges" below
 routes:
   - name: kv # Envoy selects a route by name (below)
     job: default/kvcache
@@ -235,6 +253,24 @@ fails at startup. A route without it admits every caller that can reach extproc.
 Anything that can open an ext_proc stream can name any route, so bind routes
 whenever the callers are not all trusted equally
 ([Istio](istio.md#security) does this by default).
+
+**Hot ranges.** A key keeps to one replica by rendezvous hashing of the key, so
+the replicas of an ordinary range share its keys, not one key's requests. When
+the job's balancer replicates a _hot_ range (a job with `max_replicas` above
+`min_replicas`; see [hot-range replication](design/hot-range-replication.md)),
+one key can carry more load than one replica serves, and rendezvous would keep
+all of it on one replica. So for a range whose routable replicas outnumber the
+job's `min_replicas` (a **load-replicated** range) the route picks per request
+with the job's `hot_picker`: `random` (the default) spreads even a single hot
+key over every replica of the range, `rendezvous` keeps each key on one
+replica as for any other range. Every other range always uses rendezvous.
+Replicas that exist for availability (`min_replicas > 1`) keep key affinity
+unless the range was replicated for load.
+
+> **LLM and KV-cache jobs.** A session whose requests reach a second replica
+> recomputes its prefix there. For affinity-sensitive jobs set
+> `hot_picker: rendezvous` on the job, or leave `max_replicas` at its default
+> (equal to `min_replicas`), so no range is ever replicated for load.
 
 Path and query keys are percent-decoded, so `/kv/user%3A42` is the key
 `user:42` — the same key an SDK client routes with `RouteString("user:42")`.
@@ -551,6 +587,8 @@ covered in [Ranger in an Istio mesh](istio.md#gateway-api-inferencepool).
 
 - `ranger_extproc_requests{job, outcome, reason}` — `routed`, `fallback`,
   `rejected`, `passthrough`, and why;
+- `ranger_extproc_hot_routes{job}` — routed requests whose replica the job's
+  `hot_picker` chose (a load-replicated range); a subset of `routed`;
 - `ranger_extproc_decision_duration{job}` — in-process decision time;
 - `ranger_extproc_streams` — open ext_proc streams;
 - `ranger_extproc_caller_identity_refused{reason}` — callers whose identity

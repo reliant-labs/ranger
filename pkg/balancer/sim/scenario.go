@@ -121,6 +121,11 @@ type Result struct {
 	// hot-key-bound scenario still has a convergence time.
 	AchievableTarget   float64 `json:"achievable_target"`
 	RoundsToAchievable int     `json:"rounds_to_achievable"`
+	// FinalReplicas is the replica census of the final assignment and
+	// PeakReplicas the most replicas any range had during the run: what
+	// hot-range replication did (docs/design/hot-range-replication.md).
+	FinalReplicas Replicas `json:"final_replicas"`
+	PeakReplicas  int      `json:"peak_replicas"`
 	Equilibrium
 }
 
@@ -147,6 +152,7 @@ func RunScenario(s Scenario, b balancer.Balancer, c Criteria) (Result, *Trace, e
 		Tasks: s.Tasks, FinalTasks: len(tr.FinalTasks), MaxReplicas: max(s.MaxReplicas, 1), Rounds: s.Rounds,
 		Noisy: s.Noise != nil, InitialImbalance: tr.BootstrapImbalance,
 		LowerBound: lb, BoundRatio: eq.FinalImbalance / lb, Equilibrium: eq,
+		FinalReplicas: CountReplicas(tr.Final, tr.MinReplicas), PeakReplicas: tr.PeakReplicas(),
 	}, tr, nil
 }
 
@@ -165,7 +171,10 @@ const (
 //   - uniform: no skew; nothing should move.
 //   - zipf-<s>: Zipf over 100k keys, s in {0.6, 0.8, 1.0, 1.2, 1.5}, 5% of
 //     load as a uniform long tail.
-//   - hotkey-<p>: one key carries p% of the load (10, 30, 50).
+//   - hotkey-<p>: one key carries p% of the load (10, 30, 50); hotkey-30 also
+//     with eight replicas.
+//   - hotkey-cooling: one key carries 30% of the load until round 30, then
+//     none (also with eight replicas): replicas must come and go.
 //   - hotrange: half the load on 0.1% of the key space (splittable).
 //   - hotspot-shift: the hot range moves every 10 rounds.
 //   - capacity-mixed: zipf 0.8 over tasks of capacity 1, 2 and 4.
@@ -193,6 +202,7 @@ func Catalog() []Scenario {
 		{"hotkey-10", "one key carries 10% of load", HotKey(0.10, catalogLoad), nil},
 		{"hotkey-30", "one key carries 30% of load", HotKey(0.30, catalogLoad), nil},
 		{"hotkey-50", "one key carries 50% of load", HotKey(0.50, catalogLoad), nil},
+		{"hotkey-cooling", "one key carries 30% of load until round 30, then none", CoolingHotKey(0.30, catalogLoad, catalogRounds/2), nil},
 		{"hotrange", "50% of load on 0.1% of the key space", HotRange(11, 0.001, 0.5, catalogLoad), nil},
 		{"hotspot-shift", "50% of load on 0.1% of keys, moving every 10 rounds", ShiftingHotspot(13, 10, 0.001, 0.5, catalogLoad), nil},
 		{"capacity-mixed", "Zipf 0.8 over tasks of capacity 1x/2x/4x", zipf(0.8), func(s *Scenario) { s.Capacities = []float64{1, 2, 4} }},
@@ -220,6 +230,9 @@ func Catalog() []Scenario {
 		for _, r := range []int{1, 3} {
 			add(b, catalogTasks, r, "")
 		}
+	}
+	for _, i := range []int{7, 9} {
+		add(bases[i], catalogTasks, 8, "")
 	}
 	for _, n := range []int{10, 1000} {
 		for _, r := range []int{1, 3} {

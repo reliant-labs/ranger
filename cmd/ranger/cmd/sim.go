@@ -42,6 +42,7 @@ not hold before the run ended. Definitions are in docs/simulation.md.`,
   ranger sim --scenario 'zipf-*' --scenario 'hotkey-30/*'
   ranger sim --workload zipf --zipf-s 1.1 --tasks 200 --replicas 2 --rounds 80
   ranger sim --workload hotkey --hot-fraction 0.2 --balancer weighted-move,uniform
+  ranger sim --workload hotkey --hot-fraction 0.3 --replicas 8 --cool-at 30   # replicas come and go
   ranger sim --scenario 'zipf-1.0/t100/*' --param move_churn=0.2 --trace /tmp/trace.csv
   ranger sim --workload uniform --noise-rate 100 --param min_imbalance=1.3 --json`,
 		Args:         cobra.NoArgs,
@@ -115,6 +116,7 @@ not hold before the run ended. Definitions are in docs/simulation.md.`,
 	f.Float64Var(&custom.hotFraction, "hot-fraction", 0.3, "hotkey/hotrange/hotspot: fraction of load on the hot key or range")
 	f.Float64Var(&custom.hotWidth, "hot-width", 0.001, "hotrange/hotspot: width of the hot range, as a fraction of the key space")
 	f.IntVar(&custom.shiftEvery, "shift-every", 10, "hotspot: rounds between hot-range moves")
+	f.IntVar(&custom.coolAt, "cool-at", 0, "hotkey: the round from which the hot key is no hotter than any other (0: never)")
 	f.IntVar(&custom.tasks, "tasks", 100, "custom: initial task count")
 	f.IntVar(&custom.replicas, "replicas", 1, "custom: max replicas per range")
 	f.IntVar(&custom.rounds, "rounds", 60, "custom: rebalancing rounds after the bootstrap")
@@ -167,6 +169,7 @@ type customScenario struct {
 	hotWidth, joinFrac, leaveFrac         float64
 	noiseRate                             float64
 	keys, shiftEvery, tasks, replicas     int
+	coolAt                                int
 	rounds, joinAt, leaveAt, windowRounds int
 	seed                                  int64
 }
@@ -201,7 +204,10 @@ func (c customScenario) build() (sim.Scenario, error) {
 		}
 		w = sim.Zipf(c.keys, c.zipfS, c.background, customLoad)
 	case "hotkey":
-		w = sim.HotKey(c.hotFraction, customLoad)
+		if c.coolAt < 0 {
+			return sim.Scenario{}, errors.New("--cool-at must not be negative")
+		}
+		w = sim.CoolingHotKey(c.hotFraction, customLoad, c.coolAt)
 	case "hotrange", "hotspot":
 		if !(c.hotWidth > 0 && c.hotWidth < 1) {
 			return sim.Scenario{}, fmt.Errorf("--hot-width must be in (0, 1), got %v", c.hotWidth)

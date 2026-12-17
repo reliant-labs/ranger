@@ -110,8 +110,9 @@ type Options struct {
 	// checks with JobsService.GetJobStatus against Ranger.Target.
 	CheckJob func(ctx context.Context, namespace, name string) error
 
-	// NewRouter builds a job's Router. Nil uses routing.New with a
-	// rendezvous picker, so each key keeps to one replica.
+	// NewRouter builds a job's Router; cfg.HotPicker is already the job's
+	// hot_picker. Nil uses routing.New with a rendezvous picker, so each key
+	// keeps to one replica, except in load-replicated ranges (HotPicker).
 	NewRouter func(cfg routing.Config) (Router, error)
 	// Lookup resolves host names. Nil uses the system resolver.
 	Lookup lookupFunc
@@ -260,6 +261,16 @@ func New(opts Options) (*Server, error) {
 		cfg := routing.Config{Config: opts.Ranger, ReportLoad: recordsLoad[jc.Name], ReporterID: opts.ReporterID}
 		cfg.Job = rangerclient.Job{Namespace: ns, Name: name}
 		cfg.Prehashed = jc.Prehashed
+		cfg.HotPicker = routing.UniformRandom
+		if jc.HotPicker == HotPickerRendezvous {
+			cfg.HotPicker = rendezvousPicker
+		}
+		hotPicker := HotPickerRandom
+		if jc.HotPicker == HotPickerRendezvous {
+			hotPicker = HotPickerRendezvous
+		}
+		log.Info("job routing",
+			"job", jc.Name, "picker", "rendezvous", "hot_picker", hotPicker, "effect", hotPickerEffect("rendezvous", hotPicker))
 		if cfg.Logger == nil {
 			cfg.Logger = log // the Router labels its own lines with the job
 		}

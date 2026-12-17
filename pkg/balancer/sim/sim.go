@@ -99,6 +99,37 @@ type Round struct {
 	// Fingerprint identifies the key-to-owners mapping after the round
 	// (see Fingerprint).
 	Fingerprint uint64
+	// Replicas is the census of the assignment after the round (see
+	// Replicas): how many ranges were replicated for load.
+	Replicas Replicas
+}
+
+// Replicas counts an assignment's replication beyond min_replicas, which is
+// what hot-range replication adds (docs/design/hot-range-replication.md).
+type Replicas struct {
+	// Ranges is the number of ranges with more than min_replicas replicas
+	// (load-replicated); Extra the replicas above min_replicas, summed over
+	// them; Max the most replicas any range has.
+	Ranges int `json:"ranges"`
+	Extra  int `json:"extra"`
+	Max    int `json:"max"`
+}
+
+// CountReplicas is the Replicas census of a for a job with minReplicas.
+func CountReplicas(a *keyspace.Assignment, minReplicas int) Replicas {
+	var c Replicas
+	if a == nil {
+		return c
+	}
+	for _, s := range a.Ranges {
+		n := len(s.Replicas)
+		c.Max = max(c.Max, n)
+		if n > minReplicas {
+			c.Ranges++
+			c.Extra += n - minReplicas
+		}
+	}
+	return c
 }
 
 // ChosenChurn is the churn the balancer spent by choice.
@@ -119,6 +150,19 @@ type Trace struct {
 	// Disturbances lists the rounds at whose start the task set changed or
 	// the workload shifted (see Shifter), sorted.
 	Disturbances []int
+	// MinReplicas is the min_replicas the run used (the floor Replicas
+	// counts above).
+	MinReplicas int
+}
+
+// PeakReplicas is the largest Replicas.Max over the rounds (the bootstrap
+// included): the most replicas any range had at any point.
+func (t *Trace) PeakReplicas() int {
+	peak := CountReplicas(t.Bootstrap, t.MinReplicas).Max
+	for _, r := range t.Rounds {
+		peak = max(peak, r.Replicas.Max)
+	}
+	return peak
 }
 
 // Samples is the trace as the series Analyze reads: the bootstrap state,
@@ -248,6 +292,7 @@ func Run(cfg Config) (*Trace, error) {
 			Imbalance:      TrueImbalance(next, liveTasks(live), cfg.Workload, round),
 			ModelImbalance: res.Assignment.Stats.Imbalance,
 			Fingerprint:    Fingerprint(next),
+			Replicas:       CountReplicas(next, minR),
 		}
 		if res.Changed {
 			rec.Churn, rec.RepairChurn = churnSplit(cur, next, forced)
@@ -257,6 +302,7 @@ func Run(cfg Config) (*Trace, error) {
 	}
 	tr.Final = cur
 	tr.FinalTasks = liveTasks(live)
+	tr.MinReplicas = minR
 	return tr, nil
 }
 

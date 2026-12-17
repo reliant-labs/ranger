@@ -266,8 +266,16 @@ extproc`) send a range's traffic to its ACTIVE replicas or, mid-handoff, to
 
 `JobSpec.min_replicas`/`max_replicas` (default 1/1). The wire format is
 replica-list-per-range from day one so asymmetric replication of hot ranges
-(the paper's design) is a balancer change, not a protocol change. Routers
-pick among replicas uniformly at random unless told otherwise.
+(the paper's design) is a balancer change, not a protocol change — and it
+was: weighted-move replicates a range only while it is hotter than any task
+can hold, and a cooling step with a hysteresis band removes the replicas when
+it cools ([hot-range-replication.md](hot-range-replication.md)). The one wire
+addition is `Assignment.min_replicas`, which tells routers which ranges are
+**load-replicated** (more replicas than `min_replicas`). Routers pick among a
+load-replicated range's replicas per request with a hot picker, uniformly at
+random by default, and among other ranges' replicas with their usual picker:
+uniform random in the Go Router, rendezvous hashing of the key (affinity) in
+`ranger extproc`, `ranger adapter` and the Python `LocalRouter`.
 
 ## Configuration (`JobSpec`)
 
@@ -307,7 +315,9 @@ gateways that call the app ([istio.md](istio.md)).
 ## Roadmap beyond v0.1
 
 1. ~~Leased (strong) consistency with two-phase moves.~~ Done in v0.2 (see Consistency).
-2. Asymmetric replication of hot ranges.
+2. ~~Asymmetric replication of hot ranges.~~ Done (see Replication and
+   [hot-range-replication.md](hot-range-replication.md)); zone-aware replica
+   placement is deferred.
 3. ~~Kubernetes membership source.~~ Done (see Components and
    [kubernetes-membership.md](kubernetes-membership.md)). ~~Operator +
    `RangerJob` CRD.~~ Done (see Components and [operator.md](operator.md)).

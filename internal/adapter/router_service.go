@@ -20,7 +20,7 @@ var _ adapterv1connect.RouterServiceHandler = (*routerService)(nil)
 
 var errNoAssignment = connect.NewError(connect.CodeUnavailable, "no assignment yet: the adapter has not received the job's first assignment")
 
-func (s *routerService) Route(_ context.Context, req *adapterv1.RouteRequest) (*adapterv1.RouteResponse, error) {
+func (s *routerService) Route(ctx context.Context, req *adapterv1.RouteRequest) (*adapterv1.RouteResponse, error) {
 	c := s.a.core.Load()
 	k, err := oneKey(req.GetKey(), c.prehashed)
 	if err != nil {
@@ -30,22 +30,32 @@ func (s *routerService) Route(_ context.Context, req *adapterv1.RouteRequest) (*
 	if !ok {
 		return nil, errNoAssignment
 	}
+	if r.LoadReplicated {
+		metrics.AdapterHotRoutes(ctx, 1)
+	}
 	return &adapterv1.RouteResponse{Route: routeProto(r)}, nil
 }
 
-func (s *routerService) RouteBatch(_ context.Context, req *adapterv1.RouteBatchRequest) (*adapterv1.RouteBatchResponse, error) {
+func (s *routerService) RouteBatch(ctx context.Context, req *adapterv1.RouteBatchRequest) (*adapterv1.RouteBatchResponse, error) {
 	c := s.a.core.Load()
 	keys, err := sliceKeys(req.GetKeys(), c.prehashed)
 	if err != nil {
 		return nil, err
 	}
 	out := &adapterv1.RouteBatchResponse{Routes: make([]*adapterv1.Route, len(keys))}
+	var hot int64
 	for i, k := range keys {
 		r, ok := c.router.RouteKey(k)
 		if !ok {
 			return nil, errNoAssignment
 		}
+		if r.LoadReplicated {
+			hot++
+		}
 		out.Routes[i] = routeProto(r)
+	}
+	if hot > 0 {
+		metrics.AdapterHotRoutes(ctx, hot)
 	}
 	return out, nil
 }
@@ -137,6 +147,7 @@ func (s *routerService) GetStatus(ctx context.Context, req *adapterv1.RouterServ
 		Job:                a.label,
 		ReportingLoad:      a.cfg.ReportLoad,
 		Picker:             a.cfg.Picker,
+		HotPicker:          a.cfg.HotPicker,
 		AdapterIncarnation: a.incarnation,
 	}
 	if c == nil {

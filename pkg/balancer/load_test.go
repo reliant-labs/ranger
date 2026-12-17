@@ -374,3 +374,25 @@ func TestSetStatsUnmeasuredIsBalanced(t *testing.T) {
 		t.Errorf("NaN imbalance published as %v", a.Stats.Imbalance)
 	}
 }
+
+func TestMeasuredImbalance(t *testing.T) {
+	tasks := []keyspace.Task{{ID: "a"}, {ID: "b"}, {ID: "c", Capacity: 2}}
+	r := keyspace.Range{Start: 0, End: keyspace.Size}
+	// One range on a and b, served 3:1 by them (routers that do not spread
+	// it evenly), and c at the mean utilization: max/mean = 3/2.
+	load := []keyspace.RangeLoad{{Range: r, Load: 6, Task: "a"}, {Range: r, Load: 2, Task: "b"}, {Range: r, Load: 8, Task: "c"}}
+	if got, ok := MeasuredImbalance(tasks, load); !ok || math.Abs(got-1.5) > 1e-12 {
+		t.Errorf("MeasuredImbalance = %v, %v; want 1.5", got, ok)
+	}
+	// Unattributed load (the router source): unknown.
+	if _, ok := MeasuredImbalance(tasks, append(load, keyspace.RangeLoad{Range: r, Load: 1})); ok {
+		t.Error("unattributed load measured")
+	}
+	// No load, or only from tasks outside the set: unknown.
+	if _, ok := MeasuredImbalance(tasks, nil); ok {
+		t.Error("no load measured")
+	}
+	if _, ok := MeasuredImbalance(tasks, []keyspace.RangeLoad{{Range: r, Load: 1, Task: "gone"}}); ok {
+		t.Error("load of a departed task measured")
+	}
+}

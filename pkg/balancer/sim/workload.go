@@ -128,22 +128,54 @@ func HotKey(fraction, total float64) Workload {
 	return &hotKey{pos: uint64(keyspace.HashString("hot-key")), fraction: fraction, total: total}
 }
 
+// CoolingHotKey is HotKey until round coolAt, after which the key is no
+// hotter than any other and the load is uniform (the total is unchanged):
+// a hot spot that goes away, whose extra replicas a balancer should shed.
+func CoolingHotKey(fraction, total float64, coolAt int) Workload {
+	return &hotKey{pos: uint64(keyspace.HashString("hot-key")), fraction: fraction, total: total, coolAt: coolAt}
+}
+
 type hotKey struct {
 	pos             uint64
 	fraction, total float64
+	coolAt          int // 0: never
 }
 
-func (h *hotKey) Name() string { return fmt.Sprintf("hotkey(%.0f%%)", h.fraction*100) }
-func (h *hotKey) Load(_ int, r keyspace.Range) float64 {
-	l := (1 - h.fraction) * h.total * r.Fraction()
+func (h *hotKey) Name() string {
+	if h.coolAt > 0 {
+		return fmt.Sprintf("hotkey(%.0f%%, cools at %d)", h.fraction*100, h.coolAt)
+	}
+	return fmt.Sprintf("hotkey(%.0f%%)", h.fraction*100)
+}
+
+// share is the hot key's fraction of load in round.
+func (h *hotKey) share(round int) float64 {
+	if h.coolAt > 0 && round >= h.coolAt {
+		return 0
+	}
+	return h.fraction
+}
+
+func (h *hotKey) Load(round int, r keyspace.Range) float64 {
+	f := h.share(round)
+	l := (1 - f) * h.total * r.Fraction()
 	if r.Start <= h.pos && h.pos < r.End {
-		l += h.fraction * h.total
+		l += f * h.total
 	}
 	return l
 }
 
-// HottestKey implements Granular.
-func (h *hotKey) HottestKey(int) float64 { return h.fraction * h.total }
+// HottestKey implements Granular. A cooled key carries no more than any
+// other: the workload is then continuous.
+func (h *hotKey) HottestKey(round int) float64 { return h.share(round) * h.total }
+
+// Shifts implements Shifter: the round the key cools, if it does.
+func (h *hotKey) Shifts(rounds int) []int {
+	if h.coolAt > 0 && h.coolAt < rounds {
+		return []int{h.coolAt}
+	}
+	return nil
+}
 
 // HotRange puts hotShare of the load on one fixed contiguous range of
 // hotWidth (a fraction of the key space, placed by seed) and the rest

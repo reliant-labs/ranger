@@ -64,20 +64,22 @@ func (a *Assignment) ToProto() (*sharedv1.Assignment, error) {
 		}
 	}
 	return &sharedv1.Assignment{
-		JobId:      a.JobID,
-		Job:        &sharedv1.JobRef{Namespace: a.Namespace, Name: a.JobName},
-		Generation: a.Generation,
-		PublishId:  a.PublishID,
-		Tasks:      tasks,
-		Ranges:     tbl,
+		JobId:       a.JobID,
+		Job:         &sharedv1.JobRef{Namespace: a.Namespace, Name: a.JobName},
+		Generation:  a.Generation,
+		PublishId:   a.PublishID,
+		MinReplicas: uint32(a.MinReplicas),
+		Tasks:       tasks,
+		Ranges:      tbl,
 		Stats: &sharedv1.AssignmentStats{
-			Imbalance:  a.Stats.Imbalance,
-			KeyChurn:   a.Stats.KeyChurn,
-			TotalLoad:  a.Stats.TotalLoad,
-			RangeCount: uint32(a.Stats.RangeCount),
-			TaskCount:  uint32(a.Stats.TaskCount),
-			Balancer:   a.Stats.Balancer,
-			Reason:     a.Stats.Reason,
+			Imbalance:         a.Stats.Imbalance,
+			MeasuredImbalance: a.Stats.MeasuredImbalance,
+			KeyChurn:          a.Stats.KeyChurn,
+			TotalLoad:         a.Stats.TotalLoad,
+			RangeCount:        uint32(a.Stats.RangeCount),
+			TaskCount:         uint32(a.Stats.TaskCount),
+			Balancer:          a.Stats.Balancer,
+			Reason:            a.Stats.Reason,
 		},
 	}, nil
 }
@@ -155,14 +157,15 @@ func FromProto(p *sharedv1.Assignment) (*Assignment, error) {
 		}
 	}
 	a := &Assignment{
-		JobID:      p.GetJobId(),
-		Namespace:  p.GetJob().GetNamespace(),
-		JobName:    p.GetJob().GetName(),
-		Generation: p.GetGeneration(),
-		Leased:     leased,
-		PublishID:  p.GetPublishId(),
-		Tasks:      make(map[TaskID]Task, len(p.GetTasks())),
-		Ranges:     make([]RangeAssignment, n),
+		JobID:       p.GetJobId(),
+		Namespace:   p.GetJob().GetNamespace(),
+		JobName:     p.GetJob().GetName(),
+		Generation:  p.GetGeneration(),
+		Leased:      leased,
+		PublishID:   p.GetPublishId(),
+		MinReplicas: int(p.GetMinReplicas()),
+		Tasks:       make(map[TaskID]Task, len(p.GetTasks())),
+		Ranges:      make([]RangeAssignment, n),
 	}
 	ids := make([]TaskID, len(p.GetTasks()))
 	for i, t := range p.GetTasks() {
@@ -211,13 +214,14 @@ func FromProto(p *sharedv1.Assignment) (*Assignment, error) {
 	}
 	if st := p.GetStats(); st != nil {
 		a.Stats = Stats{
-			Imbalance:  st.GetImbalance(),
-			KeyChurn:   st.GetKeyChurn(),
-			TotalLoad:  st.GetTotalLoad(),
-			RangeCount: int(st.GetRangeCount()),
-			TaskCount:  int(st.GetTaskCount()),
-			Balancer:   st.GetBalancer(),
-			Reason:     st.GetReason(),
+			Imbalance:         st.GetImbalance(),
+			MeasuredImbalance: st.GetMeasuredImbalance(),
+			KeyChurn:          st.GetKeyChurn(),
+			TotalLoad:         st.GetTotalLoad(),
+			RangeCount:        int(st.GetRangeCount()),
+			TaskCount:         int(st.GetTaskCount()),
+			Balancer:          st.GetBalancer(),
+			Reason:            st.GetReason(),
 		}
 	}
 	if err := a.Validate(); err != nil {
@@ -230,6 +234,12 @@ func FromProto(p *sharedv1.Assignment) (*Assignment, error) {
 type RangeLoad struct {
 	Range Range
 	Load  float64
+	// Task is the task that reported serving Load, when the load source
+	// knows (rangelet, prometheus); empty when it does not (router). Load
+	// over one range from several tasks (its replicas) comes as several
+	// entries. Balancers ignore it; the control plane uses it to measure
+	// how evenly the tasks were actually loaded (Stats.MeasuredImbalance).
+	Task TaskID
 	// Samples is how many measurements (RecordLoad calls) Load sums: what
 	// tells a balancer how much of Load is sampling noise. 0 means unknown
 	// (an older SDK, or a load source that does not count), never "none".

@@ -422,11 +422,46 @@ func TestLoadFromProto(t *testing.T) {
 		{Start: 40, End: 50, Load: math.NaN()},
 	}}
 	got := LoadFromProto(p)
-	want := []RangeLoad{{Range{0, 10}, 1.5, 7}, {Range{30, Size}, 0, 0}}
+	want := []RangeLoad{{Range: Range{0, 10}, Load: 1.5, Samples: 7}, {Range: Range{30, Size}}}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("got %+v, want %+v", got, want)
 	}
 	if got := LoadFromProto(nil); len(got) != 0 {
 		t.Errorf("nil report: %v", got)
+	}
+}
+
+func TestMinReplicasRoundTripsAndSurvivesReconcile(t *testing.T) {
+	a := &Assignment{
+		JobID: "j", Generation: 4, MinReplicas: 2, Tasks: map[TaskID]Task{"a": {ID: "a"}, "b": {ID: "b"}},
+		Ranges: []RangeAssignment{{Start: 0, Replicas: []Replica{{Task: "a", Since: 4}, {Task: "b", Since: 4}}}},
+	}
+	p, err := a.ToProto()
+	if err != nil || p.GetMinReplicas() != 2 {
+		t.Fatalf("ToProto: min_replicas %d, %v", p.GetMinReplicas(), err)
+	}
+	back, err := FromProto(p)
+	if err != nil || back.MinReplicas != 2 || back.Clone().MinReplicas != 2 {
+		t.Fatalf("FromProto: %+v, %v", back, err)
+	}
+	// An older control plane's assignment has none: unknown, 0.
+	p.MinReplicas = 0
+	if old, err := FromProto(p); err != nil || old.MinReplicas != 0 {
+		t.Fatalf("absent min_replicas decoded as %d, %v", old.MinReplicas, err)
+	}
+
+	if next := Reconcile(nil, a, 5, facts{}).Next; next.MinReplicas != 2 {
+		t.Errorf("Reconcile dropped min_replicas: %d", next.MinReplicas)
+	}
+	// PinInFlight rebuilds its result field by field too.
+	prev := Reconcile(nil, a, 5, facts{}).Next
+	prev.Ranges[0].Replicas[0].State = StatePending
+	if pinned := PinInFlight(prev, a, map[TaskID]Task{"a": {ID: "a"}, "b": {ID: "b"}}); pinned.MinReplicas != 2 {
+		t.Errorf("PinInFlight dropped min_replicas: %d", pinned.MinReplicas)
+	}
+
+	a.MinReplicas = -1
+	if err := a.Validate(); err == nil {
+		t.Error("negative min_replicas validated")
 	}
 }

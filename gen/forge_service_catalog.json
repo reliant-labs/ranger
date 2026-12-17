@@ -1207,6 +1207,11 @@
               "Name": "adapter_incarnation",
               "ProtoType": "string",
               "IsOptional": false
+            },
+            {
+              "Name": "hot_picker",
+              "ProtoType": "string",
+              "IsOptional": false
             }
           ],
           "RouterServiceRecordLoadRequest": [
@@ -1419,6 +1424,10 @@
             {
               "name": "adapter_incarnation",
               "kind": "string"
+            },
+            {
+              "name": "hot_picker",
+              "kind": "string"
             }
           ],
           "ranger.adapter.v1.RouterServiceRecordLoadRequest": [
@@ -1467,6 +1476,10 @@
               "name": "replica_since",
               "kind": "uint64",
               "repeated": true
+            },
+            {
+              "name": "min_replicas",
+              "kind": "uint32"
             }
           ],
           "ranger.adapter.v1.Task": [
@@ -2366,6 +2379,10 @@
             {
               "name": "publish_id",
               "kind": "string"
+            },
+            {
+              "name": "min_replicas",
+              "kind": "uint32"
             }
           ],
           "shared.v1.AssignmentStats": [
@@ -2396,6 +2413,10 @@
             {
               "name": "reason",
               "kind": "string"
+            },
+            {
+              "name": "measured_imbalance",
+              "kind": "double"
             }
           ],
           "shared.v1.JobRef": [
@@ -3224,6 +3245,10 @@
             {
               "name": "reason",
               "kind": "string"
+            },
+            {
+              "name": "measured_imbalance",
+              "kind": "double"
             }
           ],
           "shared.v1.JobRef": [

@@ -95,7 +95,7 @@ func (s *rangelet) Load(ctx context.Context, job store.Job, tasks []store.Task, 
 		if _, ok := live[r.TaskID]; !ok || r.Age >= s.maxAge {
 			continue
 		}
-		b.add(r.TaskID, r.WindowStart, r.WindowEnd, r.Age, r.Report)
+		b.add(r.TaskID, keyspace.TaskID(r.TaskID), r.WindowStart, r.WindowEnd, r.Age, r.Report)
 	}
 	return sumWindow(b.series(), s.window), nil
 }

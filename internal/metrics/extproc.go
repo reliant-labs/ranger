@@ -85,6 +85,15 @@ var (
 		Since:       "v0.6.0",
 	}
 
+	extprocHotRoutesSpec = metrics.Spec{
+		Name:        "ranger_extproc_hot_routes",
+		Type:        metrics.Counter,
+		Unit:        "{request}",
+		Description: "Requests routed to a replica chosen by the job's hot_picker, because Ranger had load-replicated the key's range (more routable replicas than the assignment's min_replicas). A subset of ranger_extproc_requests{outcome=\"routed\"}.",
+		Attributes:  []metrics.Attribute{jobAttr},
+		Since:       "v0.7.0",
+	}
+
 	extprocWaitingMu sync.Mutex
 	extprocWaiting   = map[string]bool{}
 
@@ -92,11 +101,12 @@ var (
 	extprocDuration metric.Float64Histogram
 	extprocStreams  metric.Int64UpDownCounter
 	extprocRefused  metric.Int64Counter
+	extprocHot      metric.Int64Counter
 	refusedSets     = map[string]metric.MeasurementOption{}
 )
 
 func init() {
-	for _, s := range []metrics.Spec{extprocRequestsSpec, extprocDurationSpec, extprocStreamsSpec, extprocJobsWaitingSpec, extprocIdentityRefusedSpec} {
+	for _, s := range []metrics.Spec{extprocRequestsSpec, extprocDurationSpec, extprocStreamsSpec, extprocJobsWaitingSpec, extprocIdentityRefusedSpec, extprocHotRoutesSpec} {
 		if err := metrics.Default().Describe(s); err != nil {
 			panic(err)
 		}
@@ -115,10 +125,13 @@ func init() {
 	var err5 error
 	extprocRefused, err5 = meter.Int64Counter(extprocIdentityRefusedSpec.Name,
 		metric.WithUnit(extprocIdentityRefusedSpec.Unit), metric.WithDescription(extprocIdentityRefusedSpec.Description))
+	var err6 error
+	extprocHot, err6 = meter.Int64Counter(extprocHotRoutesSpec.Name,
+		metric.WithUnit(extprocHotRoutesSpec.Unit), metric.WithDescription(extprocHotRoutesSpec.Description))
 	for _, r := range ExtprocIdentityRefusals {
 		refusedSets[r] = metric.WithAttributeSet(attribute.NewSet(attribute.String("reason", r)))
 	}
-	if err := errors.Join(err1, err2, err3, err4, err5); err != nil {
+	if err := errors.Join(err1, err2, err3, err4, err5, err6); err != nil {
 		panic(err)
 	}
 	if _, err := meter.RegisterCallback(func(_ context.Context, o metric.Observer) error {
@@ -171,6 +184,14 @@ func RecordExtprocDecision(ctx context.Context, o ExtprocOutcome, j ExtprocJob, 
 	}
 	if j.set != nil {
 		extprocDuration.Record(ctx, seconds, j.set)
+	}
+}
+
+// RecordExtprocHotRoute counts one request whose replica the job's hot picker
+// chose (a load-replicated range).
+func RecordExtprocHotRoute(ctx context.Context, j ExtprocJob) {
+	if j.set != nil {
+		extprocHot.Add(ctx, 1, j.set)
 	}
 }
 

@@ -7,6 +7,84 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Hot-range replication (asymmetric key redundancy).** For a job with
+  `max_replicas > min_replicas`, weighted-move gives a range that no single
+  task can hold (its load per replica above `replicate_above` × the largest
+  task's fair load: typically one hot key) more replicas: a replicate step
+  raises it to the count that makes it not hot, up to `max_replicas`, on every
+  load-driven round, and phase 4 then sheds the new replicas' tasks of their
+  other ranges. A cooling step removes them once its load per replica after a
+  removal would be at most `unreplicate_below` × that load. Defaults 1.0 and
+  0.5: a 2× hysteresis band, so replica counts do not flap. Replica additions
+  and removals are budgeted from `move_churn` (cooling first); neither step
+  runs on membership-only rounds or without measured load (fail static); with
+  sample counts a replica is added on the lower end of the range's measured
+  load and removed on the upper end. `AssignmentStats.reason` counts the
+  replicas added and removed. Design: `docs/design/hot-range-replication.md`.
+- Published assignments carry the job's `min_replicas` (`Assignment.min_replicas`,
+  field 12; adapter `RoutingTable.min_replicas`, field 7). A range with more
+  routable replicas than that is **load-replicated** (`routing.LoadReplicated`),
+  and routers pick among its replicas with a **hot picker**, uniform random by
+  default: Go `routing.Config.HotPicker` (and `Route.LoadReplicated`; a nil
+  `HotPicker` follows `Picker`, so the default Router spreads and a Router
+  configured with `Picker: Rendezvous` keeps affinity unless it also sets
+  `HotPicker: routing.UniformRandom`),
+  extproc per-job `hot_picker: random | rendezvous`, adapter `--hot-picker`
+  (`RANGER_ADAPTER_HOT_PICKER`, reported as `GetStatus.hot_picker`, field 10),
+  Python `LocalRouter(hot_picker=...)`. The Go/Python conformance vectors carry
+  `min_replicas` and the expected `load_replicated` of every case.
+- `ranger sim`: `replicated` and `peak_replicas` columns (and per-round
+  `replicated_ranges`, `extra_replicas`, `max_range_replicas` in `--trace`),
+  the `hotkey-cooling` scenario (30% of load on one key until round 30), the
+  `hotkey-30` and `hotkey-cooling` scenarios with eight replicas, and
+  `--cool-at` for a custom hot key that cools. `sim.CoolingHotKey`,
+  `sim.CountReplicas`, `Trace.PeakReplicas`, `Result.FinalReplicas` and
+  `Result.PeakReplicas` in the Go API.
+- **Measured imbalance.** The leader measures, on every load-driven round,
+  max/mean of the load each task reported serving (over its capacity): the
+  gauge `ranger_measured_imbalance{job}` and `AssignmentStats.measured_imbalance`
+  (field 8, returned by `GetJobStatus`). Where `imbalance` is the balancer's
+  projection, which assumes a replicated range's load splits equally, this is
+  what tasks actually got: persistently above it means routers are not
+  spreading replicated ranges (an older router, `hot_picker: rendezvous`, a
+  custom picker). Load sources attribute load to tasks through the new
+  `keyspace.RangeLoad.Task`; the `rangelet` and `prometheus` sources do, the
+  `router` source cannot (the measure is then absent).
+- `ranger_extproc_hot_routes{job}` and `ranger_adapter_hot_routes` count the
+  requests and keys routed by the hot picker; `ranger extproc` (per job) and
+  `ranger adapter` log their effective `picker` and `hot_picker` at startup.
+
+### Changed
+
+- weighted-move adds a replica only to a hot range and removes replicas
+  from cooled ones. Before, with `max_replicas > 1`, phase 4 replicated
+  whichever range halving was convenient for and never removed a replica
+  from a range that cooled (a moving hot spot left 2,203 ranges replicated in
+  the simulator; now 0). Jobs with `max_replicas = 1` are unaffected; set
+  `replicate_above: 0` and `unreplicate_below: 0` for the old behavior.
+- With no hot picker configured, `ranger extproc`, `ranger adapter` and the
+  Python `LocalRouter` now spread a load-replicated range's requests over its
+  replicas instead of keeping each key on one by rendezvous hashing. Ranges at
+  `min_replicas`, and assignments from an older control plane
+  (`min_replicas` 0), route exactly as before. Set `hot_picker: rendezvous`
+  (or keep `max_replicas = 1`) where key affinity matters more than spreading,
+  e.g. an LLM session's KV cache.
+- The Python `RoutingTable.route(slice_key, picker="rendezvous",
+hot_picker="random")` defaults match the adapter's defaults; a caller routing
+  for an adapter run with other pickers must pass them (`LocalRouter` does).
+
+### Upgrade notes
+
+- **Jobs already running with `max_replicas > 1`** have replicas the old
+  balancer added for convenience. They count as load-replicated, so routers
+  spread their requests with `hot_picker: random` until the new balancer's
+  cooling step removes them, a few rebalances at `move_churn` per round.
+  Where key affinity matters, set `hot_picker: rendezvous` (extproc) or
+  `--hot-picker rendezvous` (adapter) before upgrading. Lowering a job's
+  `min_replicas` with `max_replicas` unchanged has the same transient.
+
 ## [0.6.0] - 2026-12-16
 
 ### Added

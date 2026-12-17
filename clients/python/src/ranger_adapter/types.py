@@ -62,6 +62,7 @@ class RouterStatus:
     reporting_load: bool
     picker: str
     adapter_incarnation: str
+    hot_picker: str = ""
 
 
 @dataclass(frozen=True)

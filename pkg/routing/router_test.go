@@ -378,3 +378,147 @@ func TestRouteLeasedStates(t *testing.T) {
 		}
 	}
 }
+
+// hotKeyCounts routes one key n times and counts the replicas it reached.
+func hotKeyCounts(ck *routing.Router, key string, n int) map[keyspace.TaskID]int {
+	counts := map[keyspace.TaskID]int{}
+	for range n {
+		r, _ := ck.RouteString(key)
+		counts[r.TaskID]++
+	}
+	return counts
+}
+
+func TestLoadReplicatedRule(t *testing.T) {
+	three := rangertest.RangeAssignment(0, rangertest.Rep("a", 1), rangertest.Rep("b", 1), rangertest.Rep("c", 1))
+	one := rangertest.RangeAssignment(keyspace.Size/2, rangertest.Rep("a", 1))
+	leasedPending := rangertest.RangeAssignment(0, // routable: only the PENDING one
+		rangertest.RepState("a", 1, keyspace.StateRevoking), rangertest.RepState("b", 2, keyspace.StatePending), rangertest.RepState("c", 2, keyspace.StateRevoking))
+	leasedActive := rangertest.RangeAssignment(0, // routable: both ACTIVE; the PENDING one is not
+		rangertest.RepState("a", 1, keyspace.StateActive), rangertest.RepState("b", 1, keyspace.StateActive), rangertest.RepState("c", 2, keyspace.StatePending))
+	for _, tc := range []struct {
+		name string
+		a    *keyspace.Assignment
+		want []bool
+	}{
+		{"min unknown", rangertest.Assignment(1, three, one), []bool{false, false}},
+		{"above min", withMin(rangertest.Assignment(1, three, one), 2), []bool{true, false}},
+		{"at min", withMin(rangertest.Assignment(1, three, one), 3), []bool{false, false}},
+		{"min 1 and one replica", withMin(rangertest.Assignment(1, three, one), 1), []bool{true, false}},
+		{"leased pending only", withMin(rangertest.Leased(rangertest.Assignment(2, leasedPending), nil), 1), []bool{false}},
+		{"leased active only counts", withMin(rangertest.Leased(rangertest.Assignment(2, leasedActive), nil), 1), []bool{true}},
+		{"leased active at min", withMin(rangertest.Leased(rangertest.Assignment(2, leasedActive), nil), 2), []bool{false}},
+	} {
+		for i, want := range tc.want {
+			if got := routing.LoadReplicated(tc.a, i); got != want {
+				t.Errorf("%s: range %d LoadReplicated = %v, want %v", tc.name, i, got, want)
+			}
+		}
+	}
+}
+
+func withMin(a *keyspace.Assignment, min int) *keyspace.Assignment {
+	a.MinReplicas = min
+	return a
+}
+
+// A hot key's requests spread over every replica of a load-replicated range
+// with a uniform HotPicker even when the Picker is rendezvous, while a range
+// at min_replicas, or one of a job whose min_replicas is unknown, keeps the
+// key on one replica. A nil HotPicker follows the Picker: a Router set up
+// for affinity keeps it unless told to spread.
+func TestHotPickerSpreadsOnlyLoadReplicatedRanges(t *testing.T) {
+	three := func(min int) *keyspace.Assignment {
+		a := rangertest.Assignment(1, rangertest.RangeAssignment(0, rangertest.Rep("a", 1), rangertest.Rep("b", 1), rangertest.Rep("c", 1)))
+		a.MinReplicas = min
+		return a
+	}
+	for _, tc := range []struct {
+		name      string
+		min       int
+		hotPicker routing.Picker
+		spread    bool
+	}{
+		{"load-replicated, uniform hot picker", 1, routing.UniformRandom, true},
+		{"load-replicated, nil hot picker follows the rendezvous picker", 1, nil, false},
+		{"load-replicated, rendezvous hot picker", 1, routing.Rendezvous, false},
+		{"at min_replicas", 3, nil, false},
+		{"min_replicas unknown", 0, nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := rangertest.New(t)
+			srv.Publish(three(tc.min))
+			ck := newRouter(t, srv, func(c *routing.Config) { c.Picker, c.HotPicker = routing.Rendezvous, tc.hotPicker })
+			if err := ck.Ready(testCtx(t)); err != nil {
+				t.Fatal(err)
+			}
+			counts := hotKeyCounts(ck, "hot-key", 3000)
+			if tc.spread {
+				for _, id := range []keyspace.TaskID{"a", "b", "c"} {
+					if f := float64(counts[id]) / 3000; math.Abs(f-1.0/3) > 0.06 {
+						t.Errorf("replica %s got %.3f of the hot key, want ≈ 1/3 (%v)", id, f, counts)
+					}
+				}
+			} else if len(counts) != 1 {
+				t.Errorf("key reached %d replicas, want one: %v", len(counts), counts)
+			}
+			if r, _ := ck.RouteString("hot-key"); r.LoadReplicated != (tc.min > 0 && tc.min < 3) {
+				t.Errorf("Route.LoadReplicated = %v", r.LoadReplicated)
+			}
+		})
+	}
+}
+
+// The Picker (not the HotPicker) serves ranges that are not load-replicated,
+// and the HotPicker serves only load-replicated ones.
+func TestHotPickerAndPickerAreDisjoint(t *testing.T) {
+	srv := rangertest.New(t)
+	a := rangertest.Assignment(1,
+		rangertest.RangeAssignment(0, rangertest.Rep("a", 1), rangertest.Rep("b", 1)),                                       // at min: ordinary
+		rangertest.RangeAssignment(keyspace.Size/2, rangertest.Rep("a", 1), rangertest.Rep("b", 1), rangertest.Rep("c", 1))) // load-replicated
+	a.MinReplicas = 2
+	srv.Publish(a)
+	var picker, hot int
+	ck := newRouter(t, srv, func(c *routing.Config) {
+		c.Picker = func(keyspace.Key, []routing.Replica) int { picker++; return 0 }
+		c.HotPicker = func(keyspace.Key, []routing.Replica) int { hot++; return 2 }
+	})
+	if err := ck.Ready(testCtx(t)); err != nil {
+		t.Fatal(err)
+	}
+	lo, _ := ck.RouteKey(keyspace.Key(5))
+	hi, _ := ck.RouteKey(keyspace.Key(keyspace.Size/2 + 5))
+	if lo.TaskID != "a" || lo.LoadReplicated || hi.TaskID != "c" || !hi.LoadReplicated || picker != 1 || hot != 1 {
+		t.Fatalf("lo %+v hi %+v picker calls %d hot calls %d", lo, hi, picker, hot)
+	}
+}
+
+// With no Picker at all, a nil HotPicker is uniform too: the Go Router's
+// default spreads load-replicated ranges.
+func TestDefaultRouterSpreadsHotRanges(t *testing.T) {
+	srv := rangertest.New(t)
+	a := rangertest.Assignment(1, rangertest.RangeAssignment(0, rangertest.Rep("a", 1), rangertest.Rep("b", 1), rangertest.Rep("c", 1)))
+	a.MinReplicas = 1
+	srv.Publish(a)
+	ck := newRouter(t, srv, nil)
+	if err := ck.Ready(testCtx(t)); err != nil {
+		t.Fatal(err)
+	}
+	if counts := hotKeyCounts(ck, "hot-key", 3000); len(counts) != 3 {
+		t.Errorf("default Router sent the hot key to %d replicas, want 3: %v", len(counts), counts)
+	}
+}
+
+func TestRouteStaysAllocationFreeWithHotRanges(t *testing.T) {
+	srv := rangertest.New(t)
+	a := rangertest.Assignment(1, rangertest.RangeAssignment(0, rangertest.Rep("a", 1), rangertest.Rep("b", 1), rangertest.Rep("c", 1)))
+	a.MinReplicas = 1
+	srv.Publish(a)
+	ck := newRouter(t, srv, nil)
+	if err := ck.Ready(testCtx(t)); err != nil {
+		t.Fatal(err)
+	}
+	if n := testing.AllocsPerRun(100, func() { _, _ = ck.RouteString("k") }); n != 0 {
+		t.Fatalf("Route allocates %v times", n)
+	}
+}

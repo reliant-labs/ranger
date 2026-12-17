@@ -57,26 +57,27 @@ RANGER_API_KEY=$DATAPLANE_KEY ranger adapter --mode rangelet \
     --task-id "$POD_NAME" --address "$POD_IP:8000"
 ```
 
-| Flag                                      | Env                                            | Default                    | Meaning                                                                          |
-| ----------------------------------------- | ---------------------------------------------- | -------------------------- | -------------------------------------------------------------------------------- |
-| `--mode`                                  | `RANGER_ADAPTER_MODE`                          | (required)                 | `router` or `rangelet`                                                           |
-| `--ranger`, `--namespace`, `--job`        | `RANGER_URL`, `RANGER_NAMESPACE`, `RANGER_JOB` | —, `default`, —            | the control plane and the job                                                    |
-| (none)                                    | `RANGER_API_KEY`                               |                            | the key; environment only, so it never shows in a process listing                |
-| `--socket`                                | `RANGER_ADAPTER_SOCKET`                        | `/run/ranger/adapter.sock` | the API's unix socket (path under 108 bytes); empty for none                     |
-| `--socket-mode`                           | `RANGER_ADAPTER_SOCKET_MODE`                   | `0660`                     | the socket's permissions: the access control                                     |
-| `--listen-tcp`                            | `RANGER_ADAPTER_LISTEN_TCP`                    | (off)                      | also serve on TCP, loopback only (e.g. `127.0.0.1:9006`)                         |
-| `--listen-tcp-allow-remote`               | `RANGER_ADAPTER_LISTEN_TCP_ALLOW_REMOTE`       | `false`                    | allow a non-loopback TCP address                                                 |
-| `--allow-shared-socket-dir`               | `RANGER_ADAPTER_ALLOW_SHARED_SOCKET_DIR`       | `false`                    | allow a socket directory others may write without the sticky bit (an `emptyDir`) |
-| `--admin-addr`                            | `RANGER_ADAPTER_ADMIN_ADDR`                    | `:9005`                    | `/healthz`, `/readyz`, `/metrics`                                                |
-| `--picker`                                | `RANGER_ADAPTER_PICKER`                        | `rendezvous`               | replica choice: `rendezvous` (a key keeps to one replica) or `random`            |
-| `--report-load`, `--reporter-id`          | `RANGER_ADAPTER_REPORT_LOAD`, `…_REPORTER_ID`  | `false`, hostname          | router mode: report `RecordLoad` to the router load source (proxy key)           |
-| `--task-id`                               | `TASK_ID`, then `POD_NAME`                     | hostname                   | rangelet mode: the task's stable id                                              |
-| `--address`, or `--pod-ip` + `--app-port` | `ADVERTISE_ADDR`, `POD_IP`, `RANGER_APP_PORT`  |                            | rangelet mode: where clients reach the **app**                                   |
-| `--capacity`, `--zone`, `--label k=v`     | `RANGER_CAPACITY`, `RANGER_ZONE`               | 1, —, —                    | rangelet mode: task metadata                                                     |
-| `--auto-start`                            | `RANGER_ADAPTER_AUTO_START`                    | `false`                    | rangelet mode: register at once instead of on the app's `Start`                  |
-| `--drain-timeout`, `--linger`             | `RANGER_DRAIN_TIMEOUT`, `RANGER_LINGER`        | `30s`, `2s`                | rangelet mode: shutdown drain bounds                                             |
-| `--handle-ttl`, `--max-handles`           | `RANGER_ADAPTER_HANDLE_TTL`, `…_MAX_HANDLES`   | `10m`, `65536`             | rangelet mode: handle table bounds                                               |
-| `--max-watchers`                          | `RANGER_ADAPTER_MAX_WATCHERS`                  | `64`                       | most open streams of each kind                                                   |
+| Flag                                      | Env                                            | Default                    | Meaning                                                                                    |
+| ----------------------------------------- | ---------------------------------------------- | -------------------------- | ------------------------------------------------------------------------------------------ |
+| `--mode`                                  | `RANGER_ADAPTER_MODE`                          | (required)                 | `router` or `rangelet`                                                                     |
+| `--ranger`, `--namespace`, `--job`        | `RANGER_URL`, `RANGER_NAMESPACE`, `RANGER_JOB` | —, `default`, —            | the control plane and the job                                                              |
+| (none)                                    | `RANGER_API_KEY`                               |                            | the key; environment only, so it never shows in a process listing                          |
+| `--socket`                                | `RANGER_ADAPTER_SOCKET`                        | `/run/ranger/adapter.sock` | the API's unix socket (path under 108 bytes); empty for none                               |
+| `--socket-mode`                           | `RANGER_ADAPTER_SOCKET_MODE`                   | `0660`                     | the socket's permissions: the access control                                               |
+| `--listen-tcp`                            | `RANGER_ADAPTER_LISTEN_TCP`                    | (off)                      | also serve on TCP, loopback only (e.g. `127.0.0.1:9006`)                                   |
+| `--listen-tcp-allow-remote`               | `RANGER_ADAPTER_LISTEN_TCP_ALLOW_REMOTE`       | `false`                    | allow a non-loopback TCP address                                                           |
+| `--allow-shared-socket-dir`               | `RANGER_ADAPTER_ALLOW_SHARED_SOCKET_DIR`       | `false`                    | allow a socket directory others may write without the sticky bit (an `emptyDir`)           |
+| `--admin-addr`                            | `RANGER_ADAPTER_ADMIN_ADDR`                    | `:9005`                    | `/healthz`, `/readyz`, `/metrics`                                                          |
+| `--picker`                                | `RANGER_ADAPTER_PICKER`                        | `rendezvous`               | replica choice: `rendezvous` (a key keeps to one replica) or `random`                      |
+| `--hot-picker`                            | `RANGER_ADAPTER_HOT_PICKER`                    | `random`                   | replica choice for a load-replicated range: `random` (spreads one hot key) or `rendezvous` |
+| `--report-load`, `--reporter-id`          | `RANGER_ADAPTER_REPORT_LOAD`, `…_REPORTER_ID`  | `false`, hostname          | router mode: report `RecordLoad` to the router load source (proxy key)                     |
+| `--task-id`                               | `TASK_ID`, then `POD_NAME`                     | hostname                   | rangelet mode: the task's stable id                                                        |
+| `--address`, or `--pod-ip` + `--app-port` | `ADVERTISE_ADDR`, `POD_IP`, `RANGER_APP_PORT`  |                            | rangelet mode: where clients reach the **app**                                             |
+| `--capacity`, `--zone`, `--label k=v`     | `RANGER_CAPACITY`, `RANGER_ZONE`               | 1, —, —                    | rangelet mode: task metadata                                                               |
+| `--auto-start`                            | `RANGER_ADAPTER_AUTO_START`                    | `false`                    | rangelet mode: register at once instead of on the app's `Start`                            |
+| `--drain-timeout`, `--linger`             | `RANGER_DRAIN_TIMEOUT`, `RANGER_LINGER`        | `30s`, `2s`                | rangelet mode: shutdown drain bounds                                                       |
+| `--handle-ttl`, `--max-handles`           | `RANGER_ADAPTER_HANDLE_TTL`, `…_MAX_HANDLES`   | `10m`, `65536`             | rangelet mode: handle table bounds                                                         |
+| `--max-watchers`                          | `RANGER_ADAPTER_MAX_WATCHERS`                  | `64`                       | most open streams of each kind                                                             |
 
 At startup the adapter reads the job (`GetJobStatus`) to learn its hash
 function. Until that read succeeds, every call answers `UNAVAILABLE` (`adapter
@@ -115,12 +116,38 @@ local.route("user:42").address
 ```
 
 `LocalRouter` subscribes to `WatchAssignment` and applies the routing rule
-itself: hash, find the range, then rendezvous over its replicas. The rule is
+itself: hash, find the range, then rendezvous over its replicas (or, for a
+range the balancer replicated because it was hot, the `hot_picker`: below). The rule is
 specified in [design/adapter.md](design/adapter.md#decision-5--the-routing-rule-spec)
 and a conformance test holds both sides to it, so `LocalRouter` and `Route`
 agree for every key. Use `LocalRouter` when you route on a hot path or route
 many keys per request. Use `RouterClient` when one local call per request is
 cheap next to the request itself (see [Performance](#performance)).
+
+> **Note: `--hot-picker` and key affinity.** When the job's `max_replicas` is
+> above its `min_replicas`, Ranger replicates hot ranges, and `--hot-picker
+random` (the default) then spreads those ranges' requests per request, so a
+> key on such a range no longer keeps to one replica. Jobs where affinity
+> matters more than spreading (an LLM's per-session KV cache) should run with
+> `--hot-picker rendezvous` or keep `max_replicas = 1`. The adapter logs its
+> effective `picker` and `hot_picker` once at startup.
+>
+> **Upgrading:** a job already running with `max_replicas > 1` before this
+> release has replicas the old balancer added. They count as load-replicated, so
+> their requests are spread until the new balancer's cooling step removes them,
+> which takes a few rebalances (bounded by `move_churn` per round). Run with
+> `--hot-picker rendezvous` when you upgrade to avoid the transient.
+
+**Hot ranges.** A range is _load-replicated_ when the table's `min_replicas`
+is positive and the range lists more replicas than that: the extras exist
+because the range was hot. `Route` picks among a load-replicated range's
+replicas with `--hot-picker` (`random` by default, so even one hot key's
+requests spread over all of them) and among every other range's with
+`--picker`. `GetStatus` reports both. `min_replicas` 0 on the wire (an older
+control plane) means unknown: no range is load-replicated. Affinity-sensitive
+jobs (an LLM's KV cache) run with `--hot-picker rendezvous`, or keep
+`max_replicas` at 1. A `LocalRouter` must be given the adapter's
+`--hot-picker` too (`hot_picker=`), exactly as for `--picker`.
 
 **A route says where to send a key, not what a task may serve.** In a LEASED
 job, a range that is being handed off routes to its incoming `PENDING`
@@ -361,6 +388,8 @@ grpc.insecure_channel(target, options=[("grpc.compression_enabled_algorithms_bit
 
 Metrics on `--admin-addr` `/metrics`: `ranger_adapter_requests` (by method and
 code), `ranger_adapter_handles`, `ranger_adapter_handle_evictions` (a steady
-rate means the app leaks handles) and `ranger_adapter_watchers`, plus the SDK
+rate means the app leaks handles), `ranger_adapter_watchers` and
+`ranger_adapter_hot_routes` (keys `Route` and `RouteBatch` sent to a replica
+the `--hot-picker` chose), plus the SDK
 logs. `GetStatus` gives the application's view: ready, generation, owned
 fraction, lease expiry, misrouted requests and draining.

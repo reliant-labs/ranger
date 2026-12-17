@@ -10,11 +10,17 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	connect "connectrpc.com/connect/v2"
 	"connectrpc.com/connect/v2/connecthttp"
+
+	"go.opentelemetry.io/otel"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 
 	"github.com/reliant-labs/forge/pkg/testkit"
 
@@ -46,7 +52,8 @@ type harnessOpts struct {
 	infoErr   error
 	tweak     func(*adapter.Config)
 	fakeOpts  []rangertest.Option
-	noStartup bool // do not wait for the job read
+	noStartup bool         // do not wait for the job read
+	log       *slog.Logger // nil discards
 }
 
 // shortDir returns a fresh directory under /tmp: t.TempDir paths can exceed
@@ -101,7 +108,11 @@ func newHarness(t testing.TB, o harnessOpts) *harness {
 	if o.tweak != nil {
 		o.tweak(&cfg)
 	}
-	a, err := adapter.New(cfg, quiet)
+	logger := o.log
+	if logger == nil {
+		logger = quiet
+	}
+	a, err := adapter.New(cfg, logger)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -322,5 +333,184 @@ func TestResponsesAreNeverCompressed(t *testing.T) {
 	}
 	if info.ReceiveStats.Size < 10_000 || info.ReceiveStats.CompressedSize != 0 {
 		t.Fatalf("response stats %+v (encoding %q): want a large, uncompressed message", info.ReceiveStats, info.ResponseEncoding)
+	}
+}
+
+// threeReplicas is one range held by a, b and c, published with min_replicas
+// min.
+func threeReplicas(gen uint64, min int) *keyspace.Assignment {
+	a := rangertest.Assignment(gen, rangertest.RangeAssignment(0, rangertest.Rep("a", 1), rangertest.Rep("b", 1), rangertest.Rep("c", 1)))
+	a.MinReplicas = min
+	return a
+}
+
+// TestRoutingTableCarriesMinReplicas: the table a client routes from says the
+// job's min_replicas, 0 when the assignment carries none.
+func TestRoutingTableCarriesMinReplicas(t *testing.T) {
+	for _, min := range []int{0, 1, 3} {
+		if got := adapter.RoutingTable(threeReplicas(2, min)).GetMinReplicas(); got != uint32(min) {
+			t.Errorf("table min_replicas = %d, want %d", got, min)
+		}
+	}
+}
+
+// TestHotPickerRoutesLoadReplicatedRanges: Route spreads one key over a
+// load-replicated range's replicas by default, keeps it on one with
+// --hot-picker rendezvous, and keeps a range at min_replicas on its rendezvous
+// replica whatever the hot picker; GetStatus reports the hot picker.
+func TestHotPickerRoutesLoadReplicatedRanges(t *testing.T) {
+	read := hotRoutesReader(t)
+	for _, tc := range []struct {
+		name      string
+		hotPicker string
+		min       int
+		spread    bool
+		wantHot   string
+		hot       int64 // keys counted by ranger_adapter_hot_routes
+	}{
+		{"default random", "", 1, true, "random", 300},
+		{"rendezvous", adapter.PickerRendezvous, 1, false, "rendezvous", 300},
+		{"at min_replicas", "", 3, false, "random", 0},
+		{"min_replicas unknown", "", 0, false, "random", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t, harnessOpts{mode: adapter.ModeRouter, tweak: func(c *adapter.Config) { c.HotPicker = tc.hotPicker }})
+			h.fake.Publish(threeReplicas(2, tc.min))
+			ctx := context.Background()
+			st, err := h.router.GetStatus(ctx, &adapterv1.RouterServiceGetStatusRequest{WaitReady: true})
+			if err != nil || st.GetHotPicker() != tc.wantHot || st.GetPicker() != "rendezvous" {
+				t.Fatalf("GetStatus = %v, %v", st, err)
+			}
+			got := map[string]int{}
+			before := read()
+			for range 300 {
+				r, err := h.router.Route(ctx, &adapterv1.RouteRequest{Key: text("hot-key")})
+				if err != nil {
+					t.Fatal(err)
+				}
+				got[r.GetRoute().GetTaskId()]++
+			}
+			// Hot-picked whatever the hot picker: min_replicas decides.
+			if hot, want := read()-before, tc.hot; hot != want {
+				t.Errorf("ranger_adapter_hot_routes rose by %d, want %d", hot, want)
+			}
+			if tc.spread && len(got) != 3 {
+				t.Errorf("hot key reached %v, want all three replicas", got)
+			}
+			if !tc.spread && len(got) != 1 {
+				t.Errorf("hot key reached %v, want one replica", got)
+			}
+		})
+	}
+}
+
+func TestConfigRejectsUnknownHotPicker(t *testing.T) {
+	if _, err := adapter.New(adapter.Config{Mode: adapter.ModeRouter, Ranger: rangertest.New(t).Config(), HotPicker: "uniform"}, quiet); err == nil {
+		t.Fatal("an unknown hot picker was accepted")
+	}
+}
+
+// RouteBatch counts one hot route per key in a load-replicated range, and none
+// for a range at min_replicas.
+func TestRouteBatchCountsHotRoutes(t *testing.T) {
+	read := hotRoutesReader(t)
+	for _, tc := range []struct {
+		name string
+		min  int
+		want int64
+	}{{"load-replicated", 1, 5}, {"at min_replicas", 3, 0}} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t, harnessOpts{mode: adapter.ModeRouter})
+			h.fake.Publish(threeReplicas(2, tc.min))
+			ctx := context.Background()
+			if _, err := h.router.GetStatus(ctx, &adapterv1.RouterServiceGetStatusRequest{WaitReady: true}); err != nil {
+				t.Fatal(err)
+			}
+			before := read()
+			keys := make([]*adapterv1.Key, 5)
+			for i := range keys {
+				keys[i] = text("k" + strconv.Itoa(i))
+			}
+			if _, err := h.router.RouteBatch(ctx, &adapterv1.RouteBatchRequest{Keys: keys}); err != nil {
+				t.Fatal(err)
+			}
+			if got := read() - before; got != tc.want {
+				t.Errorf("ranger_adapter_hot_routes rose by %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
+// The adapter says at startup what its pickers do.
+func TestStartupLogsPickers(t *testing.T) {
+	for _, tc := range []struct{ hot, want string }{
+		{"", "hot_picker=random"},
+		{adapter.PickerRendezvous, "hot_picker=rendezvous"},
+	} {
+		var buf syncBuffer
+		newHarness(t, harnessOpts{mode: adapter.ModeRouter, log: slog.New(slog.NewTextHandler(&buf, nil)),
+			tweak: func(c *adapter.Config) { c.HotPicker = tc.hot }})
+		out := buf.String()
+		want := []string{"routing pickers", "picker=rendezvous", tc.want}
+		if tc.hot == "" {
+			want = append(want, "load-replicated ranges are spread per request; others keep key affinity")
+		} else {
+			want = append(want, "every range uses rendezvous routing")
+		}
+		for _, w := range want {
+			if !strings.Contains(out, w) {
+				t.Errorf("startup log lacks %q:\n%s", w, out)
+			}
+		}
+	}
+}
+
+type syncBuffer struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
+}
+
+var (
+	metricsOnce sync.Once
+	metricsRead *sdkmetric.ManualReader
+)
+
+// hotRoutesReader installs (once per process) a reader on the global meter
+// provider, which the metrics package's instruments delegate to, and returns
+// a func reading ranger_adapter_hot_routes.
+func hotRoutesReader(t *testing.T) func() int64 {
+	t.Helper()
+	metricsOnce.Do(func() {
+		metricsRead = sdkmetric.NewManualReader()
+		otel.SetMeterProvider(sdkmetric.NewMeterProvider(sdkmetric.WithReader(metricsRead)))
+	})
+	return func() int64 {
+		var rm metricdata.ResourceMetrics
+		if err := metricsRead.Collect(context.Background(), &rm); err != nil {
+			t.Fatal(err)
+		}
+		var sum int64
+		for _, sm := range rm.ScopeMetrics {
+			for _, m := range sm.Metrics {
+				if d, ok := m.Data.(metricdata.Sum[int64]); ok && m.Name == "ranger_adapter_hot_routes" {
+					for _, dp := range d.DataPoints {
+						sum += dp.Value
+					}
+				}
+			}
+		}
+		return sum
 	}
 }
