@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-17
+
 ### Added
 
 - **Delta-encoded assignment watches.** A `WatchAssignment` caller that sets
@@ -47,7 +49,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Server.AssignmentsSent` test the fallback.
 - `pkg/keyspace`: `Assignment.Digest`, `NewDelta`, `ApplyDelta`,
   `ApplyDeltaPath` (`ErrDeltaBase`, `ErrDeltaDigest`, `MaxDeltaPath`).
-
+- `ranger.disable_watch_deltas` (`RANGER_DISABLE_WATCH_DELTAS`) makes the
+  server send full assignments only, like a server that predates deltas.
+- Metrics: `ranger_watch_sent_bytes{kind=full|delta}`,
+  `ranger_watch_delta_ratio`, `ranger_watch_delta_fallbacks{reason}`.
 - **Why a job stops publishing is now visible** (#31). Each step of a job
   leader's loop ends with an outcome: published, unchanged, or why it
   decided nothing (quarantined, handoff_pending, lease_deadline,
@@ -84,10 +89,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `keyspace.FromProto` refuses a replica task index at or above 2^31 on
   32-bit platforms instead of panicking.
-- `ranger.disable_watch_deltas` (`RANGER_DISABLE_WATCH_DELTAS`) makes the
-  server send full assignments only, like a server that predates deltas.
-- Metrics: `ranger_watch_sent_bytes{kind=full|delta}`,
-  `ranger_watch_delta_ratio`, `ranger_watch_delta_fallbacks{reason}`.
 - LEASED jobs no longer freeze when the control plane keeps losing a job's
   lease for a moment, as happens with a starved database (#31). Before, a
   replica that took the lease back under the same epoch, meaning no other
@@ -618,7 +619,8 @@ shipped as a private preview; this release adds the following.
 - `ranger sidecar`: a shutdown before the first assignment arrived no longer
   lingers as though every range had moved away.
 
-[Unreleased]: https://github.com/reliant-labs/ranger/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/reliant-labs/ranger/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/reliant-labs/ranger/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/reliant-labs/ranger/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/reliant-labs/ranger/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/reliant-labs/ranger/compare/v0.4.0...v0.5.0
