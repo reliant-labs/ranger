@@ -137,6 +137,7 @@ func (s *routerService) GetStatus(ctx context.Context, req *adapterv1.RouterServ
 		Job:                a.label,
 		ReportingLoad:      a.cfg.ReportLoad,
 		Picker:             a.cfg.Picker,
+		HotPicker:          a.cfg.HotPicker,
 		AdapterIncarnation: a.incarnation,
 	}
 	if c == nil {

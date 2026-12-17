@@ -662,7 +662,7 @@ operatorConfigEnvMap = lambda c: OperatorConfig, config_secrets: [str] -> {str: 
 }
 
 # forge:section schema AdapterConfig
-# forge:hash=f00d8982269eb1492d2e4c955a9b343d3b302ef7ad2b16a07197c211d7cacc0a
+# forge:hash=7d3d94836772d5ad95c84405c48021597b1a66b4740b3b6def8c148702d3b627
 schema AdapterConfig:
     # router: serve RouterService (route keys). rangelet: also make the app a task of the job and serve RangeletService (ownership, handles, load, drain).
     mode: str
@@ -720,6 +720,8 @@ schema AdapterConfig:
     otlp_endpoint: str = ""
     # Allow the socket's directory to be writable by group or others (anyone there could replace the socket). Needed for a Kubernetes emptyDir, which is world-writable but mounted only by this pod's containers.
     allow_shared_socket_dir: bool = False
+    # How Route chooses among the replicas of a load-replicated range (one the balancer replicated because it was hot): random (spreads even one hot key) or rendezvous (a key keeps to one replica; use it where per-key affinity beats spreading, e.g. a KV cache). Other ranges use --picker.
+    hot_picker: str = "random"
 
     check:
         namespace != "", "namespace = \"\" cannot reach the process: an empty RANGER_NAMESPACE counts as unset, so it would load the default \"default\" — set a value, or pass --namespace= in the workload's args to make it empty"
@@ -731,6 +733,7 @@ schema AdapterConfig:
         linger != "", "linger = \"\" cannot reach the process: an empty RANGER_LINGER counts as unset, so it would load the default \"2s\" — set a value"
         handle_ttl != "", "handle_ttl = \"\" cannot reach the process: an empty RANGER_ADAPTER_HANDLE_TTL counts as unset, so it would load the default \"10m\" — set a value"
         log_level != "", "log_level = \"\" cannot reach the process: an empty RANGER_ADAPTER_LOG_LEVEL counts as unset, so it would load the default \"info\" — set a value, or pass --log-level= in the workload's args to make it empty"
+        hot_picker != "", "hot_picker = \"\" cannot reach the process: an empty RANGER_ADAPTER_HOT_PICKER counts as unset, so it would load the default \"random\" — set a value, or pass --hot-picker= in the workload's args to make it empty"
 
 # forge:section env-map adapterConfigEnvMap
 # forge:hash=79ef8ef05d95cd32bbd6fbe84643f2f9f855f50df4f815f78721b8c2f3136281
@@ -785,7 +788,7 @@ adapterConfigEnvMap = lambda c: AdapterConfig, config_secrets: [str] -> {str: st
         "adapterConfigEnvMap: config_secrets names ${[_n for _n in config_secrets if _n not in _sensitive]}, which is not a `sensitive` field of AdapterConfig. Sensitive fields: ${sorted([_k for _k in _sensitive])}. Add `sensitive: true` to the field's (forge.v1.config) annotation in its config proto, or drop the name from this workload's config_secrets."
     {
         # forge:section adapterConfigEnvMap values (root)
-        # forge:hash=79cc30f458dfda925df1475f4f278f557091ee7817e593cd142c84ef8c133174
+        # forge:hash=1d44a9b02cc7ec53021e6f0e572da9234e4ff799d08c32d759df885fe8730538
         "RANGER_ADAPTER_MODE" = c.mode
         "RANGER_URL" = c.ranger_url
         "RANGER_NAMESPACE" = c.namespace
@@ -813,6 +816,7 @@ adapterConfigEnvMap = lambda c: AdapterConfig, config_secrets: [str] -> {str: st
         "RANGER_ADAPTER_LOG_LEVEL" = c.log_level
         "RANGER_ADAPTER_OTLP_ENDPOINT" = c.otlp_endpoint
         "RANGER_ADAPTER_ALLOW_SHARED_SOCKET_DIR" = "true" if c.allow_shared_socket_dir else "false"
+        "RANGER_ADAPTER_HOT_PICKER" = c.hot_picker
 
         # forge:section adapterConfigEnvMap values (end)
         # forge:hash=f4eabee1f7e528e6e5f7aac093196a492844b3643ad35d253fe3a4a019a4a2d3

@@ -264,7 +264,7 @@ func (r *runner) step(ctx context.Context, trig trigger) error {
 		// The balancer is happy with the assignment, but the store's history
 		// no longer reaches it (or tasks hold generations above it): publish
 		// it again, above everything seen, so every watcher converges.
-		next = r.finish(r.prev, r.prev.Stats.Balancer, reasonResync)
+		next = r.finish(r.prev, st.MinReplicas, r.prev.Stats.Balancer, reasonResync)
 		detail = "history regressed; republishing the current assignment"
 	}
 	if next == nil {
@@ -375,7 +375,7 @@ func (r *runner) balance(ctx context.Context, st jobspec.Settings, eligible []st
 		err = r.guarded(ctx, "check_result", func() error { return balancer.CheckResult(in, res) })
 	}
 	if err == nil && res.Changed {
-		next = r.finish(res.Assignment, b.Name(), p.reason)
+		next = r.finish(res.Assignment, st.MinReplicas, b.Name(), p.reason)
 		if verr := next.Validate(); verr != nil {
 			err = fmt.Errorf("balancer produced an invalid assignment: %w", verr)
 		}
@@ -394,11 +394,13 @@ func (r *runner) balance(ctx context.Context, st jobspec.Settings, eligible []st
 }
 
 // finish turns a balancer's proposal into the next generation: identity,
-// generation number, continuity stamps and the stats the caller owns.
-func (r *runner) finish(a *keyspace.Assignment, balancerName, reason string) *keyspace.Assignment {
+// generation number, continuity stamps, the job's min_replicas (which routers
+// use to tell load replicas from the floor) and the stats the caller owns.
+func (r *runner) finish(a *keyspace.Assignment, minReplicas int, balancerName, reason string) *keyspace.Assignment {
 	job := r.currentJob()
 	next := a.Clone()
 	next.JobID, next.Namespace, next.JobName = job.ID, job.Namespace, job.Name
+	next.MinReplicas = minReplicas
 	next.Generation = r.nextGeneration()
 	keyspace.StampSince(r.prev, next)
 	next.Stats.KeyChurn = keyspace.KeyChurn(r.prev, next)

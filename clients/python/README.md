@@ -64,7 +64,7 @@ key's range, for failover.
 ```python
 from ranger_adapter import LocalRouter
 
-router = LocalRouter("unix:///run/ranger/adapter.sock")   # picker="rendezvous" (default)
+router = LocalRouter("unix:///run/ranger/adapter.sock")   # picker="rendezvous", hot_picker="random" (defaults)
 router.wait_ready(30)
 backend = router.route("user:42").address
 router.on_change = lambda generation: print("assignment changed", generation)
@@ -81,6 +81,14 @@ from the last table. Its `picker` must match the adapter's `--picker`; with
 the default `rendezvous` it agrees with `RouterClient.route` for every key
 (the rule is specified in the design doc, and a conformance test holds the
 two to it). Use `picker="random"` for an adapter run with `--picker random`.
+
+A range the balancer replicated because it was hot (the table's `min_replicas`
+is positive and the range lists more replicas than that) is picked with
+`hot_picker` instead, `"random"` by default so one hot key's requests spread
+over all its replicas; `hot_picker` must match the adapter's `--hot-picker`
+(use `"rendezvous"` where per-key affinity, e.g. a KV cache, beats spreading).
+`min_replicas` 0 means unknown: no range is treated as hot. `router.status()`
+reports the adapter's `hot_picker`.
 
 ## Quick start: own keys
 

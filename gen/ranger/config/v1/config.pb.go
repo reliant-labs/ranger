@@ -1290,6 +1290,7 @@ type AdapterConfig struct {
 	LogLevel             string                 `protobuf:"bytes,26,opt,name=log_level,json=logLevel,proto3" json:"log_level,omitempty"`
 	OtlpEndpoint         string                 `protobuf:"bytes,27,opt,name=otlp_endpoint,json=otlpEndpoint,proto3" json:"otlp_endpoint,omitempty"`
 	AllowSharedSocketDir bool                   `protobuf:"varint,28,opt,name=allow_shared_socket_dir,json=allowSharedSocketDir,proto3" json:"allow_shared_socket_dir,omitempty"`
+	HotPicker            string                 `protobuf:"bytes,29,opt,name=hot_picker,json=hotPicker,proto3" json:"hot_picker,omitempty"`
 	unknownFields        protoimpl.UnknownFields
 	sizeCache            protoimpl.SizeCache
 }
@@ -1518,6 +1519,13 @@ func (x *AdapterConfig) GetAllowSharedSocketDir() bool {
 		return x.AllowSharedSocketDir
 	}
 	return false
+}
+
+func (x *AdapterConfig) GetHotPicker() string {
+	if x != nil {
+		return x.HotPicker
+	}
+	return ""
 }
 
 var File_ranger_config_v1_config_proto protoreflect.FileDescriptor
@@ -1801,7 +1809,7 @@ const file_ranger_config_v1_config_proto_rawDesc = "" +
 	"-RANGER_OPERATOR_POLICY_MIN_REBALANCE_INTERVAL\x12\x1dpolicy-min-rebalance-interval\x1a\x0310s*7The shortest rebalanceInterval a RangerJob may ask for.R\x1apolicyMinRebalanceInterval\x12\xbb\x01\n" +
 	"\x13policy_min_task_ttl\x18\x15 \x01(\v2\x19.google.protobuf.DurationBq\x82\xce\x18m\n" +
 	"#RANGER_OPERATOR_POLICY_MIN_TASK_TTL\x12\x13policy-min-task-ttl\x1a\x025s*-The shortest taskTTL a RangerJob may ask for.R\x10policyMinTaskTtl:\x16\xca\xc1\x18\x12\n" +
-	"\x06ranger\x12\boperator\"\xda(\n" +
+	"\x06ranger\x12\boperator\"\xce+\n" +
 	"\rAdapterConfig\x12\xce\x01\n" +
 	"\x04mode\x18\x01 \x01(\tB\xb9\x01\x82\xce\x18\xb4\x01\n" +
 	"\x13RANGER_ADAPTER_MODE\x12\x04mode \x01*\x94\x01router: serve RouterService (route keys). rangelet: also make the app a task of the job and serve RangeletService (ownership, handles, load, drain).R\x04mode\x12`\n" +
@@ -1877,7 +1885,11 @@ const file_ranger_config_v1_config_proto_rawDesc = "" +
 	"\rotlp_endpoint\x18\x1b \x01(\tB\x9d\x01\x82\xce\x18\x98\x01\n" +
 	"\x1cRANGER_ADAPTER_OTLP_ENDPOINT\x12\rotlp-endpoint*iOTLP endpoint for traces and metrics; empty exports nothing (the admin listener's /metrics still serves).R\fotlpEndpoint\x12\xd4\x02\n" +
 	"\x17allow_shared_socket_dir\x18\x1c \x01(\bB\x9c\x02\x82\xce\x18\x97\x02\n" +
-	"&RANGER_ADAPTER_ALLOW_SHARED_SOCKET_DIR\x12\x17allow-shared-socket-dir\x1a\x05false*\xcc\x01Allow the socket's directory to be writable by group or others (anyone there could replace the socket). Needed for a Kubernetes emptyDir, which is world-writable but mounted only by this pod's containers.R\x14allowSharedSocketDir:\x15\xca\xc1\x18\x11\n" +
+	"&RANGER_ADAPTER_ALLOW_SHARED_SOCKET_DIR\x12\x17allow-shared-socket-dir\x1a\x05false*\xcc\x01Allow the socket's directory to be writable by group or others (anyone there could replace the socket). Needed for a Kubernetes emptyDir, which is world-writable but mounted only by this pod's containers.R\x14allowSharedSocketDir\x12\xf1\x02\n" +
+	"\n" +
+	"hot_picker\x18\x1d \x01(\tB\xd1\x02\x82\xce\x18\xcc\x02\n" +
+	"\x19RANGER_ADAPTER_HOT_PICKER\x12\n" +
+	"hot-picker\x1a\x06random*\x9a\x02How Route chooses among the replicas of a load-replicated range (one the balancer replicated because it was hot): random (spreads even one hot key) or rendezvous (a key keeps to one replica; use it where per-key affinity beats spreading, e.g. a KV cache). Other ranges use --picker.R\thotPicker:\x15\xca\xc1\x18\x11\n" +
 	"\x06ranger\x12\aadapterB>Z<github.com/reliant-labs/ranger/gen/ranger/config/v1;configv1b\x06proto3"
 
 var (

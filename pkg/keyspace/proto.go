@@ -64,12 +64,13 @@ func (a *Assignment) ToProto() (*sharedv1.Assignment, error) {
 		}
 	}
 	return &sharedv1.Assignment{
-		JobId:      a.JobID,
-		Job:        &sharedv1.JobRef{Namespace: a.Namespace, Name: a.JobName},
-		Generation: a.Generation,
-		PublishId:  a.PublishID,
-		Tasks:      tasks,
-		Ranges:     tbl,
+		JobId:       a.JobID,
+		Job:         &sharedv1.JobRef{Namespace: a.Namespace, Name: a.JobName},
+		Generation:  a.Generation,
+		PublishId:   a.PublishID,
+		MinReplicas: uint32(a.MinReplicas),
+		Tasks:       tasks,
+		Ranges:      tbl,
 		Stats: &sharedv1.AssignmentStats{
 			Imbalance:  a.Stats.Imbalance,
 			KeyChurn:   a.Stats.KeyChurn,
@@ -155,14 +156,15 @@ func FromProto(p *sharedv1.Assignment) (*Assignment, error) {
 		}
 	}
 	a := &Assignment{
-		JobID:      p.GetJobId(),
-		Namespace:  p.GetJob().GetNamespace(),
-		JobName:    p.GetJob().GetName(),
-		Generation: p.GetGeneration(),
-		Leased:     leased,
-		PublishID:  p.GetPublishId(),
-		Tasks:      make(map[TaskID]Task, len(p.GetTasks())),
-		Ranges:     make([]RangeAssignment, n),
+		JobID:       p.GetJobId(),
+		Namespace:   p.GetJob().GetNamespace(),
+		JobName:     p.GetJob().GetName(),
+		Generation:  p.GetGeneration(),
+		Leased:      leased,
+		PublishID:   p.GetPublishId(),
+		MinReplicas: int(p.GetMinReplicas()),
+		Tasks:       make(map[TaskID]Task, len(p.GetTasks())),
+		Ranges:      make([]RangeAssignment, n),
 	}
 	ids := make([]TaskID, len(p.GetTasks()))
 	for i, t := range p.GetTasks() {

@@ -46,7 +46,7 @@ func TestAdapterConfigRangeletFromEnv(t *testing.T) {
 		got.TaskID != "pod-1" || got.Address != "10.1.2.3:8000" || got.Labels["a"] != "b" {
 		t.Fatalf("unexpected config: %+v", got)
 	}
-	if got.Picker != "rendezvous" || got.DrainTimeout != 30*time.Second || got.Linger != 2*time.Second ||
+	if got.Picker != "rendezvous" || got.HotPicker != "random" || got.DrainTimeout != 30*time.Second || got.Linger != 2*time.Second ||
 		got.HandleTTL != 10*time.Minute || got.MaxHandles != 65536 || got.MaxWatchers != 64 || got.AutoStart || got.ReportLoad {
 		t.Fatalf("unexpected defaults: %+v", got)
 	}
@@ -68,7 +68,7 @@ func TestAdapterConfigRouterNeedsNoIdentity(t *testing.T) {
 
 func TestAdapterCommandRegisteredWithDocumentedDefaults(t *testing.T) {
 	c := newAdapterCmd(Deps{})
-	for flag, want := range map[string]string{"socket": "/run/ranger/adapter.sock", "socket-mode": "0660", "allow-shared-socket-dir": "false", "admin-addr": ":9005", "picker": "rendezvous"} {
+	for flag, want := range map[string]string{"socket": "/run/ranger/adapter.sock", "socket-mode": "0660", "allow-shared-socket-dir": "false", "admin-addr": ":9005", "picker": "rendezvous", "hot-picker": "random"} {
 		if f := c.Flags().Lookup(flag); f == nil || f.DefValue != want {
 			t.Errorf("--%s default = %v, want %s", flag, f, want)
 		}

@@ -324,3 +324,70 @@ func TestResponsesAreNeverCompressed(t *testing.T) {
 		t.Fatalf("response stats %+v (encoding %q): want a large, uncompressed message", info.ReceiveStats, info.ResponseEncoding)
 	}
 }
+
+// threeReplicas is one range held by a, b and c, published with min_replicas
+// min.
+func threeReplicas(gen uint64, min int) *keyspace.Assignment {
+	a := rangertest.Assignment(gen, rangertest.RangeAssignment(0, rangertest.Rep("a", 1), rangertest.Rep("b", 1), rangertest.Rep("c", 1)))
+	a.MinReplicas = min
+	return a
+}
+
+// TestRoutingTableCarriesMinReplicas: the table a client routes from says the
+// job's min_replicas, 0 when the assignment carries none.
+func TestRoutingTableCarriesMinReplicas(t *testing.T) {
+	for _, min := range []int{0, 1, 3} {
+		if got := adapter.RoutingTable(threeReplicas(2, min)).GetMinReplicas(); got != uint32(min) {
+			t.Errorf("table min_replicas = %d, want %d", got, min)
+		}
+	}
+}
+
+// TestHotPickerRoutesLoadReplicatedRanges: Route spreads one key over a
+// load-replicated range's replicas by default, keeps it on one with
+// --hot-picker rendezvous, and keeps a range at min_replicas on its rendezvous
+// replica whatever the hot picker; GetStatus reports the hot picker.
+func TestHotPickerRoutesLoadReplicatedRanges(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		hotPicker string
+		min       int
+		spread    bool
+		wantHot   string
+	}{
+		{"default random", "", 1, true, "random"},
+		{"rendezvous", adapter.PickerRendezvous, 1, false, "rendezvous"},
+		{"at min_replicas", "", 3, false, "random"},
+		{"min_replicas unknown", "", 0, false, "random"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t, harnessOpts{mode: adapter.ModeRouter, tweak: func(c *adapter.Config) { c.HotPicker = tc.hotPicker }})
+			h.fake.Publish(threeReplicas(2, tc.min))
+			ctx := context.Background()
+			st, err := h.router.GetStatus(ctx, &adapterv1.RouterServiceGetStatusRequest{WaitReady: true})
+			if err != nil || st.GetHotPicker() != tc.wantHot || st.GetPicker() != "rendezvous" {
+				t.Fatalf("GetStatus = %v, %v", st, err)
+			}
+			got := map[string]int{}
+			for range 300 {
+				r, err := h.router.Route(ctx, &adapterv1.RouteRequest{Key: text("hot-key")})
+				if err != nil {
+					t.Fatal(err)
+				}
+				got[r.GetRoute().GetTaskId()]++
+			}
+			if tc.spread && len(got) != 3 {
+				t.Errorf("hot key reached %v, want all three replicas", got)
+			}
+			if !tc.spread && len(got) != 1 {
+				t.Errorf("hot key reached %v, want one replica", got)
+			}
+		})
+	}
+}
+
+func TestConfigRejectsUnknownHotPicker(t *testing.T) {
+	if _, err := adapter.New(adapter.Config{Mode: adapter.ModeRouter, Ranger: rangertest.New(t).Config(), HotPicker: "uniform"}, quiet); err == nil {
+		t.Fatal("an unknown hot picker was accepted")
+	}
+}

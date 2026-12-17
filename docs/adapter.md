@@ -68,6 +68,7 @@ RANGER_API_KEY=$DATAPLANE_KEY ranger adapter --mode rangelet \
 | `--allow-shared-socket-dir`               | `RANGER_ADAPTER_ALLOW_SHARED_SOCKET_DIR`       | `false`                    | allow a socket directory others may write without the sticky bit (an `emptyDir`) |
 | `--admin-addr`                            | `RANGER_ADAPTER_ADMIN_ADDR`                    | `:9005`                    | `/healthz`, `/readyz`, `/metrics`                                                |
 | `--picker`                                | `RANGER_ADAPTER_PICKER`                        | `rendezvous`               | replica choice: `rendezvous` (a key keeps to one replica) or `random`            |
+| `--hot-picker`                            | `RANGER_ADAPTER_HOT_PICKER`                    | `random`                   | replica choice for a load-replicated range: `random` (spreads one hot key) or `rendezvous` |
 | `--report-load`, `--reporter-id`          | `RANGER_ADAPTER_REPORT_LOAD`, `…_REPORTER_ID`  | `false`, hostname          | router mode: report `RecordLoad` to the router load source (proxy key)           |
 | `--task-id`                               | `TASK_ID`, then `POD_NAME`                     | hostname                   | rangelet mode: the task's stable id                                              |
 | `--address`, or `--pod-ip` + `--app-port` | `ADVERTISE_ADDR`, `POD_IP`, `RANGER_APP_PORT`  |                            | rangelet mode: where clients reach the **app**                                   |
@@ -114,12 +115,24 @@ local.route("user:42").address
 ```
 
 `LocalRouter` subscribes to `WatchAssignment` and applies the routing rule
-itself: hash, find the range, then rendezvous over its replicas. The rule is
+itself: hash, find the range, then rendezvous over its replicas (or, for a
+range the balancer replicated because it was hot, the `hot_picker`: below). The rule is
 specified in [design/adapter.md](design/adapter.md#decision-5--the-routing-rule-spec)
 and a conformance test holds both sides to it, so `LocalRouter` and `Route`
 agree for every key. Use `LocalRouter` when you route on a hot path or route
 many keys per request. Use `RouterClient` when one local call per request is
 cheap next to the request itself (see [Performance](#performance)).
+
+**Hot ranges.** A range is _load-replicated_ when the table's `min_replicas`
+is positive and the range lists more replicas than that: the extras exist
+because the range was hot. `Route` picks among a load-replicated range's
+replicas with `--hot-picker` (`random` by default, so even one hot key's
+requests spread over all of them) and among every other range's with
+`--picker`. `GetStatus` reports both. `min_replicas` 0 on the wire (an older
+control plane) means unknown: no range is load-replicated. Affinity-sensitive
+jobs (an LLM's KV cache) run with `--hot-picker rendezvous`, or keep
+`max_replicas` at 1. A `LocalRouter` must be given the adapter's
+`--hot-picker` too (`hot_picker=`), exactly as for `--picker`.
 
 **A route says where to send a key, not what a task may serve.** In a LEASED
 job, a range that is being handed off routes to its incoming `PENDING`

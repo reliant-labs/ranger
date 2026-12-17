@@ -214,6 +214,12 @@ type Assignment struct {
 	// tells apart two assignments that carry the same generation after a
 	// database restore.
 	PublishID string
+	// MinReplicas is the job's min_replicas when the assignment was
+	// published; 0 means unknown (an older control plane). A range whose
+	// routable replicas outnumber it is load-replicated: the extra replicas
+	// exist because the range was hot, and routers spread its requests over
+	// them (routing.LoadReplicated).
+	MinReplicas int
 	// Tasks referenced by the ranges, by ID.
 	Tasks  map[TaskID]Task
 	Ranges []RangeAssignment
@@ -308,6 +314,9 @@ func (a *Assignment) Validate() error {
 		if t.ID != id {
 			return fmt.Errorf("%w: Tasks[%q] has ID %q", ErrInvalid, id, t.ID)
 		}
+	}
+	if a.MinReplicas < 0 {
+		return fmt.Errorf("%w: negative min replicas %d", ErrInvalid, a.MinReplicas)
 	}
 	if a.Ranges[0].Start != 0 {
 		return fmt.Errorf("%w: first range starts at %#x, not 0", ErrInvalid, a.Ranges[0].Start)

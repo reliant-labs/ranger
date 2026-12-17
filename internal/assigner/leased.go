@@ -158,6 +158,7 @@ func (r *runner) stepLeased(ctx context.Context, log *slog.Logger, job store.Job
 	}
 	target = target.Clone()
 	target.JobID, target.Namespace, target.JobName = job.ID, job.Namespace, job.Name
+	target.MinReplicas = st.MinReplicas
 
 	out := lease.Plan(lease.PlanInput{
 		Prev:        r.prev,

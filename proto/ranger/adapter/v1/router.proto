@@ -133,7 +133,9 @@ message WatchAssignmentResponse {
 // To route a key exactly as the adapter does: hash it (XXH64_63), find the
 // last start <= the key (binary search), and among its replicas pick the one
 // with the highest rendezvous score (docs/design/adapter.md, "Routing
-// rule"), or any one if the adapter was started with --picker random.
+// rule"), or any one if the adapter was started with --picker random. A
+// load-replicated range (min_replicas > 0 and more replicas than that) is
+// picked with the adapter's --hot-picker instead: any one by default.
 message RoutingTable {
   repeated uint64 starts = 1;
   repeated uint32 replica_offsets = 2;
@@ -141,6 +143,12 @@ message RoutingTable {
   repeated ReplicaState range_states = 4;
   repeated Task tasks = 5;
   repeated uint64 replica_since = 6;
+  // min_replicas is the job's min_replicas when the assignment was
+  // published; 0 means unknown. A range is load-replicated when it lists
+  // more replicas than min_replicas (and min_replicas > 0): pick among its
+  // replicas with the hot picker (--hot-picker) instead of the picker; see
+  // docs/design/hot-range-replication.md.
+  uint32 min_replicas = 7;
 }
 
 // Task is one entry of a RoutingTable's task table.
@@ -185,4 +193,7 @@ message RouterServiceGetStatusResponse {
   // adapter_incarnation is random per adapter process: it changes when the
   // adapter restarts.
   string adapter_incarnation = 9;
+  // hot_picker is the replica choice for load-replicated ranges: "random"
+  // or "rendezvous".
+  string hot_picker = 10;
 }

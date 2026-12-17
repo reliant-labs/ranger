@@ -76,6 +76,30 @@ func stateClass(s keyspace.ReplicaState) int {
 	}
 }
 
+// LoadReplicated reports whether range i of a is load-replicated: the job's
+// min_replicas is known (a.MinReplicas > 0) and the range has more routable
+// replicas (RoutableReplicas) than that. Ranger gives a range more than
+// min_replicas replicas only because it was hot, so a Router chooses among a
+// load-replicated range's replicas with Config.HotPicker (uniform random by
+// default, spreading even one hot key) and among every other range's with
+// Config.Picker. a.MinReplicas == 0 (an assignment from an older control
+// plane) means unknown: no range is load-replicated.
+//
+// This is the cross-language rule: the adapter's RoutingTable carries
+// min_replicas and its clients count each range's listed replicas the same
+// way. It is exported so code distributing routing tables applies it.
+func LoadReplicated(a *keyspace.Assignment, i int) bool {
+	n := 0
+	if a.MinReplicas > 0 {
+		n = len(RoutableReplicas(a, i))
+	}
+	return loadReplicated(a.MinReplicas, n)
+}
+
+func loadReplicated(minReplicas, routable int) bool {
+	return minReplicas > 0 && routable > minReplicas
+}
+
 // RoutableReplicas returns the replicas a route offers for range i of a, in
 // assignment order: every replica outside LEASED; in a LEASED assignment the
 // ACTIVE ones, or the PENDING ones when none is ACTIVE; never a REVOKING one.

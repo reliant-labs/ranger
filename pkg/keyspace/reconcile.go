@@ -80,7 +80,7 @@ type ReconcileResult struct {
 func Reconcile(prev, target *Assignment, gen uint64, facts Facts) ReconcileResult {
 	next := &Assignment{
 		JobID: target.JobID, Namespace: target.Namespace, JobName: target.JobName,
-		Generation: gen, Leased: true, Stats: target.Stats,
+		Generation: gen, Leased: true, MinReplicas: target.MinReplicas, Stats: target.Stats,
 		Tasks: make(map[TaskID]Task, len(target.Tasks)),
 	}
 	for id, t := range target.Tasks {
@@ -299,7 +299,7 @@ func PinInFlight(prev, target *Assignment, current map[TaskID]Task) *Assignment 
 		}
 	}
 	out := &Assignment{JobID: target.JobID, Namespace: target.Namespace, JobName: target.JobName,
-		Generation: target.Generation, Stats: target.Stats, Tasks: make(map[TaskID]Task, len(target.Tasks))}
+		Generation: target.Generation, MinReplicas: target.MinReplicas, Stats: target.Stats, Tasks: make(map[TaskID]Task, len(target.Tasks))}
 	for id, t := range target.Tasks {
 		out.Tasks[id] = t
 	}

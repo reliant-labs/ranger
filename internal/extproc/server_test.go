@@ -908,3 +908,71 @@ func TestReadyWaitsForFirstResolve(t *testing.T) {
 		t.Fatalf("first decision after ready = %+v, want the resolved address", d)
 	}
 }
+
+// destinationsFor sends n requests for one key through the server and returns
+// how often each destination was chosen.
+func destinationsFor(t *testing.T, h *harness, n int) map[string]int {
+	t.Helper()
+	ctx := testCtx(t)
+	got := map[string]int{}
+	for range n {
+		st, err := h.client.Process(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := st.Send(headersReq(":path", "/kv/hot-key")); err != nil {
+			t.Fatal(err)
+		}
+		resp, err := st.Recv()
+		if err != nil {
+			t.Fatal(err)
+		}
+		got[destOf(resp)]++
+		_ = st.CloseSend()
+	}
+	return got
+}
+
+// A load-replicated range's requests for one key spread over its replicas by
+// default and stay on one with hot_picker: rendezvous; a range at the job's
+// min_replicas (or of an assignment that carries none) keeps the key on one
+// replica either way.
+func TestHotPicker(t *testing.T) {
+	const jobs = `
+jobs: [{name: test/job%s}]
+routes:
+  - name: kv
+    job: test/job
+    match: {path_prefix: /kv/}
+    key: [{path_segment: 1}]
+`
+	for _, tc := range []struct {
+		name   string
+		cfg    string
+		min    int
+		spread bool
+	}{
+		{"default hot picker spreads", "", 1, true},
+		{"explicit random spreads", ", hot_picker: random", 1, true},
+		{"rendezvous keeps affinity", ", hot_picker: rendezvous", 1, false},
+		{"at min_replicas", "", 2, false},
+		{"min_replicas unknown", "", 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarnessWith(t, fmt.Sprintf(jobs, tc.cfg))
+			a := ipAssignment(1, "10.0.0.1:80")
+			a.Ranges[0].Replicas = append(a.Ranges[0].Replicas, keyspace.Replica{Task: "b", Since: 1})
+			a.Tasks["b"] = keyspace.Task{ID: "b", Address: "10.0.0.2:80"}
+			a.MinReplicas = tc.min
+			h.fake.Publish(a)
+			h.waitReady(t)
+			got := destinationsFor(t, h, 200)
+			if tc.spread && (len(got) != 2 || got["10.0.0.1:80"] < 60 || got["10.0.0.2:80"] < 60) {
+				t.Errorf("hot key destinations %v, want both replicas near half each", got)
+			}
+			if !tc.spread && len(got) != 1 {
+				t.Errorf("hot key destinations %v, want one replica", got)
+			}
+		})
+	}
+}

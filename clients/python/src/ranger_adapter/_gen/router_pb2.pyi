@@ -69,20 +69,22 @@ class WatchAssignmentResponse(_message.Message):
     def __init__(self, job_id: _Optional[str] = ..., generation: _Optional[int] = ..., leased: bool = ..., table: _Optional[_Union[RoutingTable, _Mapping]] = ..., prehashed: bool = ...) -> None: ...
 
 class RoutingTable(_message.Message):
-    __slots__ = ("starts", "replica_offsets", "replica_tasks", "range_states", "tasks", "replica_since")
+    __slots__ = ("starts", "replica_offsets", "replica_tasks", "range_states", "tasks", "replica_since", "min_replicas")
     STARTS_FIELD_NUMBER: _ClassVar[int]
     REPLICA_OFFSETS_FIELD_NUMBER: _ClassVar[int]
     REPLICA_TASKS_FIELD_NUMBER: _ClassVar[int]
     RANGE_STATES_FIELD_NUMBER: _ClassVar[int]
     TASKS_FIELD_NUMBER: _ClassVar[int]
     REPLICA_SINCE_FIELD_NUMBER: _ClassVar[int]
+    MIN_REPLICAS_FIELD_NUMBER: _ClassVar[int]
     starts: _containers.RepeatedScalarFieldContainer[int]
     replica_offsets: _containers.RepeatedScalarFieldContainer[int]
     replica_tasks: _containers.RepeatedScalarFieldContainer[int]
     range_states: _containers.RepeatedScalarFieldContainer[_types_pb2.ReplicaState]
     tasks: _containers.RepeatedCompositeFieldContainer[Task]
     replica_since: _containers.RepeatedScalarFieldContainer[int]
-    def __init__(self, starts: _Optional[_Iterable[int]] = ..., replica_offsets: _Optional[_Iterable[int]] = ..., replica_tasks: _Optional[_Iterable[int]] = ..., range_states: _Optional[_Iterable[_Union[_types_pb2.ReplicaState, str]]] = ..., tasks: _Optional[_Iterable[_Union[Task, _Mapping]]] = ..., replica_since: _Optional[_Iterable[int]] = ...) -> None: ...
+    min_replicas: int
+    def __init__(self, starts: _Optional[_Iterable[int]] = ..., replica_offsets: _Optional[_Iterable[int]] = ..., replica_tasks: _Optional[_Iterable[int]] = ..., range_states: _Optional[_Iterable[_Union[_types_pb2.ReplicaState, str]]] = ..., tasks: _Optional[_Iterable[_Union[Task, _Mapping]]] = ..., replica_since: _Optional[_Iterable[int]] = ..., min_replicas: _Optional[int] = ...) -> None: ...
 
 class Task(_message.Message):
     __slots__ = ("task_id", "address", "zone")
@@ -113,7 +115,7 @@ class RouterServiceGetStatusRequest(_message.Message):
     def __init__(self, wait_ready: bool = ...) -> None: ...
 
 class RouterServiceGetStatusResponse(_message.Message):
-    __slots__ = ("ready", "job", "job_id", "generation", "leased", "prehashed", "reporting_load", "picker", "adapter_incarnation")
+    __slots__ = ("ready", "job", "job_id", "generation", "leased", "prehashed", "reporting_load", "picker", "adapter_incarnation", "hot_picker")
     READY_FIELD_NUMBER: _ClassVar[int]
     JOB_FIELD_NUMBER: _ClassVar[int]
     JOB_ID_FIELD_NUMBER: _ClassVar[int]
@@ -123,6 +125,7 @@ class RouterServiceGetStatusResponse(_message.Message):
     REPORTING_LOAD_FIELD_NUMBER: _ClassVar[int]
     PICKER_FIELD_NUMBER: _ClassVar[int]
     ADAPTER_INCARNATION_FIELD_NUMBER: _ClassVar[int]
+    HOT_PICKER_FIELD_NUMBER: _ClassVar[int]
     ready: bool
     job: str
     job_id: str
@@ -132,4 +135,5 @@ class RouterServiceGetStatusResponse(_message.Message):
     reporting_load: bool
     picker: str
     adapter_incarnation: str
-    def __init__(self, ready: bool = ..., job: _Optional[str] = ..., job_id: _Optional[str] = ..., generation: _Optional[int] = ..., leased: bool = ..., prehashed: bool = ..., reporting_load: bool = ..., picker: _Optional[str] = ..., adapter_incarnation: _Optional[str] = ...) -> None: ...
+    hot_picker: str
+    def __init__(self, ready: bool = ..., job: _Optional[str] = ..., job_id: _Optional[str] = ..., generation: _Optional[int] = ..., leased: bool = ..., prehashed: bool = ..., reporting_load: bool = ..., picker: _Optional[str] = ..., adapter_incarnation: _Optional[str] = ..., hot_picker: _Optional[str] = ...) -> None: ...

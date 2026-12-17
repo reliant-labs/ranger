@@ -559,3 +559,32 @@ func TestStepTakeoverGrace(t *testing.T) {
 		t.Errorf("owners after the grace = %v, want only a and c", owners)
 	}
 }
+
+// TestStepStampsMinReplicas: every published assignment carries the job's raw
+// min_replicas (not min(min, tasks)), on bootstrap, a membership change and a
+// resync, so routers can tell load replicas from the floor.
+func TestStepStampsMinReplicas(t *testing.T) {
+	w := newWorld()
+	w.tasks = []store.Task{task("a", time.Second), task("b", time.Second)}
+	// min 3 over two tasks: the balancer's effective floor is 2, the stamp 3.
+	r := newTestRunner(t, w, &jobsv1.JobSpec{MinReplicas: 3, MaxReplicas: 4})
+	if err := r.step(t.Context(), trigMembership); err != nil {
+		t.Fatal(err)
+	}
+	if got := decodeLast(t, w); got.MinReplicas != 3 || got.Generation != 1 {
+		t.Fatalf("bootstrap: min_replicas %d at generation %d, want 3", got.MinReplicas, got.Generation)
+	}
+	w.tasks = append(w.tasks, task("c", time.Second))
+	if err := r.step(t.Context(), trigMembership); err != nil {
+		t.Fatal(err)
+	}
+	if got := decodeLast(t, w); got.Generation != 2 || got.MinReplicas != 3 {
+		t.Fatalf("membership: min_replicas %d at generation %d, want 3 at 2", got.MinReplicas, got.Generation)
+	}
+
+	// A job that sets no min_replicas publishes its default floor of 1.
+	w2, _ := bootstrapped(t)
+	if got := decodeLast(t, w2); got.MinReplicas != 1 {
+		t.Fatalf("default job: min_replicas %d, want 1", got.MinReplicas)
+	}
+}

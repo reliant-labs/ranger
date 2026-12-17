@@ -592,7 +592,13 @@ Recorded here because each changes something stated above or adds to it.
   affinity. `ranger extproc` gives its Routers a rendezvous picker: a key
   sticks to one replica while the replica set holds, and losing a replica
   moves only the keys it won. The fallback list in the destination is the
-  other replicas in assignment order.
+  other replicas in assignment order. The one exception is a
+  _load-replicated_ range (the job's `min_replicas` is known and the range has
+  more routable replicas than it, i.e. the balancer replicated it because it
+  was hot): there rendezvous would keep even a single hot key on one replica,
+  defeating the replication, so the job's `hot_picker` applies, `random` by
+  default and `rendezvous` for affinity-sensitive jobs (see
+  [hot-range-replication.md](hot-range-replication.md), Decision 6).
 - **A route without `match` matches every request**, so a one-route table
   needs no Envoy per-route metadata.
 - **Fail-open under a subset hint stays inside the subset**: the protocol

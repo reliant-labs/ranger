@@ -279,7 +279,14 @@ type Assignment struct {
 	// restore one generation number can name two different assignments; a
 	// task reports the publish_id of the assignment it holds, and gets a lease
 	// only if the stored generation has that id. Empty for EVENTUAL jobs.
-	PublishId     string `protobuf:"bytes,11,opt,name=publish_id,json=publishId,proto3" json:"publish_id,omitempty"`
+	PublishId string `protobuf:"bytes,11,opt,name=publish_id,json=publishId,proto3" json:"publish_id,omitempty"`
+	// The job's min_replicas when this assignment was published; 0 means
+	// unknown (published by an older control plane). A range whose routable
+	// replicas outnumber it is load-replicated: the balancer added the extra
+	// replicas because the range was hot, and routers spread its requests
+	// over them instead of keeping a key on one replica (see
+	// docs/design/hot-range-replication.md).
+	MinReplicas   uint32 `protobuf:"varint,12,opt,name=min_replicas,json=minReplicas,proto3" json:"min_replicas,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -368,6 +375,13 @@ func (x *Assignment) GetPublishId() string {
 		return x.PublishId
 	}
 	return ""
+}
+
+func (x *Assignment) GetMinReplicas() uint32 {
+	if x != nil {
+		return x.MinReplicas
+	}
+	return 0
 }
 
 // AssignedTask is a task as an assignment refers to it.
@@ -788,7 +802,7 @@ const file_shared_v1_types_proto_rawDesc = "" +
 	"\x15shared/v1/types.proto\x12\tshared.v1\x1a\x1fgoogle/protobuf/timestamp.proto\":\n" +
 	"\x06JobRef\x12\x1c\n" +
 	"\tnamespace\x18\x01 \x01(\tR\tnamespace\x12\x12\n" +
-	"\x04name\x18\x02 \x01(\tR\x04name\"\xf7\x02\n" +
+	"\x04name\x18\x02 \x01(\tR\x04name\"\x9a\x03\n" +
 	"\n" +
 	"Assignment\x12\x15\n" +
 	"\x06job_id\x18\x01 \x01(\tR\x05jobId\x12#\n" +
@@ -802,7 +816,8 @@ const file_shared_v1_types_proto_rawDesc = "" +
 	"\x05stats\x18\a \x01(\v2\x1a.shared.v1.AssignmentStatsR\x05stats\x12-\n" +
 	"\x06ranges\x18\b \x01(\v2\x15.shared.v1.RangeTableR\x06ranges\x12\x1d\n" +
 	"\n" +
-	"publish_id\x18\v \x01(\tR\tpublishIdJ\x04\b\x06\x10\aJ\x04\b\t\x10\n" +
+	"publish_id\x18\v \x01(\tR\tpublishId\x12!\n" +
+	"\fmin_replicas\x18\f \x01(\rR\vminReplicasJ\x04\b\x06\x10\aJ\x04\b\t\x10\n" +
 	"J\x04\b\n" +
 	"\x10\vR\tslices_v0R\x06slices\"w\n" +
 	"\fAssignedTask\x12\x17\n" +

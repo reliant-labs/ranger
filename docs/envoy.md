@@ -192,6 +192,7 @@ jobs: # every job is followed from startup (at most max_jobs, default 64)
   - name: default/kvcache
   # - name: default/sessions
   #   prehashed: true      # PREHASHED job: keys are 63-bit integers, decimal or 0x-hex
+  #   hot_picker: random   # random (default) | rendezvous; see "Hot ranges" below
 routes:
   - name: kv # Envoy selects a route by name (below)
     job: default/kvcache
@@ -235,6 +236,24 @@ fails at startup. A route without it admits every caller that can reach extproc.
 Anything that can open an ext_proc stream can name any route, so bind routes
 whenever the callers are not all trusted equally
 ([Istio](istio.md#security) does this by default).
+
+**Hot ranges.** A key keeps to one replica by rendezvous hashing of the key, so
+the replicas of an ordinary range share its keys, not one key's requests. When
+the job's balancer replicates a _hot_ range (a job with `max_replicas` above
+`min_replicas`; see [hot-range replication](design/hot-range-replication.md)),
+one key can carry more load than one replica serves, and rendezvous would keep
+all of it on one replica. So for a range whose routable replicas outnumber the
+job's `min_replicas` (a **load-replicated** range) the route picks per request
+with the job's `hot_picker`: `random` (the default) spreads even a single hot
+key over every replica of the range, `rendezvous` keeps each key on one
+replica as for any other range. Every other range always uses rendezvous.
+Replicas that exist for availability (`min_replicas > 1`) keep key affinity
+unless the range was replicated for load.
+
+> **LLM and KV-cache jobs.** A session whose requests reach a second replica
+> recomputes its prefix there. For affinity-sensitive jobs set
+> `hot_picker: rendezvous` on the job, or leave `max_replicas` at its default
+> (equal to `min_replicas`), so no range is ever replicated for load.
 
 Path and query keys are percent-decoded, so `/kv/user%3A42` is the key
 `user:42` — the same key an SDK client routes with `RouteString("user:42")`.

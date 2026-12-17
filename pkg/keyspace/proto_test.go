@@ -430,3 +430,38 @@ func TestLoadFromProto(t *testing.T) {
 		t.Errorf("nil report: %v", got)
 	}
 }
+
+func TestMinReplicasRoundTripsAndSurvivesReconcile(t *testing.T) {
+	a := &Assignment{
+		JobID: "j", Generation: 4, MinReplicas: 2, Tasks: map[TaskID]Task{"a": {ID: "a"}, "b": {ID: "b"}},
+		Ranges: []RangeAssignment{{Start: 0, Replicas: []Replica{{Task: "a", Since: 4}, {Task: "b", Since: 4}}}},
+	}
+	p, err := a.ToProto()
+	if err != nil || p.GetMinReplicas() != 2 {
+		t.Fatalf("ToProto: min_replicas %d, %v", p.GetMinReplicas(), err)
+	}
+	back, err := FromProto(p)
+	if err != nil || back.MinReplicas != 2 || back.Clone().MinReplicas != 2 {
+		t.Fatalf("FromProto: %+v, %v", back, err)
+	}
+	// An older control plane's assignment has none: unknown, 0.
+	p.MinReplicas = 0
+	if old, err := FromProto(p); err != nil || old.MinReplicas != 0 {
+		t.Fatalf("absent min_replicas decoded as %d, %v", old.MinReplicas, err)
+	}
+
+	if next := Reconcile(nil, a, 5, facts{}).Next; next.MinReplicas != 2 {
+		t.Errorf("Reconcile dropped min_replicas: %d", next.MinReplicas)
+	}
+	// PinInFlight rebuilds its result field by field too.
+	prev := Reconcile(nil, a, 5, facts{}).Next
+	prev.Ranges[0].Replicas[0].State = StatePending
+	if pinned := PinInFlight(prev, a, map[TaskID]Task{"a": {ID: "a"}, "b": {ID: "b"}}); pinned.MinReplicas != 2 {
+		t.Errorf("PinInFlight dropped min_replicas: %d", pinned.MinReplicas)
+	}
+
+	a.MinReplicas = -1
+	if err := a.Validate(); err == nil {
+		t.Error("negative min_replicas validated")
+	}
+}

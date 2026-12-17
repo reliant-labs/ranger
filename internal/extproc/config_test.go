@@ -10,6 +10,7 @@ jobs:
   - name: prod/kvcache
   - name: sessions
     prehashed: true
+    hot_picker: rendezvous
 routes:
   - name: kv
     job: prod/kvcache
@@ -35,6 +36,9 @@ func TestParseFile(t *testing.T) {
 	if f.Jobs[1].Name != "default/sessions" {
 		t.Errorf("job name not normalized: %q", f.Jobs[1].Name)
 	}
+	if f.Jobs[0].HotPicker != HotPickerRandom || f.Jobs[1].HotPicker != HotPickerRendezvous {
+		t.Errorf("hot pickers = %q, %q; want the random default and rendezvous", f.Jobs[0].HotPicker, f.Jobs[1].HotPicker)
+	}
 	kv := f.Routes[0]
 	if kv.Key[0].Header != "x-session-id" || kv.Match.Header.Name != "x-tenant" {
 		t.Errorf("header names not lower-cased: %+v %+v", kv.Key[0], kv.Match.Header)
@@ -52,6 +56,7 @@ func TestParseFile(t *testing.T) {
 
 func TestParseFileErrors(t *testing.T) {
 	cases := []struct{ name, yaml, want string }{
+		{"bad hot picker", "jobs: [{name: j, hot_picker: uniform}]\nroutes: [{name: r, job: j, key: [{header: k}]}]", "hot_picker"},
 		{"unknown field", "jobs: [{name: j}]\nroutes: [{name: r, job: j, key: [{header: k}], typo: 1}]", "unknown field"},
 		{"no jobs", "routes: [{name: r, job: j, key: [{header: k}]}]", "at least one job"},
 		{"no routes", "jobs: [{name: j}]", "at least one route"},

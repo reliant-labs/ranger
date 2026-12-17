@@ -88,6 +88,13 @@ message Assignment {
   // task reports the publish_id of the assignment it holds, and gets a lease
   // only if the stored generation has that id. Empty for EVENTUAL jobs.
   string publish_id = 11;
+  // The job's min_replicas when this assignment was published; 0 means
+  // unknown (published by an older control plane). A range whose routable
+  // replicas outnumber it is load-replicated: the balancer added the extra
+  // replicas because the range was hot, and routers spread its requests
+  // over them instead of keeping a key on one replica (see
+  // docs/design/hot-range-replication.md).
+  uint32 min_replicas = 12;
 }
 
 // AssignedTask is a task as an assignment refers to it.

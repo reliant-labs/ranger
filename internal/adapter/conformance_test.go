@@ -56,8 +56,25 @@ func specRoute(t *adapterv1.RoutingTable, k uint64) string {
 	return best
 }
 
-// conformanceAssignments covers one-replica ranges, multi-replica ranges and
-// a LEASED handoff (PENDING-only ranges, REVOKING replicas filtered out).
+// specLoadReplicated says whether range i of a RoutingTable is
+// load-replicated by the written spec alone (docs/design/hot-range-replication.md,
+// Decision 6): min_replicas is known (> 0) and the range lists more replicas.
+func specLoadReplicated(t *adapterv1.RoutingTable, k uint64) bool {
+	i := 0
+	for j, s := range t.GetStarts() {
+		if s <= k {
+			i = j
+		}
+	}
+	return t.GetMinReplicas() > 0 && t.GetReplicaOffsets()[i+1]-t.GetReplicaOffsets()[i] > t.GetMinReplicas()
+}
+
+// conformanceAssignments covers one-replica ranges, multi-replica ranges, a
+// LEASED handoff (PENDING-only ranges, REVOKING replicas filtered out), and
+// the same shapes published with a min_replicas, which makes the ranges
+// above it load-replicated: min_replicas 0 (unknown) marks none, 1 marks every
+// multi-replica range, 2 marks only the three-replica one, and in the LEASED
+// handoff only a range whose routable (not listed) replicas exceed it counts.
 func conformanceAssignments() []*keyspace.Assignment {
 	q := keyspace.Size / 4
 	multi := rangertest.Assignment(7,
@@ -70,7 +87,15 @@ func conformanceAssignments() []*keyspace.Assignment {
 		rangertest.RangeAssignment(q, rangertest.RepState("b", 2, keyspace.StateActive), rangertest.RepState("c", 9, keyspace.StatePending)),
 		rangertest.RangeAssignment(2*q, rangertest.RepState("c", 3, keyspace.StateActive), rangertest.RepState("d", 4, keyspace.StateActive)))
 	leased.Leased = true
-	return []*keyspace.Assignment{rangertest.Even(3, 1, "a", "b", "c"), multi, leased}
+	withMin := func(a *keyspace.Assignment, gen uint64, min int) *keyspace.Assignment {
+		c := a.Clone()
+		c.Generation, c.MinReplicas = gen, min
+		return c
+	}
+	return []*keyspace.Assignment{
+		rangertest.Even(3, 1, "a", "b", "c"), multi, leased,
+		withMin(multi, 11, 1), withMin(multi, 12, 2), withMin(leased, 13, 1), withMin(multi, 14, 3),
+	}
 }
 
 // conformanceKeys covers the hash vectors, every length from 0 to 100 bytes
@@ -105,7 +130,12 @@ func TestConformanceTableRouting(t *testing.T) {
 	type tcase struct {
 		KeyText  string `json:"text"`
 		SliceKey string `json:"slice_key"`
-		TaskID   string `json:"task_id"`
+		// TaskID is the rendezvous winner among the key's range's replicas:
+		// what an ordinary range (or one routed with hot_picker rendezvous)
+		// answers. LoadReplicated says the range is load-replicated, whose
+		// default random hot picker may answer any of its replicas.
+		TaskID         string `json:"task_id"`
+		LoadReplicated bool   `json:"load_replicated"`
 	}
 	type vector struct {
 		JobID      string          `json:"job_id"`
@@ -124,7 +154,11 @@ func TestConformanceTableRouting(t *testing.T) {
 			if got := specRoute(table, uint64(k)); got != want {
 				t.Fatalf("generation %d key %q: table routes to %s, the Router to %s", a.Generation, key, got, want)
 			}
-			v.Cases = append(v.Cases, tcase{KeyText: key, SliceKey: fmt.Sprint(uint64(k)), TaskID: want})
+			hot := routing.LoadReplicated(a, a.Find(k))
+			if got := specLoadReplicated(table, uint64(k)); got != hot {
+				t.Fatalf("generation %d key %q: table says load-replicated=%v, routing.LoadReplicated %v", a.Generation, key, got, hot)
+			}
+			v.Cases = append(v.Cases, tcase{KeyText: key, SliceKey: fmt.Sprint(uint64(k)), TaskID: want, LoadReplicated: hot})
 		}
 		b, err := protojson.MarshalOptions{UseProtoNames: false}.Marshal(table)
 		if err != nil {
@@ -163,7 +197,8 @@ func TestConformanceTableRouting(t *testing.T) {
 // TestConformanceRouteMatchesStreamedTable: end to end through the adapter,
 // Route answers what a client routing locally from WatchAssignment would.
 func TestConformanceRouteMatchesStreamedTable(t *testing.T) {
-	h := newHarness(t, harnessOpts{mode: adapter.ModeRouter})
+	// A rendezvous hot picker makes load-replicated ranges deterministic too.
+	h := newHarness(t, harnessOpts{mode: adapter.ModeRouter, tweak: func(c *adapter.Config) { c.HotPicker = adapter.PickerRendezvous }})
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	stream, err := h.router.WatchAssignment(ctx, &adapterv1.WatchAssignmentRequest{})

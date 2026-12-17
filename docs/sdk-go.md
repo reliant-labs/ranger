@@ -64,6 +64,17 @@ A Router is safe for concurrent use; create one and share it.
 - With more than one replica per range, a `Picker` chooses; the default is
   `routing.UniformRandom`. Set `routing.Config.Picker` for something smarter, for
   example power-of-two-choices on your own in-flight counters.
+- **Hot ranges.** When Ranger replicates a hot range (a job whose
+  `max_replicas` exceeds `min_replicas`), the extra replicas exist to spread
+  that range's load. The Router knows which ranges those are: the assignment
+  carries the job's `min_replicas`, and a range whose routable replicas
+  outnumber it is _load-replicated_ (`routing.LoadReplicated`; `min_replicas`
+  0, from an older control plane, means unknown, so none is). Such a range is
+  picked with `routing.Config.HotPicker`, uniform random by default, so even a
+  single hot key's requests reach every replica; every other range uses
+  `Picker`. `Route.LoadReplicated` says which applied. Set
+  `HotPicker: routing.Rendezvous` where per-key affinity (a KV cache) beats
+  spreading, or keep `max_replicas` at 1.
 - **Routing is advisory.** A stale route reaches a task that no longer owns the
   key; that task should bounce it (see the kvcache server's 421). To wait for a
   newer view, call `Router.WaitGeneration(ctx, route.Generation+1)`: it blocks

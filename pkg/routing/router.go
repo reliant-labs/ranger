@@ -94,6 +94,9 @@ type Route struct {
 	Replicas []Replica
 	// Generation is the assignment generation the route was computed from.
 	Generation uint64
+	// LoadReplicated reports that the key's range is load-replicated (see
+	// LoadReplicated), so the replica was chosen by Config.HotPicker.
+	LoadReplicated bool
 }
 
 // Picker chooses which of a range's replicas serves key. It returns an index
@@ -116,6 +119,13 @@ type Config struct {
 	rangerclient.Config
 	// Picker chooses among a range's replicas. Nil means UniformRandom.
 	Picker Picker
+	// HotPicker chooses among the replicas of a load-replicated range (see
+	// LoadReplicated): the extra replicas Ranger added because the range was
+	// hot. Nil means UniformRandom, which spreads even a single hot key's
+	// requests over every replica; Rendezvous instead keeps each key on one
+	// replica (for jobs where per-key affinity, e.g. a KV cache, outweighs
+	// spreading). Every other range uses Picker.
+	HotPicker Picker
 
 	// ReportLoad makes the Router count the load recorded with RecordLoad
 	// and report it to Ranger in the background, for jobs that use the
@@ -136,6 +146,7 @@ type Config struct {
 type Router struct {
 	watcher *rangerclient.Watcher
 	picker  Picker
+	hot     Picker
 	table   atomic.Pointer[table]
 
 	load      *loadReporter // nil unless Config.ReportLoad
@@ -154,6 +165,7 @@ type table struct {
 	assign   *keyspace.Assignment
 	starts   []uint64
 	replicas [][]Replica
+	hot      []bool              // per range: load-replicated, see LoadReplicated
 	counters *loadcount.Counters // one slot per range; nil unless reporting load
 }
 
@@ -163,6 +175,7 @@ func buildTable(a *keyspace.Assignment, withLoad bool) *table {
 		assign:   a,
 		starts:   make([]uint64, len(a.Ranges)),
 		replicas: make([][]Replica, len(a.Ranges)),
+		hot:      make([]bool, len(a.Ranges)),
 	}
 	if withLoad {
 		t.counters = loadcount.NewCounters(len(a.Ranges))
@@ -170,6 +183,7 @@ func buildTable(a *keyspace.Assignment, withLoad bool) *table {
 	for i, s := range a.Ranges {
 		t.starts[i] = s.Start
 		t.replicas[i] = routable(a, s.Replicas)
+		t.hot[i] = loadReplicated(a.MinReplicas, len(t.replicas[i]))
 	}
 	return t
 }
@@ -222,9 +236,12 @@ func New(cfg Config) (*Router, error) {
 	if err != nil {
 		return nil, err
 	}
-	c := &Router{watcher: w, picker: cfg.Picker}
+	c := &Router{watcher: w, picker: cfg.Picker, hot: cfg.HotPicker}
 	if c.picker == nil {
 		c.picker = UniformRandom
+	}
+	if c.hot == nil {
+		c.hot = UniformRandom
 	}
 	if cfg.ReportLoad {
 		if c.load, err = newLoadReporter(cfg); err != nil {
@@ -329,14 +346,19 @@ func (c *Router) route(k keyspace.Key) (Route, bool) {
 	if t == nil {
 		return Route{}, false
 	}
-	reps := t.replicas[t.find(uint64(k))]
+	ri := t.find(uint64(k))
+	reps, hot := t.replicas[ri], t.hot[ri]
 	i := 0
 	if len(reps) > 1 {
-		if i = c.picker(k, reps); i < 0 || i >= len(reps) {
+		pick := c.picker
+		if hot {
+			pick = c.hot
+		}
+		if i = pick(k, reps); i < 0 || i >= len(reps) {
 			i = rand.IntN(len(reps))
 		}
 	}
-	return Route{Key: k, TaskID: reps[i].TaskID, Address: reps[i].Address, Replicas: reps, Generation: t.gen}, true
+	return Route{Key: k, TaskID: reps[i].TaskID, Address: reps[i].Address, Replicas: reps, Generation: t.gen, LoadReplicated: hot}, true
 }
 
 // Assignment returns the assignment routes are computed from, or nil before

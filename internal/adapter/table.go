@@ -13,7 +13,9 @@ import (
 // range starts, each range's routable replicas (routing.RoutableReplicas: the
 // Router's own filter) as indexes into a task table, and the replicas' state.
 // The task table lists only tasks some range routes to, sorted by id so that
-// equal assignments encode equally.
+// equal assignments encode equally. min_replicas carries the assignment's:
+// a client finds a range load-replicated (routing.LoadReplicated) when it
+// lists more replicas than that.
 func RoutingTable(a *keyspace.Assignment) *adapterv1.RoutingTable {
 	n := len(a.Ranges)
 	reps := make([][]routing.Replica, n)
@@ -45,6 +47,7 @@ func RoutingTable(a *keyspace.Assignment) *adapterv1.RoutingTable {
 		task := a.Tasks[id]
 		t.Tasks[i] = &adapterv1.Task{TaskId: string(id), Address: task.Address, Zone: task.Zone}
 	}
+	t.MinReplicas = uint32(max(a.MinReplicas, 0))
 	for i := range a.Ranges {
 		t.Starts[i] = a.Ranges[i].Start
 		for _, r := range reps[i] {
