@@ -122,7 +122,18 @@ type WatchAssignmentRequest struct {
 	// differs from the job's current id (the job was deleted and recreated
 	// under the same name), the server sends the current assignment whatever
 	// its generation.
-	KnownJobId    string `protobuf:"bytes,3,opt,name=known_job_id,json=knownJobId,proto3" json:"known_job_id,omitempty"`
+	KnownJobId string `protobuf:"bytes,3,opt,name=known_job_id,json=knownJobId,proto3" json:"known_job_id,omitempty"`
+	// The caller can apply AssignmentDelta events (docs/design/delta-watch.md).
+	// A server that can send them then follows each full assignment with its
+	// digest (WatchAssignmentResponse.assignment_digest) and may send later
+	// ones as deltas against what the caller holds. Servers that predate
+	// deltas ignore it.
+	AcceptDeltas bool `protobuf:"varint,4,opt,name=accept_deltas,json=acceptDeltas,proto3" json:"accept_deltas,omitempty"`
+	// With accept_deltas: the digest of the assignment the caller holds (the
+	// assignment_digest of a full one, or the digest of an applied delta), so
+	// the server can answer with deltas against it. Empty: the first
+	// assignment sent is a full one.
+	KnownDigest   []byte `protobuf:"bytes,5,opt,name=known_digest,json=knownDigest,proto3" json:"known_digest,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -178,15 +189,35 @@ func (x *WatchAssignmentRequest) GetKnownJobId() string {
 	return ""
 }
 
+func (x *WatchAssignmentRequest) GetAcceptDeltas() bool {
+	if x != nil {
+		return x.AcceptDeltas
+	}
+	return false
+}
+
+func (x *WatchAssignmentRequest) GetKnownDigest() []byte {
+	if x != nil {
+		return x.KnownDigest
+	}
+	return nil
+}
+
 type WatchAssignmentResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Types that are valid to be assigned to Event:
 	//
 	//	*WatchAssignmentResponse_Assignment
 	//	*WatchAssignmentResponse_Keepalive
-	Event         isWatchAssignmentResponse_Event `protobuf_oneof:"event"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	//	*WatchAssignmentResponse_Delta
+	Event isWatchAssignmentResponse_Event `protobuf_oneof:"event"`
+	// With assignment, to callers that set accept_deltas, from servers that
+	// can send deltas: the assignment's digest (AssignmentDelta.digest). Its
+	// presence is how a caller learns the server sends deltas; a caller sends
+	// it back as known_digest when it redials.
+	AssignmentDigest []byte `protobuf:"bytes,4,opt,name=assignment_digest,json=assignmentDigest,proto3" json:"assignment_digest,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *WatchAssignmentResponse) Reset() {
@@ -244,6 +275,22 @@ func (x *WatchAssignmentResponse) GetKeepalive() *Keepalive {
 	return nil
 }
 
+func (x *WatchAssignmentResponse) GetDelta() *v1.AssignmentDelta {
+	if x != nil {
+		if x, ok := x.Event.(*WatchAssignmentResponse_Delta); ok {
+			return x.Delta
+		}
+	}
+	return nil
+}
+
+func (x *WatchAssignmentResponse) GetAssignmentDigest() []byte {
+	if x != nil {
+		return x.AssignmentDigest
+	}
+	return nil
+}
+
 type isWatchAssignmentResponse_Event interface {
 	isWatchAssignmentResponse_Event()
 }
@@ -259,9 +306,17 @@ type WatchAssignmentResponse_Keepalive struct {
 	Keepalive *Keepalive `protobuf:"bytes,2,opt,name=keepalive,proto3,oneof"`
 }
 
+type WatchAssignmentResponse_Delta struct {
+	// A newer assignment as changes against the one the caller holds; only
+	// to callers that set accept_deltas.
+	Delta *v1.AssignmentDelta `protobuf:"bytes,3,opt,name=delta,proto3,oneof"`
+}
+
 func (*WatchAssignmentResponse_Assignment) isWatchAssignmentResponse_Event() {}
 
 func (*WatchAssignmentResponse_Keepalive) isWatchAssignmentResponse_Event() {}
+
+func (*WatchAssignmentResponse_Delta) isWatchAssignmentResponse_Event() {}
 
 // Keepalive proves the stream is alive and says what the server holds.
 type Keepalive struct {
@@ -592,17 +647,21 @@ const file_services_assignments_v1_assignments_proto_rawDesc = "" +
 	"\x15GetAssignmentResponse\x125\n" +
 	"\n" +
 	"assignment\x18\x01 \x01(\v2\x15.shared.v1.AssignmentR\n" +
-	"assignment\"\x8a\x01\n" +
+	"assignment\"\xd2\x01\n" +
 	"\x16WatchAssignmentRequest\x12#\n" +
 	"\x03job\x18\x01 \x01(\v2\x11.shared.v1.JobRefR\x03job\x12)\n" +
 	"\x10known_generation\x18\x02 \x01(\x04R\x0fknownGeneration\x12 \n" +
 	"\fknown_job_id\x18\x03 \x01(\tR\n" +
-	"knownJobId\"\x9f\x01\n" +
+	"knownJobId\x12#\n" +
+	"\raccept_deltas\x18\x04 \x01(\bR\facceptDeltas\x12!\n" +
+	"\fknown_digest\x18\x05 \x01(\fR\vknownDigest\"\x80\x02\n" +
 	"\x17WatchAssignmentResponse\x127\n" +
 	"\n" +
 	"assignment\x18\x01 \x01(\v2\x15.shared.v1.AssignmentH\x00R\n" +
 	"assignment\x12B\n" +
-	"\tkeepalive\x18\x02 \x01(\v2\".services.assignments.v1.KeepaliveH\x00R\tkeepaliveB\a\n" +
+	"\tkeepalive\x18\x02 \x01(\v2\".services.assignments.v1.KeepaliveH\x00R\tkeepalive\x122\n" +
+	"\x05delta\x18\x03 \x01(\v2\x1a.shared.v1.AssignmentDeltaH\x00R\x05delta\x12+\n" +
+	"\x11assignment_digest\x18\x04 \x01(\fR\x10assignmentDigestB\a\n" +
 	"\x05event\"o\n" +
 	"\tKeepalive\x12+\n" +
 	"\x11latest_generation\x18\x01 \x01(\x04R\x10latestGeneration\x125\n" +
@@ -659,9 +718,10 @@ var file_services_assignments_v1_assignments_proto_goTypes = []any{
 	(*RequestRebalanceResponse)(nil), // 9: services.assignments.v1.RequestRebalanceResponse
 	(*v1.JobRef)(nil),                // 10: shared.v1.JobRef
 	(*v1.Assignment)(nil),            // 11: shared.v1.Assignment
-	(*durationpb.Duration)(nil),      // 12: google.protobuf.Duration
-	(*v1.AssignmentStats)(nil),       // 13: shared.v1.AssignmentStats
-	(*timestamppb.Timestamp)(nil),    // 14: google.protobuf.Timestamp
+	(*v1.AssignmentDelta)(nil),       // 12: shared.v1.AssignmentDelta
+	(*durationpb.Duration)(nil),      // 13: google.protobuf.Duration
+	(*v1.AssignmentStats)(nil),       // 14: shared.v1.AssignmentStats
+	(*timestamppb.Timestamp)(nil),    // 15: google.protobuf.Timestamp
 }
 var file_services_assignments_v1_assignments_proto_depIdxs = []int32{
 	10, // 0: services.assignments.v1.GetAssignmentRequest.job:type_name -> shared.v1.JobRef
@@ -669,25 +729,26 @@ var file_services_assignments_v1_assignments_proto_depIdxs = []int32{
 	10, // 2: services.assignments.v1.WatchAssignmentRequest.job:type_name -> shared.v1.JobRef
 	11, // 3: services.assignments.v1.WatchAssignmentResponse.assignment:type_name -> shared.v1.Assignment
 	4,  // 4: services.assignments.v1.WatchAssignmentResponse.keepalive:type_name -> services.assignments.v1.Keepalive
-	12, // 5: services.assignments.v1.Keepalive.interval:type_name -> google.protobuf.Duration
-	10, // 6: services.assignments.v1.ListGenerationsRequest.job:type_name -> shared.v1.JobRef
-	7,  // 7: services.assignments.v1.ListGenerationsResponse.generations:type_name -> services.assignments.v1.GenerationSummary
-	13, // 8: services.assignments.v1.GenerationSummary.stats:type_name -> shared.v1.AssignmentStats
-	14, // 9: services.assignments.v1.GenerationSummary.created_at:type_name -> google.protobuf.Timestamp
-	10, // 10: services.assignments.v1.RequestRebalanceRequest.job:type_name -> shared.v1.JobRef
-	0,  // 11: services.assignments.v1.AssignmentsService.GetAssignment:input_type -> services.assignments.v1.GetAssignmentRequest
-	2,  // 12: services.assignments.v1.AssignmentsService.WatchAssignment:input_type -> services.assignments.v1.WatchAssignmentRequest
-	5,  // 13: services.assignments.v1.AssignmentsService.ListGenerations:input_type -> services.assignments.v1.ListGenerationsRequest
-	8,  // 14: services.assignments.v1.AssignmentsService.RequestRebalance:input_type -> services.assignments.v1.RequestRebalanceRequest
-	1,  // 15: services.assignments.v1.AssignmentsService.GetAssignment:output_type -> services.assignments.v1.GetAssignmentResponse
-	3,  // 16: services.assignments.v1.AssignmentsService.WatchAssignment:output_type -> services.assignments.v1.WatchAssignmentResponse
-	6,  // 17: services.assignments.v1.AssignmentsService.ListGenerations:output_type -> services.assignments.v1.ListGenerationsResponse
-	9,  // 18: services.assignments.v1.AssignmentsService.RequestRebalance:output_type -> services.assignments.v1.RequestRebalanceResponse
-	15, // [15:19] is the sub-list for method output_type
-	11, // [11:15] is the sub-list for method input_type
-	11, // [11:11] is the sub-list for extension type_name
-	11, // [11:11] is the sub-list for extension extendee
-	0,  // [0:11] is the sub-list for field type_name
+	12, // 5: services.assignments.v1.WatchAssignmentResponse.delta:type_name -> shared.v1.AssignmentDelta
+	13, // 6: services.assignments.v1.Keepalive.interval:type_name -> google.protobuf.Duration
+	10, // 7: services.assignments.v1.ListGenerationsRequest.job:type_name -> shared.v1.JobRef
+	7,  // 8: services.assignments.v1.ListGenerationsResponse.generations:type_name -> services.assignments.v1.GenerationSummary
+	14, // 9: services.assignments.v1.GenerationSummary.stats:type_name -> shared.v1.AssignmentStats
+	15, // 10: services.assignments.v1.GenerationSummary.created_at:type_name -> google.protobuf.Timestamp
+	10, // 11: services.assignments.v1.RequestRebalanceRequest.job:type_name -> shared.v1.JobRef
+	0,  // 12: services.assignments.v1.AssignmentsService.GetAssignment:input_type -> services.assignments.v1.GetAssignmentRequest
+	2,  // 13: services.assignments.v1.AssignmentsService.WatchAssignment:input_type -> services.assignments.v1.WatchAssignmentRequest
+	5,  // 14: services.assignments.v1.AssignmentsService.ListGenerations:input_type -> services.assignments.v1.ListGenerationsRequest
+	8,  // 15: services.assignments.v1.AssignmentsService.RequestRebalance:input_type -> services.assignments.v1.RequestRebalanceRequest
+	1,  // 16: services.assignments.v1.AssignmentsService.GetAssignment:output_type -> services.assignments.v1.GetAssignmentResponse
+	3,  // 17: services.assignments.v1.AssignmentsService.WatchAssignment:output_type -> services.assignments.v1.WatchAssignmentResponse
+	6,  // 18: services.assignments.v1.AssignmentsService.ListGenerations:output_type -> services.assignments.v1.ListGenerationsResponse
+	9,  // 19: services.assignments.v1.AssignmentsService.RequestRebalance:output_type -> services.assignments.v1.RequestRebalanceResponse
+	16, // [16:20] is the sub-list for method output_type
+	12, // [12:16] is the sub-list for method input_type
+	12, // [12:12] is the sub-list for extension type_name
+	12, // [12:12] is the sub-list for extension extendee
+	0,  // [0:12] is the sub-list for field type_name
 }
 
 func init() { file_services_assignments_v1_assignments_proto_init() }
@@ -698,6 +759,7 @@ func file_services_assignments_v1_assignments_proto_init() {
 	file_services_assignments_v1_assignments_proto_msgTypes[3].OneofWrappers = []any{
 		(*WatchAssignmentResponse_Assignment)(nil),
 		(*WatchAssignmentResponse_Keepalive)(nil),
+		(*WatchAssignmentResponse_Delta)(nil),
 	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{

@@ -80,8 +80,9 @@ message Assignment {
   reserved "slices_v0", "slices";
   AssignmentStats stats = 7;
   RangeTable ranges = 8;
-  // Reserved for delta-encoded assignments (changes against a base
-  // generation) on the watch stream.
+  // Once reserved for delta-encoded assignments; never used. Deltas travel
+  // as AssignmentDelta on the watch stream instead (docs/design/delta-watch.md),
+  // so an Assignment is always a whole one. Never reuse.
   reserved 9, 10;
   // LEASED jobs: a random id minted for this publish. After a database
   // restore one generation number can name two different assignments; a
@@ -134,6 +135,68 @@ message RangeTable {
   repeated uint32 replica_tasks = 3;
   repeated uint64 replica_since = 4;
   repeated ReplicaState replica_states = 5;
+}
+
+// AssignmentDelta is an assignment (the target) expressed as its changes
+// from another assignment of the same job (the base), sent on the watch
+// stream to callers that set WatchAssignmentRequest.accept_deltas (see
+// docs/design/delta-watch.md). A reader applies it only to an assignment
+// whose digest is base_digest, and keeps the result only if its digest is
+// digest; otherwise it discards the delta and asks for a full assignment.
+//
+// The target's ranges are the base's, with each edit of range_edits
+// replacing a run of consecutive base ranges by new ones over the same keys.
+// Its tasks are the base's, minus removed_task_ids, with upserted_tasks added
+// or replacing the task of the same id.
+message AssignmentDelta {
+  // The job of both base and target.
+  string job_id = 1;
+  // The base: its generation and digest.
+  uint64 base_generation = 2;
+  bytes base_digest = 3;
+
+  // The target's header, as in Assignment.
+  JobRef job = 4;
+  uint64 generation = 5;
+  google.protobuf.Timestamp created_at = 6;
+  AssignmentStats stats = 7;
+  string publish_id = 8;
+  uint32 min_replicas = 9;
+  // Whether the target belongs to a LEASED job (an Assignment says so by
+  // carrying replica states).
+  bool leased = 10;
+
+  // Tasks of the base that the target does not have.
+  repeated string removed_task_ids = 11;
+  // Tasks the target has that the base lacks or has with other fields,
+  // whole, sorted by task id.
+  repeated AssignedTask upserted_tasks = 12;
+
+  RangeEdits range_edits = 13;
+
+  // The digest of the target: SHA-256 of its canonical encoding
+  // (keyspace.Assignment.Digest, "ranger-assignment-digest/v1").
+  bytes digest = 14;
+}
+
+// RangeEdits are a delta's range changes, column-wise: one entry per edit in
+// keep, remove and add, in key order. Edit i leaves keep[i] base ranges as
+// they are, then replaces the next remove[i] base ranges (at least 1) by
+// add[i] ranges (at least 1) covering the same keys; base ranges after the
+// last edit are kept. The added ranges of every edit are in `ranges`, in
+// order, as in Assignment.ranges except that:
+//
+//   start_deltas    the first range of each edit starts where the first
+//                   range it replaces started: its value is 0. Each later
+//                   one is relative to the previous range of the edit.
+//   replica_tasks   index the target's task table sorted by task id.
+//   replica_since   ages against the target's generation.
+//   replica_states  present for every replica iff the delta is leased.
+message RangeEdits {
+  repeated uint32 keep = 1;
+  repeated uint32 remove = 2;
+  repeated uint32 add = 3;
+  RangeTable ranges = 4;
 }
 
 // AssignmentStats describes how an assignment was produced.

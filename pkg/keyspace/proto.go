@@ -71,16 +71,7 @@ func (a *Assignment) ToProto() (*sharedv1.Assignment, error) {
 		MinReplicas: uint32(a.MinReplicas),
 		Tasks:       tasks,
 		Ranges:      tbl,
-		Stats: &sharedv1.AssignmentStats{
-			Imbalance:         a.Stats.Imbalance,
-			MeasuredImbalance: a.Stats.MeasuredImbalance,
-			KeyChurn:          a.Stats.KeyChurn,
-			TotalLoad:         a.Stats.TotalLoad,
-			RangeCount:        uint32(a.Stats.RangeCount),
-			TaskCount:         uint32(a.Stats.TaskCount),
-			Balancer:          a.Stats.Balancer,
-			Reason:            a.Stats.Reason,
-		},
+		Stats:       statsToProto(a.Stats),
 	}, nil
 }
 
@@ -212,18 +203,7 @@ func FromProto(p *sharedv1.Assignment) (*Assignment, error) {
 	if k != nrep {
 		return nil, fmt.Errorf("%w: %d replica entries but ranges claim %d", ErrInvalid, nrep, k)
 	}
-	if st := p.GetStats(); st != nil {
-		a.Stats = Stats{
-			Imbalance:         st.GetImbalance(),
-			MeasuredImbalance: st.GetMeasuredImbalance(),
-			KeyChurn:          st.GetKeyChurn(),
-			TotalLoad:         st.GetTotalLoad(),
-			RangeCount:        int(st.GetRangeCount()),
-			TaskCount:         int(st.GetTaskCount()),
-			Balancer:          st.GetBalancer(),
-			Reason:            st.GetReason(),
-		}
-	}
+	a.Stats = statsFromProto(p.GetStats())
 	if err := a.Validate(); err != nil {
 		return nil, err
 	}

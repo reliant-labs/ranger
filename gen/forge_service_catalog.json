@@ -2195,6 +2195,16 @@
               "Name": "known_job_id",
               "ProtoType": "string",
               "IsOptional": false
+            },
+            {
+              "Name": "accept_deltas",
+              "ProtoType": "bool",
+              "IsOptional": false
+            },
+            {
+              "Name": "known_digest",
+              "ProtoType": "bytes",
+              "IsOptional": false
             }
           ],
           "WatchAssignmentResponse": [
@@ -2209,6 +2219,17 @@
               "ProtoType": "message",
               "IsOptional": false,
               "MessageType": "services.assignments.v1.Keepalive"
+            },
+            {
+              "Name": "delta",
+              "ProtoType": "message",
+              "IsOptional": false,
+              "MessageType": "shared.v1.AssignmentDelta"
+            },
+            {
+              "Name": "assignment_digest",
+              "ProtoType": "bytes",
+              "IsOptional": false
             }
           ]
         },
@@ -2307,6 +2328,14 @@
             {
               "name": "known_job_id",
               "kind": "string"
+            },
+            {
+              "name": "accept_deltas",
+              "kind": "bool"
+            },
+            {
+              "name": "known_digest",
+              "kind": "bytes"
             }
           ],
           "services.assignments.v1.WatchAssignmentResponse": [
@@ -2321,6 +2350,16 @@
               "kind": "message",
               "type_name": "services.assignments.v1.Keepalive",
               "oneof": "event"
+            },
+            {
+              "name": "delta",
+              "kind": "message",
+              "type_name": "shared.v1.AssignmentDelta",
+              "oneof": "event"
+            },
+            {
+              "name": "assignment_digest",
+              "kind": "bytes"
             }
           ],
           "shared.v1.AssignedTask": [
@@ -2385,6 +2424,71 @@
               "kind": "uint32"
             }
           ],
+          "shared.v1.AssignmentDelta": [
+            {
+              "name": "job_id",
+              "kind": "string"
+            },
+            {
+              "name": "base_generation",
+              "kind": "uint64"
+            },
+            {
+              "name": "base_digest",
+              "kind": "bytes"
+            },
+            {
+              "name": "job",
+              "kind": "message",
+              "type_name": "shared.v1.JobRef"
+            },
+            {
+              "name": "generation",
+              "kind": "uint64"
+            },
+            {
+              "name": "created_at",
+              "kind": "message",
+              "type_name": "google.protobuf.Timestamp"
+            },
+            {
+              "name": "stats",
+              "kind": "message",
+              "type_name": "shared.v1.AssignmentStats"
+            },
+            {
+              "name": "publish_id",
+              "kind": "string"
+            },
+            {
+              "name": "min_replicas",
+              "kind": "uint32"
+            },
+            {
+              "name": "leased",
+              "kind": "bool"
+            },
+            {
+              "name": "removed_task_ids",
+              "kind": "string",
+              "repeated": true
+            },
+            {
+              "name": "upserted_tasks",
+              "kind": "message",
+              "type_name": "shared.v1.AssignedTask",
+              "repeated": true
+            },
+            {
+              "name": "range_edits",
+              "kind": "message",
+              "type_name": "shared.v1.RangeEdits"
+            },
+            {
+              "name": "digest",
+              "kind": "bytes"
+            }
+          ],
           "shared.v1.AssignmentStats": [
             {
               "name": "imbalance",
@@ -2429,6 +2533,28 @@
               "kind": "string"
             }
           ],
+          "shared.v1.RangeEdits": [
+            {
+              "name": "keep",
+              "kind": "uint32",
+              "repeated": true
+            },
+            {
+              "name": "remove",
+              "kind": "uint32",
+              "repeated": true
+            },
+            {
+              "name": "add",
+              "kind": "uint32",
+              "repeated": true
+            },
+            {
+              "name": "ranges",
+              "kind": "message",
+              "type_name": "shared.v1.RangeTable"
+            }
+          ],
           "shared.v1.RangeTable": [
             {
               "name": "start_deltas",
@@ -2471,8 +2597,10 @@
           "services.assignments.v1.WatchAssignmentResponse": "services/assignments/v1/assignments.proto",
           "shared.v1.AssignedTask": "shared/v1/types.proto",
           "shared.v1.Assignment": "shared/v1/types.proto",
+          "shared.v1.AssignmentDelta": "shared/v1/types.proto",
           "shared.v1.AssignmentStats": "shared/v1/types.proto",
           "shared.v1.JobRef": "shared/v1/types.proto",
+          "shared.v1.RangeEdits": "shared/v1/types.proto",
           "shared.v1.RangeTable": "shared/v1/types.proto"
         },
         "Enums": {

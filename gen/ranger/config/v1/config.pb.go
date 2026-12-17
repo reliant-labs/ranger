@@ -502,6 +502,7 @@ type RangerConfig struct {
 	MaxLoadReporters             int32                  `protobuf:"varint,20,opt,name=max_load_reporters,json=maxLoadReporters,proto3" json:"max_load_reporters,omitempty"`
 	KubernetesNamespaces         string                 `protobuf:"bytes,21,opt,name=kubernetes_namespaces,json=kubernetesNamespaces,proto3" json:"kubernetes_namespaces,omitempty"`
 	Kubeconfig                   string                 `protobuf:"bytes,22,opt,name=kubeconfig,proto3" json:"kubeconfig,omitempty"`
+	WatchDeltas                  bool                   `protobuf:"varint,23,opt,name=watch_deltas,json=watchDeltas,proto3" json:"watch_deltas,omitempty"`
 	unknownFields                protoimpl.UnknownFields
 	sizeCache                    protoimpl.SizeCache
 }
@@ -688,6 +689,13 @@ func (x *RangerConfig) GetKubeconfig() string {
 		return x.Kubeconfig
 	}
 	return ""
+}
+
+func (x *RangerConfig) GetWatchDeltas() bool {
+	if x != nil {
+		return x.WatchDeltas
+	}
+	return false
 }
 
 // ExtprocConfig is `ranger extproc`'s own surface: the Envoy ext_proc
@@ -1617,7 +1625,7 @@ const file_ranger_config_v1_config_proto_rawDesc = "" +
 	"\x11JWT_JWKS_SNAPSHOT*\x95\x03The same JWKS snapshot as jwt_jwks_snapshot_file, delivered inline as a config value — the shape the secret store (a ManagedSecret / ControlPlaneSecret) carries. Marked sensitive only so it rides the secret path instead of being inlined into a manifest; the keys in it are PUBLIC. It needs `delivered_at`, because an inline value has no file mtime to date it by. If both are set the newer snapshot wins.0\x01R\x0fjwtJwksSnapshot\x12\x84\x04\n" +
 	"\x19jwt_jwks_snapshot_max_age\x18- \x01(\v2\x19.google.protobuf.DurationB\xae\x03\x82\xce\x18\xa9\x03\n" +
 	"\x19JWT_JWKS_SNAPSHOT_MAX_AGE\x12\x19jwt-jwks-snapshot-max-age\x1a\x04168h*\xea\x02How old a JWKS snapshot's `delivered_at` may be and still be trusted (Go duration; default 7 days). JWKS keys carry no expiry of their own, so this is the bound on running with last-known keys. Past it the snapshot is ignored: while the issuer is down the server fails closed on every token and keeps retrying, and an unreachable issuer at boot refuses to start.R\x15jwtJwksSnapshotMaxAge\x126\n" +
-	"\x06ranger\x184 \x01(\v2\x1e.ranger.config.v1.RangerConfigR\x06rangerJ\x04\b\x16\x10\x17J\x04\b\x04\x10\x05J\x04\b\x0f\x10\x10J\x04\b\x1e\x10%J\x04\b&\x10'J\x04\b'\x10(J\x04\b)\x10*J\x04\b0\x104R\fservice_nameR\fcors_originsR\x16cors_allow_credentialsR\x12cors_allow_headersR\x13cors_expose_headersR\x0eoidc_client_idR\x11oidc_redirect_uriR\voidc_scopesR\ridp_login_uriR\bidp_baseR\bidp_hostR\x10idp_broker_tokenR\x15idp_broker_token_fileR\x10idp_login_policyR\x12trusted_proxy_hopsR\x10auth_self_signupR\x11handoff_redirects\"\xd47\n" +
+	"\x06ranger\x184 \x01(\v2\x1e.ranger.config.v1.RangerConfigR\x06rangerJ\x04\b\x16\x10\x17J\x04\b\x04\x10\x05J\x04\b\x0f\x10\x10J\x04\b\x1e\x10%J\x04\b&\x10'J\x04\b'\x10(J\x04\b)\x10*J\x04\b0\x104R\fservice_nameR\fcors_originsR\x16cors_allow_credentialsR\x12cors_allow_headersR\x13cors_expose_headersR\x0eoidc_client_idR\x11oidc_redirect_uriR\voidc_scopesR\ridp_login_uriR\bidp_baseR\bidp_hostR\x10idp_broker_tokenR\x15idp_broker_token_fileR\x10idp_login_policyR\x12trusted_proxy_hopsR\x10auth_self_signupR\x11handoff_redirects\"\xcd:\n" +
 	"\fRangerConfig\x12\xa8\x02\n" +
 	"\x12rebalance_interval\x18\x01 \x01(\v2\x19.google.protobuf.DurationB\xdd\x01\x82\xce\x18\xd8\x01\n" +
 	"\x19RANGER_REBALANCE_INTERVAL\x12\x19ranger-rebalance-interval\x1a\x0360s*\x9a\x01Default interval between load-driven rebalances of a job (JobSpec.rebalance_interval overrides it). Membership changes are handled immediately regardless.R\x11rebalanceInterval\x12\x89\x02\n" +
@@ -1666,7 +1674,9 @@ const file_ranger_config_v1_config_proto_rawDesc = "" +
 	"\n" +
 	"kubeconfig\x18\x16 \x01(\tB\xf8\x01\x82\xce\x18\xf3\x01\n" +
 	"\x11RANGER_KUBECONFIG\x12\x11ranger-kubeconfig*\xca\x01Kubeconfig file the kubernetes membership source uses, for development outside a cluster. Empty uses the in-cluster ServiceAccount ($KUBECONFIG is not read). Read only when kubernetes_namespaces is set.R\n" +
-	"kubeconfig\"\xe4\x1f\n" +
+	"kubeconfig\x12\xf6\x02\n" +
+	"\fwatch_deltas\x18\x17 \x01(\bB\xd2\x02\x82\xce\x18\xcd\x02\n" +
+	"\x13RANGER_WATCH_DELTAS\x12\x13ranger-watch-deltas\x1a\x04true*\x9a\x02Send WatchAssignment clients that accept them deltas (the changes since the assignment they hold, verified by a digest) instead of full assignments when that is smaller (docs/design/delta-watch.md). false makes the server behave like one that predates deltas: full assignments only.R\vwatchDeltas\"\xe4\x1f\n" +
 	"\rExtprocConfig\x12\xc6\x01\n" +
 	"\vlisten_addr\x18\x01 \x01(\tB\xa4\x01\x82\xce\x18\x9f\x01\n" +
 	"\x1aRANGER_EXTPROC_LISTEN_ADDR\x12\vlisten-addr\x1a\x05:9002*mAddress the ext_proc gRPC server (envoy.service.ext_proc.v3.ExternalProcessor and grpc.health.v1) listens on.R\n" +
