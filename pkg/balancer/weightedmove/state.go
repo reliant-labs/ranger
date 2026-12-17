@@ -1,6 +1,7 @@
 package weightedmove
 
 import (
+	"math"
 	"sort"
 
 	"github.com/reliant-labs/ranger/pkg/balancer"
@@ -41,6 +42,11 @@ type state struct {
 	load    []float64 // raw load per task, equal split among a range's replicas
 
 	minReps, maxReps int
+	// replicateAbove and unreplicateBelow are the hot-range replication
+	// thresholds (Config); fair is the fair load of the largest task they
+	// are relative to (fairLoad), fixed for the round.
+	replicateAbove, unreplicateBelow float64
+	fair                             float64
 }
 
 func newState(tasks []keyspace.Task, prof *balancer.LoadProfile, minReps, maxReps int) *state {
@@ -352,6 +358,111 @@ func (s *state) repair() (changed int) {
 		changed++
 	}
 	return changed
+}
+
+// fairLoad is the load the largest task carries when every task is at the
+// mean utilization: total load x its share of the total capacity (total / N
+// for N equal tasks). A range whose load per replica exceeds it cannot be
+// held by any single task without that task standing above the mean, which
+// reassignment cannot fix; only a split or another replica can. The total
+// is invariant across the phases (merges sum loads, splits re-read them), so
+// it is computed once per round.
+func (s *state) fairLoad() float64 {
+	var total, capSum, capMax float64
+	for i := range s.ranges {
+		total += s.ranges[i].load
+	}
+	for _, c := range s.capv {
+		capSum += c
+		capMax = max(capMax, c)
+	}
+	if !(capSum > 0) {
+		return 0
+	}
+	return total * capMax / capSum
+}
+
+// hot reports whether a range carrying load would be hot on n replicas:
+// its load per replica above replicate_above x the fair load.
+func (s *state) hot(load float64, n int) bool {
+	return n > 0 && load/float64(n) > s.replicateAbove*s.fair
+}
+
+// cool is the cooling step of hot-range replication: every range above
+// min_replicas whose load per replica after a removal would be at most
+// unreplicate_below x the fair load loses replicas, as many as keep that
+// true, the one on the most utilized task first (highest index on ties,
+// like repair). Ranges are taken in ascending order of that post-removal
+// load, so the clearly cold ones go first when the budget binds. A range
+// whose removals do not all fit the remaining budget loses as many as fit;
+// one that fits none is skipped and scanning continues.
+//
+// With sample counts (noise-aware), a range's load is taken at its upper
+// confidence bound, load x (1 + margin / sqrt(samples)), and a range with
+// no samples is left alone: a quiet range measured from a handful of
+// requests must not be unreplicated on a low draw.
+//
+// It returns the replicas removed and the churn spent, each removal of k
+// of R replicas costing width x k / R (moveCost).
+func (s *state) cool(budget, margin float64) (removed int, churn float64) {
+	if budget <= 0 || !(s.unreplicateBelow > 0) || s.maxReps <= s.minReps {
+		return 0, 0
+	}
+	limit := s.unreplicateBelow * s.fair
+	type cand struct {
+		i    int
+		load float64 // the load the test uses (upper bound with counts)
+		per  float64 // load per replica after one removal
+	}
+	var cs []cand
+	for i := range s.ranges {
+		sl := &s.ranges[i]
+		n := len(sl.reps)
+		if n <= s.minReps {
+			continue
+		}
+		l := sl.load
+		if s.samples != nil && margin > 0 {
+			if !(sl.samp > 0) {
+				continue
+			}
+			l *= 1 + margin/math.Sqrt(sl.samp)
+		}
+		if per := l / float64(n-1); per <= limit {
+			cs = append(cs, cand{i: i, load: l, per: per})
+		}
+	}
+	sort.SliceStable(cs, func(a, b int) bool { return cs[a].per < cs[b].per })
+	for _, c := range cs {
+		sl := &s.ranges[c.i]
+		n := len(sl.reps)
+		k := 0
+		for n-k > s.minReps && c.load/float64(n-k-1) <= limit {
+			k++
+		}
+		// Removing k of n costs frac(width) x k / n; keep as many as the
+		// remaining budget requires.
+		if fit := (budget - churn) * float64(n) / frac(sl.width()); fit < float64(k) {
+			k = int(fit + epsilon) // fit < k <= n: no overflow
+		}
+		if k <= 0 {
+			continue
+		}
+		reps := append([]int(nil), sl.reps...)
+		for range k {
+			worst := 0
+			for j := 1; j < len(reps); j++ {
+				if uj, uw := s.util(reps[j]), s.util(reps[worst]); uj > uw || (uj == uw && reps[j] > reps[worst]) {
+					worst = j
+				}
+			}
+			reps = append(reps[:worst], reps[worst+1:]...)
+		}
+		churn += moveCost(sl.width(), sl.reps, reps)
+		s.setReps(c.i, reps)
+		removed += k
+	}
+	return removed, churn
 }
 
 // toRanges converts the working state to the public representation.

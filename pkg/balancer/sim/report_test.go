@@ -118,7 +118,7 @@ func TestSelect(t *testing.T) {
 		want     int
 	}{
 		{nil, len(cat)},
-		{[]string{"hotkey-*"}, 7}, // hotkey-{10,30,50} x r1,r3 and hotkey-30-noisy
+		{[]string{"hotkey-*"}, 11}, // hotkey-{10,30,50,cooling} x r1,r3, hotkey-{30,cooling}/r8 and hotkey-30-noisy
 		{[]string{"zipf-0.8/*/r1"}, 3},
 		{[]string{"uniform"}, 2},
 		{[]string{"hotkey-10/t100/r3", "failure"}, 3},

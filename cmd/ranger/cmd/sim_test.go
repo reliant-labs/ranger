@@ -46,8 +46,18 @@ func TestSimCustomScenario(t *testing.T) {
 
 func TestSimCatalogAndList(t *testing.T) {
 	out, err := runSim(t, "--list", "--scenario", "hotkey-30")
-	if err != nil || strings.Count(out, "hotkey-30/") != 2 {
+	if err != nil || strings.Count(out, "hotkey-30/") != 3 { // r1, r3, r8
 		t.Errorf("list: %v\n%s", err, out)
+	}
+	// A custom hot key that cools: replicas come and go, and the report
+	// says so (the replicated and peak_replicas columns).
+	out, err = runSim(t, "--workload", "hotkey", "--hot-fraction", "0.5", "--tasks", "10", "--replicas", "4", "--rounds", "20", "--cool-at", "10", "--csv")
+	if rows, cerr := csv.NewReader(strings.NewReader(out)).ReadAll(); err != nil || cerr != nil || len(rows) != 2 ||
+		rows[0][len(rows[0])-2] != "replicated" || rows[1][len(rows[1])-2] != "0" || rows[1][len(rows[1])-1] != "4" {
+		t.Errorf("cooling hot key: %v %v\n%s", err, cerr, out)
+	}
+	if _, err := runSim(t, "--workload", "hotkey", "--cool-at", "-1"); err == nil {
+		t.Error("negative --cool-at accepted")
 	}
 	out, err = runSim(t, "--scenario", "zipf-0.8/t10/r1", "--json", "--window-rounds", "2")
 	if err != nil || !strings.Contains(out, `"scenario": "zipf-0.8/t10/r1"`) {

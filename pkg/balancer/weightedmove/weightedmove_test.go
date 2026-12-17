@@ -76,11 +76,12 @@ func TestParams(t *testing.T) {
 		"merge_ranges_per_task": 10.0, "split_ranges_per_task": 20.0, "merge_churn": 0.5, "move_churn": 0.25,
 		"split_hot_factor": 3.0, "bootstrap_ranges_per_task": 7.0, "min_imbalance": 1.5,
 		"noise_aware": false, "noise_margin": 2.5, "min_improvement": 0.2,
+		"replicate_above": 2.0, "unreplicate_below": 0.75,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c != (Config{10, 20, 0.5, 0.25, 3, 7, 1.5, false, 2.5, 0.2, DefaultMaxTotalRanges}) {
+	if c != (Config{10, 20, 0.5, 0.25, 3, 7, 1.5, false, 2.5, 0.2, DefaultMaxTotalRanges, 2, 0.75}) {
 		t.Errorf("overrides = %+v", c)
 	}
 	for name, p := range map[string]balancer.Params{
@@ -99,6 +100,11 @@ func TestParams(t *testing.T) {
 		"negative noise margin": {"noise_margin": -1.0},
 		"huge noise margin":     {"noise_margin": 1000.0},
 		"improvement above 1":   {"min_improvement": 1.5},
+		"negative replicate":    {"replicate_above": -1.0},
+		"huge replicate":        {"replicate_above": 2e6},
+		"unreplicate above":     {"replicate_above": 1.0, "unreplicate_below": 1.0},
+		"unreplicate, no band":  {"replicate_above": 0.0, "unreplicate_below": 0.1},
+		"negative unreplicate":  {"unreplicate_below": -0.5},
 	} {
 		if _, err := New(p); err == nil {
 			t.Errorf("%s: accepted %v", name, p)
@@ -249,7 +255,9 @@ func TestPhase4AddAndRemoveReplica(t *testing.T) {
 
 func TestPhase4RemoveReplicaOfOverReplicatedRange(t *testing.T) {
 	// A cold range replicated onto the hottest task: dropping that replica
-	// moves its share off the hot task onto the others.
+	// moves its share off the hot task onto the others. Neither range is
+	// hot (no load per replica above a task's fair 15), so this is the
+	// paper's ungated phase 4: replicate_above 0.
 	tasks := tasksN(2)
 	prev, _ := balancer.NewAssignment(nil, tasks, []keyspace.RangeAssignment{
 		{Start: 0, Replicas: []keyspace.Replica{{Task: "t000"}, {Task: "t001"}}},
@@ -260,7 +268,7 @@ func TestPhase4RemoveReplicaOfOverReplicatedRange(t *testing.T) {
 	}}
 	// Loads: t000=10, t001=10: already balanced; make range 1 carry 10 on t000.
 	in.Load[1].Load = 10 // t000=20 t001=10
-	b := mustNew(t, balancer.Params{"merge_ranges_per_task": 1.0, "split_ranges_per_task": 1.0, "bootstrap_ranges_per_task": 1.0, "move_churn": 1.0, "min_imbalance": 1.0})
+	b := mustNew(t, balancer.Params{"merge_ranges_per_task": 1.0, "split_ranges_per_task": 1.0, "bootstrap_ranges_per_task": 1.0, "move_churn": 1.0, "min_imbalance": 1.0, "replicate_above": 0.0, "unreplicate_below": 0.0})
 	a := balance(t, b, in).Assignment
 	// Best: add t001 to range 1 -> 15/15, or drop t000 from range 0 -> 10/20 (worse). Expect 15/15.
 	if !near(a.Stats.Imbalance, 1) {
