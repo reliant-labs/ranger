@@ -47,15 +47,9 @@ mkdir -p "$raw" "$out"
 # imports package-relative.
 # Stripped trailing whitespace and a single final newline keep the pre-commit
 # whitespace hooks from rewriting the committed stubs.
-#
-# protoc's Python gRPC plugin also copies a service's detached leading
-# comments into its class docstrings, which carries forge's
-# `// forge:unmanaged …` directive (above each service in the .proto) into the
-# API docs; drop it. Workaround until reliant-labs/forge#3662 ships, which lets
-# the marker name its service from the file header instead.
 for f in "$raw"/ranger/adapter/v1/*.py "$raw"/ranger/adapter/v1/*.pyi; do
   sed -E -e 's/^from ranger\.adapter\.v1 import /from . import /' -e 's/[[:space:]]+$//' "$f" \
-    | "$python" -c 'import re, sys; s = re.sub(r"\"\"\"forge:unmanaged[^\n]*\n(?:[ \t]*\n)*[ \t]*", "\"\"\"", sys.stdin.read()); sys.stdout.write(s.rstrip("\n") + "\n")' \
+    | "$python" -c 'import sys; sys.stdout.write(sys.stdin.read().rstrip("\n") + "\n")' \
     > "$out/$(basename "$f")"
 done
 printf '"""Generated protobuf/gRPC stubs for ranger.adapter.v1 (scripts/generate.sh). Do not edit."""\n' > "$out/__init__.py"

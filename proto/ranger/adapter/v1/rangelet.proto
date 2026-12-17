@@ -1,13 +1,12 @@
 syntax = "proto3";
 
 package ranger.adapter.v1;
+// forge:unmanaged RangeletService — served by `ranger adapter` (internal/adapter) on a local socket, not by `ranger server`.
 
 import "google/protobuf/timestamp.proto";
 import "ranger/adapter/v1/types.proto";
 
 option go_package = "github.com/reliant-labs/ranger/gen/ranger/adapter/v1;adapterv1";
-
-// forge:unmanaged — served by `ranger adapter` (internal/adapter) on a local socket, not by `ranger server`.
 
 // RangeletService makes the application beside the adapter a task of the
 // job: the Go rangelet.Rangelet (the Slicer paper's Slicelet), run by the
