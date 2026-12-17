@@ -386,3 +386,152 @@ func TestReplicationDeterministic(t *testing.T) {
 		}
 	}
 }
+
+// drained is the review's stall (drv2): 6 tasks, one key carrying 40% of
+// the load on a one-key range replicated on t000 and t001 only, the other
+// 60% spread over 120 ranges on t002-t005. The key needs 3 replicas (0.4/2
+// is above the fair 1/6), but every task that could take one already holds
+// a full share of background, so the paper's add-replica move never lowers
+// the busiest task it touches. The replicate step adds the replica anyway
+// and phase 4 sheds its task's background.
+func drained(t *testing.T) (*keyspace.Assignment, []keyspace.Task, keyspace.Key) {
+	t.Helper()
+	tasks := tasksN(6)
+	hot := keyspace.HashString("hot")
+	var ranges []keyspace.RangeAssignment
+	k := 0
+	bg := func(start uint64) {
+		ranges = append(ranges, keyspace.RangeAssignment{Start: start, Replicas: []keyspace.Replica{{Task: tasks[2+k%4].ID}}})
+		k++
+	}
+	starts := balancer.EvenStarts(120)
+	for i, s := range starts {
+		end := keyspace.Size
+		if i+1 < len(starts) {
+			end = starts[i+1]
+		}
+		if !(keyspace.Range{Start: s, End: end}).Contains(hot) {
+			bg(s)
+			continue
+		}
+		if uint64(hot) > s {
+			bg(s)
+		}
+		ranges = append(ranges, keyspace.RangeAssignment{Start: uint64(hot), Replicas: []keyspace.Replica{{Task: tasks[0].ID}, {Task: tasks[1].ID}}})
+		if uint64(hot)+1 < end {
+			bg(uint64(hot) + 1)
+		}
+	}
+	prev, err := balancer.NewAssignment(nil, tasks, ranges)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return prev, tasks, hot
+}
+
+func TestReplicateStepUnsticksDrainedHotRange(t *testing.T) {
+	prev, tasks, hot := drained(t)
+	w := hotWorld{bg: 60, hot: 40, key: hot}
+	b := mustNew(t, nil)
+	in := balancer.Input{Previous: prev, Tasks: tasks, MinReplicas: 1, MaxReplicas: 3}
+	var imb float64
+	for round := range 12 {
+		// Counted requests, so the noise-aware paths are on.
+		in.Load = nil
+		for i, s := range in.Previous.Ranges {
+			r := in.Previous.Range(i)
+			l := w.load(r) / float64(len(s.Replicas))
+			for range s.Replicas {
+				in.Load = append(in.Load, keyspace.RangeLoad{Range: r, Load: l, Samples: 1e5 * l})
+			}
+		}
+		a := balance(t, b, in).Assignment
+		in.Previous = a
+		per := make([]float64, len(a.Ranges))
+		for i := range a.Ranges {
+			per[i] = w.load(a.Range(i))
+		}
+		imb = balancer.Imbalance(tasks, balancer.TaskLoads(a.Ranges, per))
+		t.Logf("round %d: hot key on %d replicas, imbalance %.3f: %s", round, hotKeyReps(a, hot), imb, a.Stats.Reason)
+		if round == 0 && hotKeyReps(a, hot) != 3 {
+			t.Fatalf("first round: hot key on %d replicas, want 3", hotKeyReps(a, hot))
+		}
+	}
+	if got := hotKeyReps(in.Previous, hot); got != 3 || imb > 1.06 {
+		t.Errorf("after 12 rounds: hot key on %d replicas, imbalance %.3f; want 3 and the job balanced", got, imb)
+	}
+}
+
+// equalRanges builds an assignment of len(owners) equal ranges, range i on
+// the tasks owners[i] (indexes into tasks).
+func equalRanges(t *testing.T, tasks []keyspace.Task, owners ...[]int) *keyspace.Assignment {
+	t.Helper()
+	var ranges []keyspace.RangeAssignment
+	for i, s := range balancer.EvenStarts(len(owners)) {
+		var reps []keyspace.Replica
+		for _, o := range owners[i] {
+			reps = append(reps, keyspace.Replica{Task: tasks[o].ID})
+		}
+		ranges = append(ranges, keyspace.RangeAssignment{Start: s, Replicas: reps})
+	}
+	a, err := balancer.NewAssignment(nil, tasks, ranges)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return a
+}
+
+// Phase 4 removes a replica only where the cooling step would: never
+// inside the hysteresis band. Range A (load 8 on t000 and t001) is in the
+// band: 8 on one replica is above half the fair 9.33 and not above it. The
+// cheapest relief of t000 (A 4 + B1 5 + B2 5 = 14) is dropping its A
+// replica (t001 at 4 takes it, 8, for half A's width), which a gate at
+// replicate_above allowed; moving B1 to t001 is what is left.
+func TestPhase4KeepsReplicasInsideTheBand(t *testing.T) {
+	tasks := tasksN(3)
+	prev := equalRanges(t, tasks, []int{0, 1}, []int{0}, []int{0}, []int{2}, []int{2})
+	loads := []float64{8, 5, 5, 5, 5}
+	in := balancer.Input{Previous: prev, Tasks: tasks, MinReplicas: 1, MaxReplicas: 2,
+		Load: loadOf(prev, func(i int, _ keyspace.Range) float64 { return loads[i] })}
+	b := mustNew(t, balancer.Params{"merge_ranges_per_task": 2.0, "split_ranges_per_task": 2.0, "bootstrap_ranges_per_task": 1.0, "move_churn": 1.0, "min_imbalance": 1.0})
+	a := balance(t, b, in).Assignment
+	if got := len(a.Ranges[0].Replicas); got != 2 {
+		t.Errorf("range A (in the band) went to %d replicas: %s", got, a.Stats.Reason)
+	}
+	if !a.Ranges[1].HasTask("t001") && !a.Ranges[2].HasTask("t001") {
+		t.Errorf("no B range moved to t001: %s", a.Stats.Reason)
+	}
+}
+
+// A replica is added on the lower end of the range's measured load: a range
+// measured from a dozen requests is not replicated on them, the same skew
+// measured from 12,000 is.
+//
+// 4 tasks, 8 equal ranges: A carries 12 of 40 (fair 10) on t000, with two
+// ranges of 4 (t000 at 20); the other five ranges of 4 are spread over
+// t001-t003. Samples equal load (one request per unit). At 12 samples A's
+// lower bound is 12 - 1.5 x sqrt(12) = 6.8: not hot. At 1,000x the load its
+// lower bound is 0.986 of it: hot, so it gets a second replica.
+func TestReplicateNeedsConfidentLoad(t *testing.T) {
+	tasks := tasksN(4)
+	prev := equalRanges(t, tasks, []int{0}, []int{0}, []int{0}, []int{1}, []int{1}, []int{2}, []int{2}, []int{3})
+	b := mustNew(t, balancer.Params{"merge_ranges_per_task": 2.0, "split_ranges_per_task": 2.0, "bootstrap_ranges_per_task": 1.0, "move_churn": 1.0, "min_imbalance": 1.0})
+	for _, tc := range []struct {
+		scale    float64
+		wantReps int
+	}{{1, 1}, {1000, 2}} {
+		in := balancer.Input{Previous: prev, Tasks: tasks, MinReplicas: 1, MaxReplicas: 2}
+		for i := range prev.Ranges {
+			l := 4.0
+			if i == 0 {
+				l = 12
+			}
+			l *= tc.scale
+			in.Load = append(in.Load, keyspace.RangeLoad{Range: prev.Range(i), Load: l, Samples: l})
+		}
+		a := balance(t, b, in).Assignment
+		if got := len(a.Ranges[0].Replicas); got != tc.wantReps {
+			t.Errorf("x%g: range A on %d replicas, want %d: %s", tc.scale, got, tc.wantReps, a.Stats.Reason)
+		}
+	}
+}

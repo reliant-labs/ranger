@@ -87,14 +87,20 @@
 //     max_replicas exceeds min_replicas. A range is hot when its load per
 //     replica exceeds replicate_above times the fair load of the largest
 //     task (total load x its share of capacity): no task could hold it
-//     alone. Phase 4 adds a replica only to a hot range, and removes one
-//     only when the range stays not hot. A cooling step, before the trigger
-//     is evaluated, removes replicas above min_replicas from every range
-//     whose load per replica after the removal is at most unreplicate_below
-//     times that fair load; the band between the two thresholds keeps a
-//     replica count from flapping. Cooling spends move_churn first and is
-//     skipped on membership-only rounds and without measured load (fail
-//     static: a lost load source keeps a hot key replicated).
+//     alone. A cooling step, before the trigger is evaluated, removes
+//     replicas above min_replicas from every range whose load per replica
+//     after the removal is at most unreplicate_below times that fair load.
+//     On load-driven rounds a replicate step then raises every hot range to
+//     the replica count that makes it not hot (capped at max_replicas),
+//     committed whatever phase 4 achieves, so a hot range never waits for an
+//     add-replica move to pay off. Phase 4 adds a replica only to a hot range
+//     and removes one only where cooling would. The band between the two
+//     thresholds keeps a replica count from flapping; with sample counts a
+//     replica is added on the lower confidence bound of the range's load and
+//     removed on the upper one. Both steps spend move_churn (cooling first),
+//     and neither runs on membership-only rounds or without measured load
+//     (fail static: a lost load source keeps a hot key replicated).
+//     replicate_above 0 is the paper's phase 4, with neither step.
 //
 // The balancer is deterministic: ties are broken by task ID and key order,
 // never by map iteration order.
@@ -184,9 +190,10 @@ type Config struct {
 	// produce more, and phase 3 merges toward it when an assignment is
 	// already above it. It keeps the encoded assignment deliverable.
 	MaxTotalRanges int
-	// ReplicateAbove: a range may gain a replica (phase 4) only while its
-	// load per replica exceeds this many times the largest task's fair
-	// load. 0 lets any range gain one (the paper's ungated phase 4).
+	// ReplicateAbove: a range gains replicas (the replicate step, phase 4)
+	// while its load per replica exceeds this many times the largest
+	// task's fair load. 0 is the paper's phase 4: no replicate or cooling
+	// step, and add/remove-replica moves compete on weight alone.
 	ReplicateAbove float64
 	// UnreplicateBelow: a range above min_replicas loses replicas (the
 	// cooling step) while its load per replica after a removal is at most
@@ -368,6 +375,8 @@ func (b *Balancer) Balance(in balancer.Input) (balancer.Result, error) {
 		rep.repaired = st.repair() // phases 1 and 2
 	}
 	st.fair = st.fairLoad()
+	st.noiseMargin = b.cfg.NoiseMargin
+	st.perSample = st.loadPerSample()
 	rep.noise = st.noiseExcess()
 	trigger := max(b.cfg.MinImbalance, 1+b.cfg.NoiseMargin*rep.noise)
 	stopAt := trigger
@@ -383,7 +392,7 @@ func (b *Balancer) Balance(in balancer.Input) (balancer.Result, error) {
 	// spends move_churn first; phase 4 gets the rest.
 	moveBudget := b.cfg.MoveChurn
 	if !in.MembershipOnly && prof.Measured() {
-		rep.unreplicated, rep.coolChurn = st.cool(moveBudget, b.cfg.NoiseMargin)
+		rep.unreplicated, rep.coolChurn = st.cool(moveBudget)
 		moveBudget -= rep.coolChurn
 	}
 	rep.before = st.imbalance()
@@ -397,6 +406,16 @@ func (b *Balancer) Balance(in balancer.Input) (balancer.Result, error) {
 		mergeBudget -= rep.mergeChurn
 	}
 	if !in.MembershipOnly && rep.before >= trigger {
+		// The replicate step is committed like cooling, outside the
+		// tentative phases 3-4: a new replica usually lands on a task
+		// still holding its share of background, so the round's imbalance
+		// may get worse before phase 4 (this round and the next) sheds that
+		// task's other ranges. Undoing it as immaterial would leave the hot
+		// range short of replicas for good.
+		if prof.Measured() {
+			rep.replicated, rep.replicateChurn = st.replicate(moveBudget)
+			moveBudget -= rep.replicateChurn
+		}
 		mergeLimit := b.cfg.rangeLimit(b.cfg.MergeRangesPerTask, len(tasks))
 		snap := st.snapshot()
 		before := st.imbalance()                                      // the mandatory cap shrink is not part of the tentative pass
@@ -415,7 +434,7 @@ func (b *Balancer) Balance(in balancer.Input) (balancer.Result, error) {
 		}
 		rep.merged, rep.mergeChurn = rep.merged+m, rep.mergeChurn+c
 		rep.moves, rep.moveChurn = mv.moves, mv.churn
-		rep.replicated, rep.unreplicated = mv.added, rep.unreplicated+mv.removed
+		rep.replicated, rep.unreplicated = rep.replicated+mv.added, rep.unreplicated+mv.removed
 		rep.splits = st.split(b.cfg.SplitHotFactor, b.cfg.rangeLimit(b.cfg.SplitRangesPerTask, len(tasks))) // phase 5
 		rep.loadDriven = true
 	}
@@ -440,11 +459,11 @@ type report struct {
 	merged, moves, splits int
 	mergeChurn, moveChurn float64
 	before, after         float64
-	// replicated and unreplicated count replicas added by phase 4 and
-	// removed by the cooling step and phase 4; coolChurn is the cooling
-	// step's spend.
-	replicated, unreplicated int
-	coolChurn                float64
+	// replicated and unreplicated count replicas added by the replicate
+	// step and phase 4, and removed by the cooling step and phase 4;
+	// replicateChurn and coolChurn are the two steps' spend.
+	replicated, unreplicated  int
+	replicateChurn, coolChurn float64
 }
 
 func (r report) String(membershipOnly bool) string {
@@ -469,7 +488,7 @@ func (r report) replicaNote() string {
 	if r.replicated == 0 && r.unreplicated == 0 {
 		return ""
 	}
-	return fmt.Sprintf(", replicated %d, unreplicated %d (cooling churn %.4f)", r.replicated, r.unreplicated, r.coolChurn)
+	return fmt.Sprintf(", replicated %d (churn %.4f), unreplicated %d (cooling churn %.4f)", r.replicated, r.replicateChurn, r.unreplicated, r.coolChurn)
 }
 
 // noiseNote describes the noise threshold when one was in force.

@@ -279,8 +279,8 @@ type moveStats struct {
 // the coldest task not already serving it, adding a replica there, and
 // removing h's replica; moves that would break the replica bounds are not
 // generated, nor are hot-range replication's gated ones: a replica is added
-// only to a range that is hot (state.hot), and removed only from one that
-// stays not hot with one replica fewer. A move's benefit is the reduction in the largest utilization
+// only to a range that is hot (state.canAdd), and removed only from one the
+// cooling step would unreplicate (state.canRemove). A move's benefit is the reduction in the largest utilization
 // among the tasks it touches, over the mean utilization; its weight is
 // benefit / churn. The best-weighted move that fits the remaining budget
 // is applied, and everything is recomputed, until the budget is spent, no
@@ -350,12 +350,12 @@ func (s *state) weightedMoves(budget, stopAt, margin float64) (st moveStats) {
 					}
 				}
 				try(moveReassign, reassign)
-				if len(sl.reps) < s.maxReps && s.hot(sl.load, len(sl.reps)) {
+				if len(sl.reps) < s.maxReps && s.canAdd(sl) {
 					addRep = append(append(addRep[:0], sl.reps...), dest)
 					try(moveAddReplica, addRep)
 				}
 			}
-			if len(sl.reps) > s.minReps && !s.hot(sl.load, len(sl.reps)-1) {
+			if len(sl.reps) > s.minReps && s.canRemove(sl) {
 				remRep = remRep[:0]
 				for _, t := range sl.reps {
 					if t != hot {

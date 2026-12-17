@@ -47,6 +47,9 @@ type state struct {
 	// are relative to (fairLoad), fixed for the round.
 	replicateAbove, unreplicateBelow float64
 	fair                             float64
+	// noiseMargin and perSample size the confidence interval of a range's
+	// load (loadBounds); perSample is 0 without sample counts.
+	noiseMargin, perSample float64
 }
 
 func newState(tasks []keyspace.Task, prof *balancer.LoadProfile, minReps, maxReps int) *state {
@@ -382,10 +385,135 @@ func (s *state) fairLoad() float64 {
 	return total * capMax / capSum
 }
 
-// hot reports whether a range carrying load would be hot on n replicas:
-// its load per replica above replicate_above x the fair load.
-func (s *state) hot(load float64, n int) bool {
-	return n > 0 && load/float64(n) > s.replicateAbove*s.fair
+// loadPerSample is the job's mean load per measurement (sample), 0 when
+// sample counts are unknown: the unit loadBounds widens a range's load by.
+func (s *state) loadPerSample() float64 {
+	if s.samples == nil {
+		return 0
+	}
+	var load, samp float64
+	for i := range s.ranges {
+		load += s.ranges[i].load
+		samp += s.ranges[i].samp
+	}
+	if !(samp > 0) {
+		return 0
+	}
+	return load / samp
+}
+
+// loadBounds is the confidence interval of a range's measured load that the
+// replication decisions use: load -/+ margin x sqrt(max(samples, 1)) x u, u
+// being the job's mean load per sample (state.perSample) — load x (1 -/+
+// margin / sqrt(samples)) for a well-measured range, and margin samples'
+// worth either side of a range that saw none. A replica is added on the
+// lower bound and removed on the upper one, so neither is decided on a
+// lucky draw: a range measured from a handful of requests is neither
+// replicated nor unreplicated by them, and a hot key that went silent is
+// still unreplicated. Without sample counts both are the load.
+func (s *state) loadBounds(sl *workRange) (lo, hi float64) {
+	if !(s.perSample > 0) || !(s.noiseMargin > 0) {
+		return sl.load, sl.load
+	}
+	d := s.noiseMargin * math.Sqrt(max(sl.samp, 1)) * s.perSample
+	return max(sl.load-d, 0), sl.load + d
+}
+
+// paperReplication is replicate_above 0: the paper's phase 4, whose
+// add-replica and remove-replica moves compete on weight alone, with no
+// replicate or cooling step (Config.Validate forces unreplicate_below 0).
+func (s *state) paperReplication() bool { return !(s.replicateAbove > 0) }
+
+// canAdd is phase 4's gate on adding a replica to sl: the range is hot
+// (its lower-bound load per replica above replicate_above x the fair load).
+func (s *state) canAdd(sl *workRange) bool {
+	if s.paperReplication() {
+		return sl.load > 0
+	}
+	lo, _ := s.loadBounds(sl)
+	return lo/float64(len(sl.reps)) > s.replicateAbove*s.fair
+}
+
+// canRemove is phase 4's gate on removing one of sl's replicas: the
+// cooling step's own test (its upper-bound load per replica after the
+// removal at most unreplicate_below x the fair load), so phase 4 never
+// removes a replica inside the hysteresis band, and with cooling off
+// (unreplicate_below 0) never at all.
+func (s *state) canRemove(sl *workRange) bool {
+	if s.paperReplication() {
+		return true
+	}
+	n := len(sl.reps)
+	if !(s.unreplicateBelow > 0) || n < 2 {
+		return false
+	}
+	_, hi := s.loadBounds(sl)
+	return hi/float64(n-1) <= s.unreplicateBelow*s.fair
+}
+
+// replicate is the replicate step of hot-range replication: every hot range
+// (lower-bound load per replica above replicate_above x the fair load) below
+// max_replicas is raised to the replica count that makes it not hot,
+// ceil(lower bound / (replicate_above x fair load)), capped at max_replicas.
+// Ranges are taken hottest per replica first, each new replica placed on
+// the coldest task not already serving the range (recomputed after every
+// placement). Each new replica costs the range's width; a range whose
+// additions do not all fit the remaining budget gets as many as fit, one
+// that fits none is skipped and scanning continues.
+//
+// It decides the count from the range's own load, never from whether an
+// added replica lowers the busiest task this round: once the other ranges
+// have left a hot range's tasks, the coldest task holds a full share of
+// background and the paper's add-replica move no longer pays for itself,
+// though the range is still too hot for its replicas. Phase 4 then sheds
+// the new replica's task of its other ranges.
+func (s *state) replicate(budget float64) (added int, churn float64) {
+	if budget <= 0 || s.paperReplication() || len(s.tasks) < 2 {
+		return 0, 0
+	}
+	limit := s.replicateAbove * s.fair
+	if !(limit > 0) {
+		return 0, 0
+	}
+	type cand struct {
+		i   int
+		lo  float64
+		per float64
+	}
+	var cs []cand
+	for i := range s.ranges {
+		sl := &s.ranges[i]
+		if len(sl.reps) >= s.maxReps {
+			continue
+		}
+		lo, _ := s.loadBounds(sl)
+		if per := lo / float64(len(sl.reps)); per > limit {
+			cs = append(cs, cand{i: i, lo: lo, per: per})
+		}
+	}
+	sort.SliceStable(cs, func(a, b int) bool { return cs[a].per > cs[b].per })
+	for _, c := range cs {
+		sl := &s.ranges[c.i]
+		n := len(sl.reps)
+		want := s.maxReps
+		if q := c.lo / limit; q < float64(want) {
+			want = max(int(math.Ceil(q)), n+1)
+		}
+		k := want - n
+		if fit := (budget - churn) / frac(sl.width()); fit < float64(k) {
+			k = int(fit + epsilon) // fit < k <= max_replicas: no overflow
+		}
+		if k <= 0 {
+			continue
+		}
+		for range k {
+			reps := append(append([]int(nil), sl.reps...), s.coldest(sl.reps))
+			s.setReps(c.i, reps)
+		}
+		churn += frac(sl.width()) * float64(k)
+		added += k
+	}
+	return added, churn
 }
 
 // cool is the cooling step of hot-range replication: every range above
@@ -395,33 +523,16 @@ func (s *state) hot(load float64, n int) bool {
 // like repair). Ranges are taken in ascending order of that post-removal
 // load, so the clearly cold ones go first when the budget binds. A range
 // whose removals do not all fit the remaining budget loses as many as fit;
-// one that fits none is skipped and scanning continues.
-//
-// With sample counts (noise-aware), a range's load is taken at its upper
-// confidence bound, load + margin x sqrt(max(samples, 1)) x u, u being the
-// job's mean load per sample: load x (1 + margin / sqrt(samples)) for a
-// well-measured range, and margin samples' worth for one that saw none. A
-// quiet range measured from a handful of requests is not unreplicated on a
-// low draw, and a hot key that went silent still is.
+// one that fits none is skipped and scanning continues. The load is the
+// upper end of loadBounds.
 //
 // It returns the replicas removed and the churn spent, each removal of k
 // of R replicas costing width x k / R (moveCost).
-func (s *state) cool(budget, margin float64) (removed int, churn float64) {
+func (s *state) cool(budget float64) (removed int, churn float64) {
 	if budget <= 0 || !(s.unreplicateBelow > 0) || s.maxReps <= s.minReps {
 		return 0, 0
 	}
 	limit := s.unreplicateBelow * s.fair
-	var perSample float64 // u: the job's mean load per sample
-	if s.samples != nil && margin > 0 {
-		var load, samp float64
-		for i := range s.ranges {
-			load += s.ranges[i].load
-			samp += s.ranges[i].samp
-		}
-		if samp > 0 {
-			perSample = load / samp
-		}
-	}
 	type cand struct {
 		i    int
 		load float64 // the load the test uses (upper bound with counts)
@@ -434,10 +545,7 @@ func (s *state) cool(budget, margin float64) (removed int, churn float64) {
 		if n <= s.minReps {
 			continue
 		}
-		l := sl.load
-		if perSample > 0 {
-			l += margin * math.Sqrt(max(sl.samp, 1)) * perSample
-		}
+		_, l := s.loadBounds(sl)
 		if per := l / float64(n-1); per <= limit {
 			cs = append(cs, cand{i: i, load: l, per: per})
 		}

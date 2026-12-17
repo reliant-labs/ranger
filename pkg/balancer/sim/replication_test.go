@@ -97,10 +97,11 @@ func TestReplicationStaysAsymmetric(t *testing.T) {
 	}
 	for _, r := range results {
 		t.Logf("%s: final %.3f bound %.3f replicated %+v peak %d", r.Scenario, r.FinalImbalance, r.LowerBound, r.FinalReplicas, r.PeakReplicas)
-		// The hottest keys of Zipf 0.8 and 1.0 (2.1% and 7.4% of load
-		// against a 1% fair share) and the one hot key: a handful at most.
-		if r.FinalReplicas.Ranges > 5 {
-			t.Errorf("%s: %d ranges replicated at the end, want <= 5", r.Scenario, r.FinalReplicas.Ranges)
+		// Only keys hotter than a task's 1% fair share: the top 2 of Zipf
+		// 0.8 (2.1%, 1.2%), the top 7 of Zipf 1.0 (7.4% down to 1.06%),
+		// the one hot key.
+		if r.FinalReplicas.Ranges > 8 {
+			t.Errorf("%s: %d ranges replicated at the end, want <= 8", r.Scenario, r.FinalReplicas.Ranges)
 		}
 		if r.BoundRatio > 1.06 {
 			t.Errorf("%s: final %.3f is %.3fx its bound", r.Scenario, r.FinalImbalance, r.BoundRatio)
