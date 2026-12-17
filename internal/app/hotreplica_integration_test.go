@@ -12,6 +12,7 @@ import (
 	"context"
 	"fmt"
 	"math/rand/v2"
+	"strings"
 	"testing"
 	"time"
 
@@ -110,9 +111,22 @@ func hotRangeReplication(t *testing.T, mode sharedv1.ConsistencyMode) {
 	keys := universe("k:", hrKeys)
 	rng := rand.New(rand.NewPCG(7, 11))
 	maxOwners := 0
+	// replicas counts the replicas the balancer gave a range: in a LEASED
+	// assignment the ACTIVE and PENDING ones, not those on their way out
+	// (a replica moving between tasks is briefly listed twice, once
+	// REVOKING; the owners check below is what bounds serving).
+	replicas := func(s keyspace.RangeAssignment) int {
+		n := 0
+		for _, r := range s.Replicas {
+			if r.State != keyspace.StateRevoking {
+				n++
+			}
+		}
+		return n
+	}
 	hotReplicas := func() int {
 		a := ck.Assignment()
-		return len(a.Ranges[a.Find(hot)].Replicas)
+		return replicas(a.Ranges[a.Find(hot)])
 	}
 	// round sends one rebalance_interval of requests, hotShare of them to
 	// the hot key, and returns the imbalance of what tasks received and how
@@ -164,6 +178,46 @@ func hotRangeReplication(t *testing.T, mode sharedv1.ConsistencyMode) {
 		return imbalanceOf(loads), len(servers)
 	}
 
+	// inFlight describes the replicas of the routed assignment that are not
+	// ACTIVE, and the hot key's range: what a stalled LEASED job is waiting
+	// on.
+	inFlight := func() string {
+		a := ck.Assignment()
+		var b strings.Builder
+		for i, s := range a.Ranges {
+			for _, r := range s.Replicas {
+				if r.State != keyspace.StateActive {
+					fmt.Fprintf(&b, " range %d %s %s;", i, r.Task, r.State)
+				}
+			}
+		}
+		h := a.Find(hot)
+		fmt.Fprintf(&b, " hot range %d:", h)
+		for _, r := range a.Ranges[h].Replicas {
+			fmt.Fprintf(&b, " %s %s", r.Task, r.State)
+		}
+		return b.String()
+	}
+	if leased {
+		// A LEASED job starts with every replica PENDING for about one
+		// lease (the bootstrap quarantine): start the clock once the hot
+		// key has an owner that holds an ACTIVE lease.
+		deadline := time.Now().Add(3 * waitBudget)
+		for {
+			owned := false
+			for _, sl := range sls {
+				owned = owned || sl.OwnsKey(hot)
+			}
+			if owned && !keyspace.InFlight(ck.Assignment()) {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("no ACTIVE owner of the hot key after %s:%s", 3*waitBudget, inFlight())
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+
 	// Hot: the key's range gains max_replicas replicas, routers spread the
 	// key over them, and the job ends well below the 2.4 an exclusive
 	// assignment cannot get under.
@@ -182,7 +236,7 @@ func hotRangeReplication(t *testing.T, mode sharedv1.ConsistencyMode) {
 		}
 	}
 	if reached < 0 {
-		t.Fatalf("the hot key never got %d replicas serving it with imbalance under 1.6 (last %.3f, %d replicas, %d servers)", hrMaxReplicas, imb, hotReplicas(), servers)
+		t.Fatalf("the hot key never got %d replicas serving it with imbalance under 1.6 (last %.3f, %d replicas, %d servers):%s", hrMaxReplicas, imb, hotReplicas(), servers, inFlight())
 	}
 	// Hold: no flapping while the key stays hot.
 	for r := range 3 {
@@ -201,7 +255,7 @@ func hotRangeReplication(t *testing.T, mode sharedv1.ConsistencyMode) {
 		a := ck.Assignment()
 		extra := 0
 		for _, s := range a.Ranges {
-			if len(s.Replicas) > 1 {
+			if replicas(s) > 1 {
 				extra++
 			}
 		}
@@ -212,7 +266,7 @@ func hotRangeReplication(t *testing.T, mode sharedv1.ConsistencyMode) {
 		}
 	}
 	if cooled < 0 {
-		t.Fatalf("replicas still in place %d rounds after the key cooled", hrMaxRounds)
+		t.Fatalf("replicas still in place %d rounds after the key cooled:%s", hrMaxRounds, inFlight())
 	}
 	if leased {
 		t.Logf("at most %d tasks owned the hot key at once (max_replicas %d)", maxOwners, hrMaxReplicas)
