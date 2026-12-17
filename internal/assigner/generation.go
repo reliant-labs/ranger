@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 
+	"github.com/reliant-labs/ranger/internal/metrics"
 	"github.com/reliant-labs/ranger/internal/store"
 	"github.com/reliant-labs/ranger/pkg/keyspace"
 )
@@ -101,6 +102,7 @@ func (r *runner) loadPrevious(ctx context.Context) error {
 	if old := r.prev; old != nil && prev != nil && old.PublishID != "" && prev.Generation == old.Generation && prev.PublishID != old.PublishID {
 		r.highWater = max(r.highWater, old.Generation+1)
 	}
+	r.checkResume(prev)
 	r.prev = prev
 	floor := applied
 	if prev != nil {
@@ -113,5 +115,50 @@ func (r *runner) loadPrevious(ctx context.Context) error {
 	// is a regress: republish it above the floor.
 	r.regressed = prev != nil && r.highWater > prev.Generation
 	r.prevLoaded = true
+	if r.uncertainStartOver != "" {
+		// A start-over whose outcome was unknown may have committed: as on
+		// its success path, trust no fact for one lease from now, which is
+		// after the commit if there was one (fix 14). Restarted whatever
+		// the reload finds. The stored latest carrying its publish_id says
+		// it committed, but another latest does not say it did not: a
+		// leader that took over meanwhile publishes above it, and the
+		// history it would be looked up in is pruned (history_limit). If
+		// it did not commit, the regression stands and its retry restarts
+		// the quarantine again at its own commit. The cost is one lease of
+		// quarantine after an uncertain start-over, which is rare.
+		r.uncertainStartOver = ""
+		r.restartQuarantine(metrics.QuarantineStartOver)
+	}
 	return nil
+}
+
+// checkResume is the first reload of a runner that resumed its
+// predecessor's quarantine (resumeQuarantine): the predecessor's generation
+// floor carries over, and a store behind what the predecessor knew (below
+// its floor, or its latest generation with other content) means the
+// history was restored during the gap. Then the resumed clock is not
+// trusted: the quarantine starts over now, as for any detected regression.
+func (r *runner) checkResume(stored *keyspace.Assignment) {
+	rc := r.resumeCheck
+	if rc == nil {
+		return
+	}
+	r.resumeCheck = nil
+	var latest uint64
+	var pid string
+	if stored != nil {
+		latest, pid = stored.Generation, stored.PublishID
+	}
+	r.highWater = max(r.highWater, rc.highWater)
+	otherContent := latest == rc.prevGeneration && rc.prevPublishID != "" && pid != rc.prevPublishID
+	if latest >= rc.highWater && !otherContent {
+		return
+	}
+	if otherContent {
+		r.highWater = max(r.highWater, latest+1)
+	}
+	r.s.deps.Logger.Warn("assigner: the store is behind what this replica's previous runner of the job held; not resuming its quarantine",
+		"job_id", r.jobID, "job", r.label, "stored", latest, "held", rc.highWater, "same_number_other_content", otherContent)
+	r.restartQuarantine(metrics.QuarantineRegression)
+	r.quarantineResumed = false
 }

@@ -311,6 +311,37 @@ in place for a task TTL after a takeover, so failover of dead owners is not
 slowed further. A new job is therefore published first with every replica
 `PENDING`.
 
+A replica that loses a job's lease and takes it back under the **same
+epoch** resumes its previous runner's quarantine clock instead of starting
+a new one (issue #31, [leader visibility](leader-visibility.md)). The epoch
+changes whenever another holder takes the lease, and a holder names one
+process. So the same epoch means no other replica led in between, and the
+whole gap passed under this process's own monotonic clock. The quarantine's
+reasons are handled this way:
+
+- A recreated job has another id, so another runner, and nothing is resumed.
+- A database restore during the gap can produce the same epoch: the
+  snapshot may hold this holder at epoch `E-1`, and the re-take gets `E`.
+  The new runner cannot detect that from the store alone, because the
+  regression checks rely on what the previous runner held in memory, and
+  `MaxAppliedGeneration` is restored too. So the previous runner hands over
+  what it knew: its generation floor and the `publish_id` of the latest
+  assignment it held. The new runner keeps that floor. On its first reload,
+  it refuses the resume and starts a fresh quarantine (reason `regression`)
+  if the stored latest generation is below the floor, or has the floor's
+  number with another `publish_id`. The floor then makes it republish
+  above everything the previous runner saw.
+- A restore that lost nothing the previous runner held cannot be told apart
+  from no restore. The operator requirement below covers that case: after a
+  restore, every replica is restarted, so no resume state survives it.
+
+Without the resume, a starved control plane that loses its lease for a
+moment at a time restarts a full lease of quarantine at every re-take, so
+its LEASED jobs never promote again. Rejected: keeping the runner alive
+across a lapsed lease. The lease row may have expired in the database, and
+nothing may publish under it. The resume changes only when the next runner
+may trust facts, not who may publish.
+
 **Acknowledgement is fast by construction.** A LEASED Rangelet sends a
 heartbeat immediately (not on its schedule) after installing an assignment
 in which its own replicas changed. The heartbeat handler, seeing
@@ -541,6 +572,10 @@ implementing it; the sections above are corrected:
     hour (`lease_duration` may approach `task_ttl`, at most 1h); the
     quarantine costs only that the new job's ranges stay `PENDING` meanwhile.
     A trigger rather than handler code, so no deletion path can skip it.
+    A leader that cannot read the tombstone stays quarantined until a read
+    succeeds, retrying every second (issue #31). Before that, a failed read
+    quarantined it for the longest possible gap, and a later successful
+    read never shortened that.
 14. **(M1) Restore: reconcile kept restored-`ACTIVE` replicas.** On a
     detected history regression the leader now reconciles against
     `prev = nil` (every replica `PENDING`), publishes with `FenceAll`, and

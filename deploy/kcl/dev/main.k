@@ -148,6 +148,46 @@ _profiles_otlp_port = plugin.resolve_port("ranger-dev-otlp-profiles", 4328) if _
 _alertmanager_port = plugin.resolve_port("ranger-dev-alertmanager", 9093) if _observability and not _destination else 0
 _alerts_port = plugin.resolve_port("ranger-dev-alerts", 9095) if _observability and not _destination else 0
 
+# A led job whose leader says it is stalled (ranger_assigner_stalled: no
+# decision for longer than the job's own threshold), and a job whose lease
+# was lost at least twice within ten lease_ttl, summed over replicas
+# (ranger_assigner_recent_lease_losses, what the leader's flapping warning
+# counts). Both read gauges, so the threshold lives in one place: the code.
+#
+# A replica that stops leading a job, or stops running, stops reporting it,
+# but its last sample stays in the table. So each query only counts what was
+# reported recently: metrics are exported every 60s, and 90s covers one
+# export plus its delay. RangerJobStalled reads the newest sample of the job
+# from any replica, so the new leader's 0 replaces the old leader's 1 at its
+# first export after a failover. RangerLeaderFlapping sums each replica's
+# newest sample, counting only replicas that reported within 90s.
+_assigner_alerts = [
+    forge.AlertRule {
+        alert = "RangerJobStalled"
+        expr = """
+SELECT Attributes['job'] AS job, argMax(Value, TimeUnix) AS value
+FROM otel_metrics_gauge
+WHERE MetricName = 'ranger_assigner_stalled' AND TimeUnix >= now() - INTERVAL 90 SECOND
+GROUP BY job HAVING value >= 1"""
+        "for" = "1m"
+        labels = {severity = "warning"}
+        annotations = {summary = "Ranger job {{ $labels.job }}: its leader has decided nothing for longer than its stall threshold (GetJobStatus leader_status says why)"}
+    }
+    forge.AlertRule {
+        alert = "RangerLeaderFlapping"
+        expr = """
+SELECT job, sum(v) AS value FROM (
+    SELECT Attributes['job'] AS job, ResourceAttributes['service.instance.id'] AS instance, argMax(Value, TimeUnix) AS v
+    FROM otel_metrics_gauge
+    WHERE MetricName = 'ranger_assigner_recent_lease_losses' AND TimeUnix >= now() - INTERVAL 90 SECOND
+    GROUP BY job, instance
+) GROUP BY job HAVING value >= 2"""
+        "for" = "1m"
+        labels = {severity = "warning"}
+        annotations = {summary = "Ranger job {{ $labels.job }}: its lease was lost {{ $value }} times within ten lease_ttl; give the control plane CPU or raise ranger.lease_ttl"}
+    }
+]
+
 _observability_decl = forge.Observability {
     local_port = _otlp_http_port
     alertmanager_port = _alertmanager_port
@@ -159,6 +199,9 @@ _observability_decl = forge.Observability {
     destination = _destination
     # Retention hints (days), e.g. `retention = forge.ObservabilityRetention {logs_days = 7}`,
     # become ClickStack's table TTL below. Sampling and signals live here too.
+    # The assigner's own alerts (docs/runbook.md, "A job stops publishing";
+    # the Prometheus form of each is there too).
+    alerts = forge.Alerts {rules = _assigner_alerts}
 } if _observability else None
 _ttl = forge.observability_ttl(_observability_decl) if _observability_decl else ""
 

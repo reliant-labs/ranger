@@ -17,18 +17,27 @@ import (
 type Store interface {
 	Publisher
 	TaskKeeper
+	Leaser
 
 	ListJobs(ctx context.Context) ([]store.Job, error)
-	LeaseCandidates(ctx context.Context, holder string) ([]string, error)
 	LatestAssignmentMeta(ctx context.Context, jobID string) (store.AssignmentMeta, error)
 	MaxAppliedGeneration(ctx context.Context, jobID string) (uint64, error)
-	AcquireLease(ctx context.Context, jobID, holder string, ttl time.Duration) (store.Lease, bool, error)
-	ReleaseLease(ctx context.Context, lease store.Lease) (bool, error)
 	LatestAssignment(ctx context.Context, jobID string) (*sharedv1.Assignment, store.AssignmentMeta, error)
 	ListTasks(ctx context.Context, jobID string) ([]store.Task, error)
 	// The load reports the job's load source reads (rangelet and router).
 	loadsource.Store
 	ListenJobEvents(ctx context.Context, fn func(jobID string, event store.JobEvent)) error
+}
+
+// Leaser is job leadership: which jobs this replica could lead, taking,
+// renewing and releasing their leases.
+type Leaser interface {
+	LeaseCandidates(ctx context.Context, holder string) ([]string, error)
+	AcquireLease(ctx context.Context, jobID, holder string, ttl time.Duration) (store.Lease, bool, error)
+	// RenewLease renews a lease this replica leads under, storing what its
+	// loop is doing for GetJobStatus.
+	RenewLease(ctx context.Context, jobID, holder string, ttl time.Duration, rep store.LeaderReport) (store.Lease, bool, error)
+	ReleaseLease(ctx context.Context, lease store.Lease) (bool, error)
 }
 
 // TaskKeeper is the upkeep of a led job's task rows and its predecessors:

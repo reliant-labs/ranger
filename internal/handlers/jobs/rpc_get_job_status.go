@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sort"
+	"time"
 
 	"google.golang.org/protobuf/types/known/timestamppb"
 
@@ -47,6 +48,7 @@ func (s *Service) GetJobStatus(
 	case err == nil:
 		if !lease.Expired {
 			resp.Leader = lease.Holder
+			resp.LeaderStatus = leaderStatus(lease)
 		}
 	case !errors.Is(err, store.ErrNotFound):
 		return nil, svcerr.Wrap(err)
@@ -105,6 +107,33 @@ func (s *Service) GetJobStatus(
 		resp.Tasks = append(resp.Tasks, ts)
 	}
 	return resp, nil
+}
+
+// leaderStatus is what a live lease's holder last reported about its loop.
+// A quarantine that has ended by the database's clock (the report is up to a
+// third of the lease TTL old) is not shown.
+func leaderStatus(l store.Lease) *pb.LeaderStatus {
+	rep := l.Report
+	out := &pb.LeaderStatus{
+		LeadingSince:    timestamppb.New(l.AcquiredAt),
+		Epoch:           l.Epoch,
+		LastStepOutcome: rep.LastStepOutcome,
+		ReportedAt:      optionalTime(rep.ReportedAt),
+		LastStepAt:      optionalTime(rep.LastStepAt),
+		LastProgressAt:  optionalTime(rep.LastProgressAt),
+	}
+	if !rep.QuarantinedUntil.IsZero() && rep.QuarantinedUntil.After(l.ReadAt) {
+		out.QuarantinedUntil, out.QuarantineReason = timestamppb.New(rep.QuarantinedUntil), rep.QuarantineReason
+	}
+	return out
+}
+
+// optionalTime is t on the wire, nil when zero.
+func optionalTime(t time.Time) *timestamppb.Timestamp {
+	if t.IsZero() {
+		return nil
+	}
+	return timestamppb.New(t)
 }
 
 // countRangesPerTask counts, in one pass over the assignment's ranges, how

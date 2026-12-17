@@ -114,7 +114,7 @@ func newTestRunner(t *testing.T, w *world, spec *jobsv1.JobSpec) *runner {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := newRunner(svc.(*service), testJob(spec), store.Lease{JobID: "job-1", Holder: "me", Epoch: 1}, func() {})
+	r := newRunner(svc.(*service), testJob(spec), store.Lease{JobID: "job-1", Holder: "me", Epoch: 1}, time.Now(), func() {})
 	// A runner that has led the job for a long time: no takeover grace.
 	r.leadSince = r.leadSince.Add(-time.Hour)
 	return r
@@ -536,7 +536,7 @@ func TestStepTakeoverGrace(t *testing.T) {
 	w.tasks = append(w.tasks, task("gone", 4*testTTL))
 
 	now := time.Now()
-	r := newRunner(old.s, old.currentJob(), store.Lease{JobID: "job-1", Holder: "new", Epoch: 2}, func() {})
+	r := newRunner(old.s, old.currentJob(), store.Lease{JobID: "job-1", Holder: "new", Epoch: 2}, time.Now(), func() {})
 	r.s.now = func() time.Time { return now }
 	r.leadSince = now
 	if err := r.step(t.Context(), trigMembership); err != nil {

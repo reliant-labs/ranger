@@ -271,6 +271,38 @@ type Lease struct {
 	// the lease was read. Only set by GetLease and the not-acquired result of
 	// AcquireLease.
 	Expired bool
+	// Report is what the holder last said about its loop with a renewal
+	// (RenewLease), by the database's clock; zero before its first.
+	Report LeaderReportRow
+	// ReadAt is the database's clock when the lease was read or written.
+	ReadAt time.Time
+}
+
+// LeaderReport is what a job's leader says about its loop with a lease
+// renewal (RenewLease). Every time is an age, so the stored times are the
+// database's whatever the leader's clock says.
+type LeaderReport struct {
+	// QuarantineLeft is how much longer the leader's quarantine runs (0:
+	// none); QuarantineReason why it began.
+	QuarantineLeft   time.Duration
+	QuarantineReason string
+	// StepOutcome is the last step's outcome ("": none yet) and StepAge
+	// how long ago it ended.
+	StepOutcome string
+	StepAge     time.Duration
+	// ProgressAge is how long ago the leader last decided (published, or
+	// found nothing to change); from when it took the job before its first.
+	ProgressAge time.Duration
+}
+
+// LeaderReportRow is a stored LeaderReport. A zero time is NULL.
+type LeaderReportRow struct {
+	ReportedAt       time.Time
+	QuarantinedUntil time.Time
+	QuarantineReason string
+	LastStepAt       time.Time
+	LastStepOutcome  string
+	LastProgressAt   time.Time
 }
 
 // Role is what an API key may do.

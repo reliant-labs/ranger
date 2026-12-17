@@ -68,6 +68,7 @@ func (r *runner) publish(ctx context.Context, next *keyspace.Assignment, history
 	log := r.s.deps.Logger.With("job_id", r.jobID, "job", r.label)
 	pa, err := next.ToProto()
 	if err != nil {
+		r.outcome(metrics.StepRejected)
 		log.ErrorContext(ctx, "assigner: assignment cannot be encoded; nothing published", "generation", next.Generation, "error", err)
 		r.lastFP = ""
 		return nil
@@ -75,6 +76,7 @@ func (r *runner) publish(ctx context.Context, next *keyspace.Assignment, history
 	size := proto.Size(pa)
 	budget := positive64(int64(r.s.deps.Config.GetMaxAssignmentBytes()), defaultMaxAssignmentBytes)
 	if int64(size) > budget {
+		r.outcome(metrics.StepRejected)
 		metrics.RecordOversize(ctx)
 		log.ErrorContext(ctx, "assigner: assignment exceeds the size budget; NOT published, the previous generation stands (raise max_assignment_bytes and assignments_send_max_bytes, or reduce ranges per task)",
 			"generation", next.Generation, "bytes", size, "budget", budget, "tasks", len(next.Tasks), "ranges", len(next.Ranges))
@@ -86,21 +88,25 @@ func (r *runner) publish(ctx context.Context, next *keyspace.Assignment, history
 	switch {
 	case errors.Is(err, store.ErrFenced):
 		metrics.RecordFenced(ctx)
-		log.WarnContext(ctx, "assigner: publish fenced; another replica leads this job now", "generation", next.Generation, "epoch", lease.Epoch)
+		log.WarnContext(ctx, "assigner: publish fenced: the job's lease lapsed or another replica leads it now; stepping down", "generation", next.Generation, "epoch", lease.Epoch)
 		return errFenced
 	case errors.Is(err, store.ErrConflict):
 		// Someone published meanwhile (a previous leader's last write):
 		// reload and decide again at the next trigger.
+		r.outcome(metrics.StepConflict)
 		log.WarnContext(ctx, "assigner: generation conflict; reloading the latest assignment", "generation", next.Generation, "error", err)
 		r.prevLoaded, r.lastFP = false, ""
 		return nil
 	case err != nil:
+		r.outcome(metrics.StepPublishError)
 		if ctx.Err() == nil {
 			log.ErrorContext(ctx, "assigner: publish failed", "generation", next.Generation, "error", err)
 		}
-		r.lastFP = ""
+		// It may have committed with its acknowledgement lost: reload.
+		r.prevLoaded, r.lastFP = false, ""
 		return nil
 	}
+	r.outcome(metrics.StepPublished)
 	r.prev = next
 	r.highWater = max(r.highWater, next.Generation)
 	r.regressed = false
