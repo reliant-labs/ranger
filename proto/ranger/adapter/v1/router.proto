@@ -1,12 +1,11 @@
 syntax = "proto3";
 
 package ranger.adapter.v1;
+// forge:unmanaged RouterService — served by `ranger adapter` (internal/adapter) on a local socket, not by `ranger server`.
 
 import "ranger/adapter/v1/types.proto";
 
 option go_package = "github.com/reliant-labs/ranger/gen/ranger/adapter/v1;adapterv1";
-
-// forge:unmanaged — served by `ranger adapter` (internal/adapter) on a local socket, not by `ranger server`.
 
 // RouterService routes application keys to the job's tasks: the Go
 // routing.Router (the Slicer paper's Clerk), run by the adapter. Routing never
