@@ -7,9 +7,11 @@ package app_test
 // graph, the real SDK.
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"fmt"
+	"io"
 	"net/http"
 	"sync"
 	"sync/atomic"
@@ -63,6 +65,55 @@ func (e *encodingRecorder) encodings() []string {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return append([]string(nil), e.seen...)
+}
+
+// byteCounter counts the response body bytes (as sent: compressed) a
+// transport carries.
+type byteCounter struct {
+	base http.RoundTripper
+	n    atomic.Int64
+}
+
+func (c *byteCounter) RoundTrip(r *http.Request) (*http.Response, error) {
+	resp, err := c.base.RoundTrip(r)
+	if err == nil {
+		resp.Body = &countingBody{ReadCloser: resp.Body, n: &c.n}
+	}
+	return resp, err
+}
+
+type countingBody struct {
+	io.ReadCloser
+	n *atomic.Int64
+}
+
+func (b *countingBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	b.n.Add(int64(n))
+	return n, err
+}
+
+// openWatch opens a watch and returns a function reading its next
+// assignment or delta (keepalives skipped).
+func openWatch(ctx context.Context, t *testing.T, c assignmentsv1connect.AssignmentsServiceClient, req *assignmentsv1.WatchAssignmentRequest) func() *assignmentsv1.WatchAssignmentResponse {
+	t.Helper()
+	stream, err := c.WatchAssignment(ctx, req)
+	if err != nil {
+		t.Fatalf("WatchAssignment: %v", err)
+	}
+	t.Cleanup(func() { _ = stream.Close() })
+	return func() *assignmentsv1.WatchAssignmentResponse {
+		t.Helper()
+		for {
+			msg, err := stream.Receive()
+			if err != nil {
+				t.Fatalf("watch receive: %v", err)
+			}
+			if msg.GetAssignment() != nil || msg.GetDelta() != nil {
+				return msg
+			}
+		}
+	}
 }
 
 // assignmentsClient is a raw assignments client with the given key and
@@ -231,6 +282,64 @@ func TestLargeAssignmentOverWatch(t *testing.T) {
 	t.Cleanup(ck.Close)
 	eventually(t, "the SDK routing to receive the large assignment", func() bool {
 		return ck.Assignment() != nil && len(ck.Assignment().Ranges) == nTasks*perTask
+	})
+
+	// Delta-encoded watches (docs/design/delta-watch.md): one task leaves,
+	// and the next generation reaches a watcher that accepts deltas as one,
+	// verified against the server's digest, at a fraction of the bytes a
+	// watcher that does not accept them is sent.
+	wctx, cancel := context.WithTimeout(ctx, 4*waitBudget)
+	defer cancel()
+	deltaWire, fullWire := &byteCounter{base: http.DefaultTransport}, &byteCounter{base: http.DefaultTransport}
+	nextDelta := openWatch(wctx, t, assignmentsClient(b.url, routingKey.Key, deltaWire, big), &assignmentsv1.WatchAssignmentRequest{Job: &sharedv1.JobRef{Name: jobName}, AcceptDeltas: true})
+	nextFull := openWatch(wctx, t, assignmentsClient(b.url, routingKey.Key, fullWire, big), &assignmentsv1.WatchAssignmentRequest{Job: &sharedv1.JobRef{Name: jobName}})
+	first := nextDelta()
+	base, err := keyspace.FromProto(first.GetAssignment())
+	if err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	baseDigest := base.Digest()
+	if !bytes.Equal(first.GetAssignmentDigest(), baseDigest[:]) {
+		t.Fatalf("first assignment's digest %x, want %x", first.GetAssignmentDigest(), baseDigest)
+	}
+	if m := nextFull(); m.GetAssignment() == nil || m.GetAssignmentDigest() != nil {
+		t.Fatal("a watcher that does not accept deltas got something other than a bare full assignment")
+	}
+	deltaBefore, fullBefore := deltaWire.n.Load(), fullWire.n.Load()
+
+	leaver := fmt.Sprintf("big-%s-%04d", "statefulset-pod", 0)
+	if _, err := st.Deregister(ctx, jobID, leaver, fmt.Sprintf("%016x", 0), 0); err != nil {
+		t.Fatalf("deregister %s: %v", leaver, err)
+	}
+	upd := nextDelta()
+	if upd.GetDelta() == nil {
+		t.Fatalf("the next generation reached the delta-accepting watcher whole")
+	}
+	next, nextDigest, err := keyspace.ApplyDelta(base, baseDigest, upd.GetDelta())
+	if err != nil {
+		t.Fatalf("apply delta: %v", err)
+	}
+	whole := nextFull().GetAssignment()
+	want, err := keyspace.FromProto(whole)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next.Generation != want.Generation || nextDigest != want.Digest() {
+		t.Fatalf("delta built generation %d, full assignment is %d; digests equal: %v", next.Generation, want.Generation, nextDigest == want.Digest())
+	}
+	if _, gone := next.Tasks[keyspace.TaskID(leaver)]; gone {
+		t.Errorf("task %s is still in the assignment", leaver)
+	}
+	deltaBytes, fullBytes := deltaWire.n.Load()-deltaBefore, fullWire.n.Load()-fullBefore
+	t.Logf("generation %d (one task of %d left; key churn %.4f): full %d bytes (%d on the wire, gzip), delta %d bytes (%d on the wire): %.2f%% of the wire bytes",
+		want.Generation, nTasks, want.Stats.KeyChurn, proto.Size(whole), fullBytes, proto.Size(upd.GetDelta()), deltaBytes, 100*float64(deltaBytes)/float64(fullBytes))
+	if deltaBytes*20 > fullBytes {
+		t.Errorf("delta took %d wire bytes against %d for the full assignment; want under 5%%", deltaBytes, fullBytes)
+	}
+	// The SDK, accepting deltas by default, reaches the same assignment.
+	eventually(t, "the SDK routing to follow the delta", func() bool {
+		a := ck.Assignment()
+		return a != nil && a.Generation == want.Generation && a.Digest() == want.Digest()
 	})
 }
 

@@ -569,11 +569,11 @@ message RangerConfig {
     description: "Kubeconfig file the kubernetes membership source uses, for development outside a cluster. Empty uses the in-cluster ServiceAccount ($KUBECONFIG is not read). Read only when kubernetes_namespaces is set."
   }];
 
-  bool watch_deltas = 23 [(forge.v1.config) = {
-    env_var: "RANGER_WATCH_DELTAS"
-    flag: "ranger-watch-deltas"
-    default_value: "true"
-    description: "Send WatchAssignment clients that accept them deltas (the changes since the assignment they hold, verified by a digest) instead of full assignments when that is smaller (docs/design/delta-watch.md). false makes the server behave like one that predates deltas: full assignments only."
+  bool disable_watch_deltas = 23 [(forge.v1.config) = {
+    env_var: "RANGER_DISABLE_WATCH_DELTAS"
+    flag: "ranger-disable-watch-deltas"
+    default_value: "false"
+    description: "Send WatchAssignment clients full assignments only. By default a client that accepts them gets deltas (the changes since the assignment it holds, verified by a digest) when they are smaller (docs/design/delta-watch.md); true makes the server behave like one that predates deltas."
   }];
 }
 

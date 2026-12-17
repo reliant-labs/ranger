@@ -41,6 +41,15 @@ var ErrClosed = errors.New("rangerclient: watcher closed")
 // backing off.
 var errRedial = errors.New("rangerclient: redial requested")
 
+// errDelta marks a stream dropped because a delta could not be applied or
+// verified; the Watcher redials, paced like errBehind, for a full assignment.
+var errDelta = errors.New("rangerclient: assignment delta rejected")
+
+// maxDeltaFailures is how many deltas in a row may fail verification (not
+// counting ones sent against an assignment the Watcher does not hold) before
+// the Watcher stops asking for deltas.
+const maxDeltaFailures = 3
+
 // errBehind marks a stream whose keepalive named a newer generation than any
 // message of that stream delivered; the redial is paced so a server that keeps
 // announcing a generation it never delivers cannot make the Watcher spin.
@@ -68,9 +77,18 @@ var errBehind = errors.New("rangerclient: stream is behind the server")
 // usual (old, new). Redials send the held job's ID, so the server answers with
 // the current assignment whenever that job is no longer the one it serves. An
 // assignment of the same job at a lower or equal generation is ignored.
+//
+// Unless Config.DisableDeltas is set the Watcher asks for deltas
+// (docs/design/delta-watch.md). It uses them only once the server shows it
+// sends them (a digest beside a full assignment), applies one only to the
+// assignment it was computed against, and installs the result only if its
+// digest is the server's. A delta that fails any check is discarded, the
+// held assignment keeps being served, and the Watcher redials for a full one;
+// after three such failures in a row it stops asking for deltas.
 type Watcher struct {
 	conn      *rangerconn.Conn
 	backoff   Backoff
+	noDeltas  atomic.Bool // asked for full assignments only (Config, or after failures)
 	push      func(*keyspace.Assignment)
 	subscribe func(func(old, new *keyspace.Assignment)) func()
 
@@ -88,6 +106,9 @@ type Watcher struct {
 	closing   atomic.Bool                               // set by Close, to tell it from a cancelled Start ctx
 	changed   chan struct{}                             // closed and replaced each time an assignment is applied
 	left      []string                                  // job ids this watcher moved away from, newest last (bounded)
+	digest    keyspace.Digest                           // digest of cur, valid when hasDigest
+	hasDigest bool
+	failures  int // deltas in a row that failed verification; run loop only
 	cancel    context.CancelFunc
 	redial    context.CancelFunc // cancels the current stream only
 	done      chan struct{}      // closed when the run loop exits
@@ -112,6 +133,7 @@ func NewWatcher(cfg Config) (*Watcher, error) {
 		done:      make(chan struct{}),
 		changed:   make(chan struct{}),
 	}
+	w.noDeltas.Store(cfg.DisableDeltas)
 	w.push, w.subscribe = rangerconn.NewSubscribers(conn.Logger, w.closed)
 	return w, nil
 }
@@ -317,7 +339,7 @@ func (w *Watcher) run(ctx context.Context) {
 		if errors.Is(err, errRedial) {
 			continue
 		}
-		if errors.Is(err, errBehind) {
+		if errors.Is(err, errBehind) || errors.Is(err, errDelta) {
 			attempt = 0
 			if !sleep(ctx, w.backoff.Delay(0)) {
 				return
@@ -361,13 +383,20 @@ func (w *Watcher) watchOnce(ctx context.Context) (progressed bool, err error) {
 	w.mu.Unlock()
 
 	startGen := w.Generation()
+	accept := !w.noDeltas.Load()
 	req := &assignmentsv1.WatchAssignmentRequest{
 		Job:             w.conn.Ref,
 		KnownGeneration: w.Generation(),
+		AcceptDeltas:    accept,
 	}
+	w.mu.Lock()
 	if cur := w.cur.Load(); cur != nil {
 		req.KnownJobId = cur.JobID
+		if accept && w.hasDigest {
+			req.KnownDigest = append([]byte(nil), w.digest[:]...)
+		}
 	}
+	w.mu.Unlock()
 	stream, err := w.conn.Assignments.WatchAssignment(sctx, req)
 	if err != nil {
 		return false, err
@@ -401,7 +430,11 @@ func (w *Watcher) watchOnce(ctx context.Context) (progressed bool, err error) {
 		progressed = true
 		switch ev := msg.GetEvent().(type) {
 		case *assignmentsv1.WatchAssignmentResponse_Assignment:
-			w.apply(ev.Assignment)
+			w.applyFull(ev.Assignment, accept, msg.GetAssignmentDigest())
+		case *assignmentsv1.WatchAssignmentResponse_Delta:
+			if err := w.applyDelta(ev.Delta, accept); err != nil {
+				return progressed, err
+			}
 		case *assignmentsv1.WatchAssignmentResponse_Keepalive:
 			if d := ev.Keepalive.GetInterval().AsDuration(); d > 0 {
 				idleLimit = idleKeepalives * d
@@ -441,14 +474,82 @@ func isULID(s string) bool {
 	return true
 }
 
-// apply decodes p and installs it if it is newer than the held assignment,
-// or belongs to a different job that is not one it left or an older one.
-func (w *Watcher) apply(p *sharedv1.Assignment) {
+// applyFull decodes a full assignment and installs it (apply). When the
+// stream accepts deltas and the server sent the assignment's digest, it checks
+// the digest against its own and keeps it, so the next dial can ask for
+// deltas against this assignment. A digest that does not match means the two
+// sides encode assignments differently (a newer digest version, a bug): the
+// assignment is still a valid full one and is installed, but the Watcher
+// stops asking for deltas.
+func (w *Watcher) applyFull(p *sharedv1.Assignment, accept bool, serverDigest []byte) {
 	a, err := keyspace.FromProto(p)
 	if err != nil {
 		w.conn.Logger.Error("ignoring invalid assignment from server", "err", err)
 		return
 	}
+	var digest *keyspace.Digest
+	if accept && len(serverDigest) > 0 {
+		d := a.Digest()
+		if string(d[:]) == string(serverDigest) {
+			digest = &d
+		} else {
+			w.conn.Logger.Error("assignment digest differs from the server's; no longer asking for deltas", "generation", a.Generation)
+			w.noDeltas.Store(true)
+		}
+	}
+	w.apply(a, digest)
+}
+
+// applyDelta builds the assignment a delta describes from the held one and
+// installs it, or — when the delta does not apply to what is held, is
+// malformed, or produces an assignment whose digest is not the server's —
+// discards it and returns errDelta, keeping the held assignment, so the
+// stream is redialed for a full one.
+func (w *Watcher) applyDelta(d *sharedv1.AssignmentDelta, accept bool) error {
+	log := w.conn.Logger
+	if !accept {
+		// Never asked for: a server bug. Ignoring it is safe, since the held
+		// assignment stands; redialing gets the full one.
+		log.Error("server sent an assignment delta the watcher did not ask for; redialing", "generation", d.GetGeneration())
+		return errDelta
+	}
+	w.mu.Lock()
+	base, baseDigest, ok := w.cur.Load(), w.digest, w.hasDigest
+	w.mu.Unlock()
+	if !ok {
+		base = nil
+	}
+	a, digest, err := keyspace.ApplyDelta(base, baseDigest, d)
+	if err != nil {
+		w.mu.Lock()
+		// Ask for a full assignment: dial without a digest.
+		w.hasDigest = false
+		w.mu.Unlock()
+		if errors.Is(err, keyspace.ErrDeltaBase) {
+			// Computed against something this watcher does not hold (it
+			// ignored an assignment the server believes it took): not a
+			// verification failure.
+			log.Warn("assignment delta is for an assignment this watcher does not hold; redialing for a full one", "err", err)
+			return errDelta
+		}
+		w.failures++
+		if w.failures >= maxDeltaFailures {
+			w.noDeltas.Store(true)
+			log.Error("assignment deltas keep failing verification; no longer asking for deltas", "failures", w.failures, "err", err)
+		} else {
+			log.Warn("discarding an assignment delta that failed verification; serving the last assignment and redialing for a full one", "err", err, "generation", d.GetGeneration())
+		}
+		return errDelta
+	}
+	w.failures = 0
+	w.apply(a, &digest)
+	return nil
+}
+
+// apply installs a if it is newer than the held assignment, or belongs to a
+// different job that is not one it left or an older one. digest, when not
+// nil, is a's verified digest, kept with it for asking for deltas.
+func (w *Watcher) apply(a *keyspace.Assignment, digest *keyspace.Digest) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	old := w.cur.Load()
@@ -476,6 +577,10 @@ func (w *Watcher) apply(p *sharedv1.Assignment) {
 		h(old, a)
 	}
 	w.cur.Store(a)
+	w.hasDigest = digest != nil
+	if digest != nil {
+		w.digest = *digest
+	}
 	close(w.changed)
 	w.changed = make(chan struct{})
 	w.push(a)

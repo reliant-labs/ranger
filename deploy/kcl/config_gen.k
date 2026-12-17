@@ -9,7 +9,7 @@ schema ConfigSecretRef:
     key: str
 
 # forge:section schema AppConfigRanger
-# forge:hash=1fc0af5932c9fdc52ad969aa8acf25ecc9932b8c1c88b67b95f6997e90274275
+# forge:hash=52ac3c938eefb7de31eea45fce917cec4f539e301124efea3bb8ac4621911147
 # AppConfigRanger is the ranger block (RangerConfig) — author its values in config.k as `ranger.<field> = ...`.
 schema AppConfigRanger:
     # Default interval between load-driven rebalances of a job (JobSpec.rebalance_interval overrides it). Membership changes are handled immediately regardless.
@@ -56,8 +56,8 @@ schema AppConfigRanger:
     kubernetes_namespaces: str = ""
     # Kubeconfig file the kubernetes membership source uses, for development outside a cluster. Empty uses the in-cluster ServiceAccount ($KUBECONFIG is not read). Read only when kubernetes_namespaces is set.
     kubeconfig: str = ""
-    # Send WatchAssignment clients that accept them deltas (the changes since the assignment they hold, verified by a digest) instead of full assignments when that is smaller (docs/design/delta-watch.md). false makes the server behave like one that predates deltas: full assignments only.
-    watch_deltas: bool = True
+    # Send WatchAssignment clients full assignments only. By default a client that accepts them gets deltas (the changes since the assignment it holds, verified by a digest) when they are smaller (docs/design/delta-watch.md); true makes the server behave like one that predates deltas.
+    disable_watch_deltas: bool = False
 
     check:
         rebalance_interval != "", "rebalance_interval = \"\" cannot reach the process: an empty RANGER_REBALANCE_INTERVAL counts as unset, so it would load the default \"60s\" — set a value"
@@ -255,7 +255,7 @@ appConfigEnvMap = lambda c: AppConfig, config_secrets: [str] -> {str: str | forg
         "JWT_JWKS_SNAPSHOT_MAX_AGE" = c.jwt_jwks_snapshot_max_age
 
         # forge:section appConfigEnvMap values ranger
-        # forge:hash=87c7d1d3a9b1e22417706bc5d7a250d44ba00abef193d679864f3d3d6c2b8bff
+        # forge:hash=1bfd096d0b6ff40bb9bf212745bcd8ac2c891fe986a7c069650122c8573299a0
         "RANGER_REBALANCE_INTERVAL" = c.ranger.rebalance_interval
         "RANGER_TASK_TTL" = c.ranger.task_ttl
         "RANGER_HEARTBEAT_INTERVAL" = c.ranger.heartbeat_interval
@@ -278,7 +278,7 @@ appConfigEnvMap = lambda c: AppConfig, config_secrets: [str] -> {str: str | forg
         "RANGER_MAX_LOAD_REPORTERS" = str(c.ranger.max_load_reporters)
         "RANGER_KUBERNETES_NAMESPACES" = c.ranger.kubernetes_namespaces
         "RANGER_KUBECONFIG" = c.ranger.kubeconfig
-        "RANGER_WATCH_DELTAS" = "true" if c.ranger.watch_deltas else "false"
+        "RANGER_DISABLE_WATCH_DELTAS" = "true" if c.ranger.disable_watch_deltas else "false"
 
         # forge:section appConfigEnvMap values (end)
         # forge:hash=d49b0eae942542e8791a6bd32ce24f8d2f9424bb52768f41c484ed81f126c1f5
@@ -942,7 +942,7 @@ ROOTS: {str: Root} = {
             "JWT_JWKS_SNAPSHOT_MAX_AGE",
 
             # forge:section root server env ranger
-            # forge:hash=5d3bb328abd2e836caa02131d1808b62fb2a9c7b123cd41f9f56b005030a1b43
+            # forge:hash=08fb776436d0d30ca449485142a9462d65b5045b9cde0fb4b0929871ff4c3f05
             "RANGER_REBALANCE_INTERVAL",
             "RANGER_TASK_TTL",
             "RANGER_HEARTBEAT_INTERVAL",
@@ -965,7 +965,7 @@ ROOTS: {str: Root} = {
             "RANGER_MAX_LOAD_REPORTERS",
             "RANGER_KUBERNETES_NAMESPACES",
             "RANGER_KUBECONFIG",
-            "RANGER_WATCH_DELTAS",
+            "RANGER_DISABLE_WATCH_DELTAS",
 
             # forge:section root server env (end)
             # forge:hash=5f9c6a7fdb9298baa6eec31c8014fe10314296caafa4ac98f639bc3bab744f8a

@@ -31,15 +31,37 @@ that matters doubly — `Owns` answers come from it.
 
 ## Measured
 
-`pkg/keyspace` benchmarks (`BenchmarkDelta*`, 48-core host, Go 1.27) on a
-1,000-task × 150-range assignment (150,000 ranges, LEASED states off, task
-ids/addresses as a StatefulSet would mint them), with `churn` of the ranges
-changed per generation by a mix of moves, splits, merges and replica changes
-(see `churnStep` in `pkg/keyspace/delta_bench_test.go`):
+`TestDeltaSavings` and the `BenchmarkDelta*` benchmarks in
+`pkg/keyspace/delta_bench_test.go`, on a 1,000-task × 150-range assignment
+(150,000 ranges, one replica each, task ids, addresses and incarnations as a
+StatefulSet would have them), one generation later with `churn` × 150,000
+range operations: a mix of replica moves, splits, merges, replicas added and
+removed and `Since` restarts (`evolve` in `delta_test.go`). gzip at the
+default level, as Connect compresses.
 
 | churn | full (proto) | full (gzip) | delta (proto) | delta (gzip) | delta / full (gzip) |
 |------:|-------------:|------------:|--------------:|-------------:|--------------------:|
-| _filled in from the benchmark run; see "Results" at the end_ | | | | | |
+| 1% | 1,736,399 B | 1,406,172 B | 12,541 B | 7,045 B | 0.5% |
+| 3% | 1,737,069 B | 1,394,488 B | 36,398 B | 20,352 B | 1.5% |
+| 9% | 1,738,597 B | 1,371,445 B | 107,513 B | 59,466 B | 4.3% |
+
+A watcher's CPU per generation (AMD EPYC 7413, 3 cores, a loaded machine):
+
+| churn | full: unmarshal + decode + digest | delta: unmarshal + apply + verify |
+|------:|----------------------------------:|----------------------------------:|
+| 1% | 38–48 ms, 13.8 MB, 155,027 allocs | ~25 ms, 5.2 MB, 38 allocs |
+| 3% | 43–45 ms, 13.8 MB, 155,076 allocs | ~24 ms, 5.4 MB, 38 allocs |
+| 9% | 44–51 ms, 13.8 MB, 155,158 allocs | ~24 ms, 6.0 MB, 38 allocs |
+
+The CPU saving is smaller than the bandwidth saving, on purpose: applying a
+delta still copies the 150,000-entry range slice (it is a new immutable
+assignment; `Current` callers keep the old one) and verifies the digest over
+the whole result, ~18 ms of it (`BenchmarkDigest`). That pass is the price of
+"never silently wrong" and is not negotiable here; what deltas remove from
+the client is the 150,000 allocations of a full decode (GC pressure) and the
+bytes. A watcher that does not accept deltas pays nothing new. On the
+server, one decode + digest + diff per publish per replica costs ~40 ms
+(`BenchmarkDeltaServer`), independent of the number of watchers.
 
 ## Decisions
 
@@ -203,10 +225,11 @@ The Go SDK's Watcher:
    mismatch — it discards the delta, **keeps serving the assignment it holds**
    (fail static, unchanged), and redials *without* `known_digest`, so the
    server answers with a full assignment. Redials after a failed delta are
-   paced like the existing "stream is behind" redial. Three failed deltas in
-   a row turn deltas off for the Watcher (an error is logged): a server that
-   keeps sending deltas the client cannot verify costs one redial per
-   generation at most, then nothing.
+   paced like the existing "stream is behind" redial. Three deltas in a row
+   that fail verification turn deltas off for the Watcher (an error is
+   logged): a server that keeps sending deltas the client cannot verify costs
+   one redial per generation at most, then nothing. A base mismatch does not
+   count: it has an innocent cause (Decision 7).
 
 Nothing else changes for consumers: `OnApply` hooks, `Subscribe`, `Current`,
 `WaitGeneration`, the refusal to re-adopt a job it left, and the rule that a
@@ -262,7 +285,7 @@ reason:
 | `base_unknown` | its digest is not in the chain (too old, restored history, a replica that skipped that generation) |
 | `too_large` | the deltas from its base add up to more than half the full assignment |
 | `resync` | it has received 64 deltas in a row on this stream |
-| `unavailable` | deltas are off on the server (`ranger.watch_deltas=false`) or the assignment could not be decoded |
+| `unavailable` | deltas are off on the server (`ranger.disable_watch_deltas`) or the assignment could not be decoded |
 
 **Half** because past that the saving no longer pays for a second code path
 on the client, and because a delta that large means most of the keyspace
@@ -276,19 +299,24 @@ full-assignment bandwidth.
 Old clients (no `accept_deltas`) get exactly what they got before: full
 assignments, no digest, no new events.
 
-Server kill switch: `ranger.watch_deltas` (`RANGER_WATCH_DELTAS`, default
-true). Off, the server behaves like one that predates deltas — no digest, no
-delta, no decode — and the SDK keeps working on full assignments.
+Server kill switch: `ranger.disable_watch_deltas`
+(`RANGER_DISABLE_WATCH_DELTAS`, default false; negative so that a zero-valued
+config means the default). Set, the server behaves like one that predates
+deltas — no digest, no delta, no decode — and the SDK keeps working on full
+assignments.
 
 ### Decision 7: the stream tracks what each watcher holds
 
 The handler keeps, per stream, the job id, generation and digest the watcher
 holds: from the request at first (`known_digest` only with `accept_deltas`),
-then from each message sent. If a watcher silently ignored something the
-server sent (it ignores a lower generation of the same job, after a restore),
-the server's idea is wrong; the next delta then fails the watcher's base check
-and the watcher redials with what it really holds. That costs one redial per
-restore, and only in that window.
+then from each message sent that the watcher applies. The SDK ignores a lower
+or equal generation of the job it holds (a restored history), so sending one
+leaves the held state alone, and the next generation (published above
+anything a task applied) reaches it as a full assignment, its base being
+outside the restored chain. If a watcher ignores anything else (the Go SDK
+refuses to re-adopt a job it left), the server's idea is wrong; the next
+delta then fails the watcher's base check and it redials for a full
+assignment. Either way the watcher is never wrong, only briefly behind.
 
 ### Decision 8: metrics
 
@@ -319,8 +347,8 @@ tables shows up in measurements.
 | server ↓ / client → | old SDK | new SDK |
 |---|---|---|
 | old server | full | full (`accept_deltas` ignored; no digest, so the SDK computes none) |
-| new server, `watch_deltas` on | full, no digest | full first (with digest), then deltas |
-| new server, `watch_deltas` off | full | full, no digest |
+| new server (default) | full, no digest | full first (with digest), then deltas |
+| new server, `disable_watch_deltas` | full | full, no digest |
 
 `Assignment` is unchanged on the wire; `GetAssignment`, `ListGenerations`, the
 store and the adapter's routing tables are untouched. `rangertest` (the
@@ -329,4 +357,18 @@ so applications' tests exercise the same path.
 
 ## Results
 
-_Filled in from the benchmarks and the integration test._
+- Bandwidth: see Measured — 0.5% / 1.5% / 4.3% of the gzip-compressed full
+  assignment at 1% / 3% / 9% churn of a 150,000-range job.
+- Real control plane (`TestLargeAssignmentOverWatch`, `internal/app`,
+  integration): a 1,500-task × 150-range job (225,000 ranges); one task
+  leaves; a delta-accepting watch and a full watch read the next generation
+  over the real Connect stack with gzip, and the delta reproduces the full
+  assignment's digest. The test logs both wire byte counts and requires the
+  delta to be under 5% of the full one; the SDK Router following the job
+  reaches the same digest.
+- Correctness: `TestDeltaProperty` (3,000 random histories of 4 steps,
+  LEASED and EVENTUAL, task churn, splits, merges, rewrites: apply(prev,
+  delta(prev, next)) == next and digests equal), `FuzzApplyDelta` (a malformed
+  delta is an error, never a panic or an invalid result),
+  `TestDigestCoversEveryField` / `TestDeltaCarriesEveryAssignmentField`
+  (reflection guards for fields added later).

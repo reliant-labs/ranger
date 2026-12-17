@@ -3,6 +3,7 @@ package keyspace
 import (
 	"crypto/sha256"
 	"encoding/binary"
+	"fmt"
 	"hash"
 	"math"
 	"slices"
@@ -29,8 +30,16 @@ const digestDomain = "ranger-assignment-digest/v1"
 // the wire, is not covered. a should be valid; Digest never fails, and a
 // replica naming a task a does not list is encoded by its id.
 //
-// Its cost is one pass over the ranges, a few milliseconds for 150,000.
+// Its cost is one pass over the ranges, about 15ms for 150,000.
 func (a *Assignment) Digest() Digest {
+	d, _ := a.digest(false)
+	return d
+}
+
+// digest computes the digest; with strict, a replica naming a task a does
+// not list is an error instead (the check ApplyDelta needs on the ranges it
+// kept, made in the same pass).
+func (a *Assignment) digest(strict bool) (Digest, error) {
 	e := digester{h: sha256.New(), buf: make([]byte, 0, 32<<10)}
 	e.str(digestDomain)
 	e.str(a.JobID)
@@ -76,6 +85,8 @@ func (a *Assignment) Digest() Digest {
 			if ok {
 				prev, prevIdx = rep.Task, ti
 				e.uint(ti << 1)
+			} else if strict {
+				return Digest{}, fmt.Errorf("%w: a range names unknown task %q", ErrInvalid, rep.Task)
 			} else {
 				// Not in Tasks (an invalid assignment): by id, tagged so it
 				// cannot collide with an index.
@@ -86,7 +97,7 @@ func (a *Assignment) Digest() Digest {
 			e.uint(uint64(rep.State))
 		}
 	}
-	return e.sum()
+	return e.sum(), nil
 }
 
 // sortedTaskIDs returns the keys of tasks in ascending order: the task

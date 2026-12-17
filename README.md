@@ -226,6 +226,17 @@ Retain`) and revokes its keys; an existing job is never taken over without
 - The socket's file permissions are the access control; TCP is opt-in and
   loopback-only by default
 
+**Unreleased — delta-encoded watches** ([design](docs/design/delta-watch.md)):
+
+- Watchers receive only what changed since the assignment they hold: for a
+  1,000-task × 150-range job, a generation that changes 1% of the ranges
+  costs 7 KB on the wire instead of 1.4 MB (gzip)
+- Every delta names the exact assignment it applies to and the digest of the
+  result; a client that cannot verify one keeps its assignment and fetches
+  the full one, so it never holds an assignment the server did not publish
+- On by default in the Go SDK and the server; older clients and servers keep
+  exchanging full assignments
+
 **Unreleased — Istio** ([docs/istio.md](docs/istio.md), [design](docs/design/istio.md)):
 
 - Key-affinity routing for an app in an Istio mesh with no code or Ranger
@@ -262,7 +273,7 @@ Retain`) and revokes its keys; an existing job is never taken over without
 - Zone-aware placement of hot-range replicas
 - Envoy: key extraction from JSON request bodies; a WASM/native router once a second hash implementation exists
 - ~~Routing and Rangelet SDKs in other languages~~: via `ranger adapter` and generated stubs ([docs/adapter.md](docs/adapter.md)); the Python client is on PyPI as `ranger-adapter`; more thin clients (TypeScript, Java) next
-- Delta-encoded watch streams and hierarchical distributors for very large fan-out
+- ~~Delta-encoded watch streams~~ ([design](docs/design/delta-watch.md)); hierarchical distributors for very large fan-out
 - Hosted, multi-tenant Ranger (namespaces are already in the schema)
 
 ## Pluggable by design

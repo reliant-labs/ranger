@@ -20,6 +20,11 @@
 // cannot tell the two apart and keeps the content it already cached until
 // the next publish or an eviction.
 //
+// For watchers that accept deltas (docs/design/delta-watch.md) each cached
+// version also carries its digest and the deltas that lead to it from the
+// few generations before, computed once when the version is installed; a
+// watch stream picks from them by what its watcher holds (Version.Plan).
+//
 // Fan-out never blocks: each subscriber has a one-value slot holding the
 // newest assignment and a one-element wake-up channel. A slow watcher simply
 // skips straight to the newest assignment when it next reads; it never
@@ -74,6 +79,7 @@ type service struct {
 	poll       time.Duration
 	evic       time.Duration
 	maxWatches int
+	deltas     bool
 	now        func() time.Time
 
 	mu   sync.Mutex
@@ -104,7 +110,7 @@ type entry struct {
 	// loaded is true once a store read of the job completed; latest is nil
 	// when the job had published nothing then.
 	loaded bool
-	latest *sharedv1.Assignment
+	latest *Version
 	// stale is set when a refresh found a load already in flight: that load
 	// may have read the store before the publish being refreshed for, so its
 	// holder reads once more before releasing the slot.
@@ -116,7 +122,7 @@ type entry struct {
 }
 
 // generation is the cached generation (0: none). Callers hold service.mu.
-func (e *entry) generation() uint64 { return e.latest.GetGeneration() }
+func (e *entry) generation() uint64 { return e.latest.Wire().GetGeneration() }
 
 // New creates the distributor. It does nothing until Run starts listening.
 //
@@ -133,6 +139,7 @@ func New(deps Deps) (Service, error) {
 		poll:         positive(deps.Config.GetDistributorPollInterval().AsDuration(), defaultPollInterval),
 		evic:         positive(deps.Config.GetDistributorEvictAfter().AsDuration(), defaultEvictAfter),
 		maxWatches:   defaultMaxWatches,
+		deltas:       !deps.Config.GetDisableWatchDeltas(),
 		now:          time.Now,
 		jobs:         map[string]*entry{},
 		perPrincipal: map[string]int{},
@@ -317,7 +324,7 @@ func (s *service) Latest(ctx context.Context, jobID string) (*sharedv1.Assignmen
 		}
 	}
 	s.mu.Lock()
-	a := e.latest
+	a := e.latest.Wire()
 	s.mu.Unlock()
 	if a == nil {
 		return nil, store.ErrNotFound
@@ -438,7 +445,16 @@ func (s *service) loadOnce(ctx context.Context, e *entry) error {
 	if err != nil {
 		return fmt.Errorf("distributor: load assignment of job %s: %w", e.id, err)
 	}
-	s.install(e, a)
+	// Build the version (decode, digest, delta) outside s.mu: e's load slot,
+	// held by the caller, already keeps prev from changing under us.
+	s.mu.Lock()
+	prev := e.latest
+	s.mu.Unlock()
+	if sameAssignment(prev.Wire(), a) {
+		s.install(e, prev)
+		return nil
+	}
+	s.install(e, newVersion(prev, a, s.deltas))
 	return nil
 }
 
@@ -521,19 +537,19 @@ func (s *service) dropDeleted(jobID string) {
 	}
 }
 
-// install makes a (nil: no assignment) the cached assignment of e and offers
-// it to every subscriber, unless it is the one already cached. It installs
-// any other generation, lower included: the store is the authority.
-func (s *service) install(e *entry, a *sharedv1.Assignment) {
+// install makes v (nil: no assignment) the cached version of e and offers it
+// to every subscriber, unless it is the one already cached. It installs any
+// other generation, lower included: the store is the authority.
+func (s *service) install(e *entry, v *Version) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	e.loaded = true
-	if sameAssignment(e.latest, a) {
+	if sameAssignment(e.latest.Wire(), v.Wire()) {
 		return
 	}
-	e.latest = a
+	e.latest = v
 	for sub := range e.subs {
-		sub.offer(a)
+		sub.offer(v)
 	}
 }
 

@@ -191,7 +191,8 @@ func ApplyDelta(base *Assignment, baseDigest Digest, d *sharedv1.AssignmentDelta
 	if err != nil {
 		return nil, zero, err
 	}
-	ranges, err := applyRangeEdits(base.Ranges, d.GetRangeEdits(), ids, d.GetGeneration(), d.GetLeased())
+	leased := d.GetLeased()
+	ranges, err := applyRangeEdits(base.Ranges, d.GetRangeEdits(), ids, tasks, d.GetGeneration(), leased)
 	if err != nil {
 		return nil, zero, err
 	}
@@ -207,10 +208,20 @@ func ApplyDelta(base *Assignment, baseDigest Digest, d *sharedv1.AssignmentDelta
 		Ranges:      ranges,
 		Stats:       statsFromProto(d.GetStats()),
 	}
-	if err := a.Validate(); err != nil {
+	// The added ranges were validated as they were built, and the kept ones
+	// were valid in base, in the same order: what is left to check is that
+	// no kept range names a task the delta removed, which the digest's pass
+	// does. Only a change of Leased (which changes what states are valid)
+	// needs the whole Validate.
+	if leased != base.Leased {
+		if err := a.Validate(); err != nil {
+			return nil, zero, err
+		}
+	}
+	got, err := a.digest(true)
+	if err != nil {
 		return nil, zero, err
 	}
-	got := a.Digest()
 	if !bytes.Equal(got[:], d.GetDigest()) {
 		return nil, zero, fmt.Errorf("%w (generation %d)", ErrDeltaDigest, a.Generation)
 	}
@@ -250,8 +261,10 @@ func applyTaskEdits(base map[TaskID]Task, d *sharedv1.AssignmentDelta) (map[Task
 	return tasks, sortedTaskIDs(tasks), nil
 }
 
-// applyRangeEdits builds the target's ranges from base's and the edits.
-func applyRangeEdits(base []RangeAssignment, e *sharedv1.RangeEdits, ids []TaskID, gen uint64, leased bool) ([]RangeAssignment, error) {
+// applyRangeEdits builds the target's ranges from base's and the edits,
+// validating each added range like Validate does (tasks is the target's
+// table).
+func applyRangeEdits(base []RangeAssignment, e *sharedv1.RangeEdits, ids []TaskID, tasks map[TaskID]Task, gen uint64, leased bool) ([]RangeAssignment, error) {
 	keep, remove, add := e.GetKeep(), e.GetRemove(), e.GetAdd()
 	if len(remove) != len(keep) || len(add) != len(keep) {
 		return nil, fmt.Errorf("%w: %d keep, %d remove and %d add counts", ErrInvalid, len(keep), len(remove), len(add))
@@ -333,6 +346,15 @@ func applyRangeEdits(base []RangeAssignment, e *sharedv1.RangeEdits, ids []TaskI
 					rs[x].State = ws.state
 				}
 				ri++
+			}
+			if cnt == 0 {
+				return nil, fmt.Errorf("%w: added range %d has no replicas", ErrInvalid, k)
+			}
+			if err := checkReplicas(len(out), rs, tasks); err != nil {
+				return nil, err
+			}
+			if err := checkStates(len(out), rs, leased); err != nil {
+				return nil, err
 			}
 			out = append(out, RangeAssignment{Start: start, Replicas: rs})
 		}

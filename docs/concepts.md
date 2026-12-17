@@ -254,7 +254,11 @@ generation is lower.
 Clients and servers keep only the newest assignment they have received. Watch
 streams carry the job id and generation the client already holds; the server
 sends the full assignment at once when the job id differs or a newer
-generation exists, then every new one. A quiet stream carries a keepalive
+generation exists, then every new one. A client that accepts deltas (the Go
+SDK does by default) is sent most of them as the changes since the
+assignment it holds, which it applies and verifies against the server's
+digest of the result; anything it cannot verify is replaced by the full
+assignment, never guessed at ([design](design/delta-watch.md)). A quiet stream carries a keepalive
 every 15 seconds (`ranger.watch_keepalive_interval`), and a client that hears
 nothing for three intervals redials. A watch of a deleted job ends with
 NotFound.
