@@ -9,11 +9,16 @@
 set -e
 
 # run_forge runs the forge to lint with: $FORGE_BIN (as the Taskfile reads
-# it), else forge on PATH, else Reliant's. Resolved only when a lint runs, so
-# a push with nothing to lint needs no forge.
+# it), else the forge the project pins through scripts/forge.sh (the
+# Taskfile's FORGE) — unless there is no forge on PATH and Reliant's is,
+# which hands every command to the pin itself — else forge on PATH, else
+# Reliant's. Resolved only when a lint runs, so a push with nothing to lint
+# needs no forge.
 run_forge() {
 	if [ -n "${FORGE_BIN:-}" ]; then
 		$FORGE_BIN "$@"
+	elif [ -f scripts/forge.sh ] && { command -v forge >/dev/null 2>&1 || ! command -v reliant >/dev/null 2>&1; }; then
+		sh scripts/forge.sh "$@"
 	elif command -v forge >/dev/null 2>&1; then
 		forge "$@"
 	elif command -v reliant >/dev/null 2>&1; then
