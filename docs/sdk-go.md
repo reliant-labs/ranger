@@ -70,11 +70,17 @@ A Router is safe for concurrent use; create one and share it.
   carries the job's `min_replicas`, and a range whose routable replicas
   outnumber it is _load-replicated_ (`routing.LoadReplicated`; `min_replicas`
   0, from an older control plane, means unknown, so none is). Such a range is
-  picked with `routing.Config.HotPicker`, uniform random by default, so even a
-  single hot key's requests reach every replica; every other range uses
-  `Picker`. `Route.LoadReplicated` says which applied. Set
-  `HotPicker: routing.Rendezvous` where per-key affinity (a KV cache) beats
-  spreading, or keep `max_replicas` at 1.
+  picked with `routing.Config.HotPicker`. A nil `HotPicker` follows `Picker`:
+  a Router at the Go default (`Picker` nil, so `UniformRandom`) spreads hot
+  ranges too, even a single hot key's requests over every replica, while one
+  configured for affinity (`Picker: routing.Rendezvous`) keeps it on hot ranges
+  as well. To keep per-key affinity on ordinary ranges and spread only the
+  hot ones, as `ranger extproc` and `ranger adapter` do by default, set
+  `Picker: routing.Rendezvous` with `HotPicker: routing.UniformRandom`. Every
+  other range uses `Picker`. `Route.LoadReplicated` says which applied. Where
+  affinity (a KV cache) beats spreading, keep `Picker: routing.Rendezvous`
+  and leave `HotPicker` nil (or set it to `routing.Rendezvous`), or keep
+  `max_replicas` at 1.
 - **Routing is advisory.** A stale route reaches a task that no longer owns the
   key; that task should bounce it (see the kvcache server's 421). To wait for a
   newer view, call `Router.WaitGeneration(ctx, route.Generation+1)`: it blocks

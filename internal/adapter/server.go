@@ -390,6 +390,8 @@ func (a *Adapter) Start(ctx context.Context) error {
 	if err := c.router.Start(context.WithoutCancel(ctx)); err != nil {
 		return fmt.Errorf("adapter: start router: %w", err)
 	}
+	a.log.InfoContext(ctx, "routing pickers", "job", a.label, "picker", a.cfg.Picker, "hot_picker", a.cfg.HotPicker,
+		"effect", pickerEffect(a.cfg.Picker, a.cfg.HotPicker))
 	a.core.Store(c)
 	close(a.coreReady)
 	a.log.InfoContext(ctx, "serving", "mode", a.cfg.Mode, "job", a.label, "prehashed", info.Prehashed, "leased", info.Leased)
@@ -399,6 +401,18 @@ func (a *Adapter) Start(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// pickerEffect says in words what the pickers do, for the startup log.
+func pickerEffect(picker, hotPicker string) string {
+	switch {
+	case picker == hotPicker:
+		return "every range uses " + picker + " routing"
+	case picker == PickerRendezvous:
+		return "load-replicated ranges are spread per request; others keep key affinity"
+	default:
+		return "load-replicated ranges keep key affinity; others are spread per request"
+	}
 }
 
 // build creates the Router (and Rangelet) for the job.
@@ -412,6 +426,8 @@ func (a *Adapter) build(info jobinfo.Info) (*core, error) {
 	if a.cfg.Picker == PickerRendezvous {
 		rcfg.Picker = routing.Rendezvous
 	}
+	// Explicit, not nil: a nil HotPicker would follow Picker.
+	rcfg.HotPicker = routing.UniformRandom
 	if a.cfg.HotPicker == PickerRendezvous {
 		rcfg.HotPicker = routing.Rendezvous
 	}

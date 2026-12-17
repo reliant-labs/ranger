@@ -40,3 +40,14 @@ func stateClass(s keyspace.ReplicaState) int {
 		return 2
 	}
 }
+
+// hotPickerEffect says in words what a job's pickers do, for the startup log.
+func hotPickerEffect(picker, hotPicker string) string {
+	if picker == hotPicker {
+		return "every range uses " + picker + " routing"
+	}
+	if picker == HotPickerRendezvous {
+		return "load-replicated ranges are spread per request; others keep key affinity"
+	}
+	return "load-replicated ranges keep key affinity; others are spread per request"
+}

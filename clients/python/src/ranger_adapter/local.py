@@ -97,6 +97,12 @@ class RoutingTable:
 
         ``picker`` chooses among an ordinary range's replicas, ``hot_picker``
         among a load-replicated range's (see :meth:`load_replicated`).
+
+        The defaults (``"rendezvous"``, ``"random"``) are the adapter's own
+        defaults. A caller routing for an adapter started with other pickers
+        (``--picker``, ``--hot-picker``) must pass the same ones, or its routes
+        will differ from the adapter's; :class:`LocalRouter` does, from its own
+        ``picker`` and ``hot_picker`` arguments.
         """
         i = self.locate(slice_key)
         lo, hi = self.offsets[i], self.offsets[i + 1]

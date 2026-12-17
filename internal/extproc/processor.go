@@ -136,6 +136,7 @@ type decision struct {
 	outcome outcome
 	reason  reason
 	dest    string
+	hot     bool // the replica was chosen by the job's hot picker (a load-replicated range)
 }
 
 // processor decides requests. It is immutable after construction and safe
@@ -258,7 +259,7 @@ func (p *processor) decide(routeName string, h headers, md *corev3.Metadata, c c
 	if n > 1 {
 		dest = strings.Join(eps[:n], ",")
 	}
-	return decision{route: r, outcome: outcomeRouted, dest: dest}
+	return decision{route: r, outcome: outcomeRouted, dest: dest, hot: rt.LoadReplicated}
 }
 
 // unroutable applies a route's policy when it cannot name the key's owner.
@@ -362,6 +363,9 @@ func (p *processor) handleHeaders(ctx context.Context, routeName string, hh *ext
 		metrics.RecordExtprocDecision(ctx, p.passthrough, metrics.ExtprocJob{}, elapsed)
 	case d.outcome == outcomeRouted:
 		metrics.RecordExtprocDecision(ctx, d.route.routed, d.route.jobMetric, elapsed)
+		if d.hot {
+			metrics.RecordExtprocHotRoute(ctx, d.route.jobMetric)
+		}
 	case d.outcome == outcomeFallback:
 		metrics.RecordExtprocDecision(ctx, d.route.fallback[d.reason], d.route.jobMetric, elapsed)
 	default:

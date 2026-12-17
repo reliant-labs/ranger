@@ -265,6 +265,12 @@ func New(opts Options) (*Server, error) {
 		if jc.HotPicker == HotPickerRendezvous {
 			cfg.HotPicker = rendezvousPicker
 		}
+		hotPicker := HotPickerRandom
+		if jc.HotPicker == HotPickerRendezvous {
+			hotPicker = HotPickerRendezvous
+		}
+		log.Info("job routing",
+			"job", jc.Name, "picker", "rendezvous", "hot_picker", hotPicker, "effect", hotPickerEffect("rendezvous", hotPicker))
 		if cfg.Logger == nil {
 			cfg.Logger = log // the Router labels its own lines with the job
 		}

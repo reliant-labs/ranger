@@ -124,6 +124,20 @@ agree for every key. Use `LocalRouter` when you route on a hot path or route
 many keys per request. Use `RouterClient` when one local call per request is
 cheap next to the request itself (see [Performance](#performance)).
 
+> **Note: `--hot-picker` and key affinity.** When the job's `max_replicas` is
+> above its `min_replicas`, Ranger replicates hot ranges, and `--hot-picker
+random` (the default) then spreads those ranges' requests per request, so a
+> key on such a range no longer keeps to one replica. Jobs where affinity
+> matters more than spreading (an LLM's per-session KV cache) should run with
+> `--hot-picker rendezvous` or keep `max_replicas = 1`. The adapter logs its
+> effective `picker` and `hot_picker` once at startup.
+>
+> **Upgrading:** a job already running with `max_replicas > 1` before this
+> release has replicas the old balancer added. They count as load-replicated, so
+> their requests are spread until the new balancer's cooling step removes them,
+> which takes a few rebalances (bounded by `move_churn` per round). Run with
+> `--hot-picker rendezvous` when you upgrade to avoid the transient.
+
 **Hot ranges.** A range is _load-replicated_ when the table's `min_replicas`
 is positive and the range lists more replicas than that: the extras exist
 because the range was hot. `Route` picks among a load-replicated range's
@@ -374,6 +388,8 @@ grpc.insecure_channel(target, options=[("grpc.compression_enabled_algorithms_bit
 
 Metrics on `--admin-addr` `/metrics`: `ranger_adapter_requests` (by method and
 code), `ranger_adapter_handles`, `ranger_adapter_handle_evictions` (a steady
-rate means the app leaks handles) and `ranger_adapter_watchers`, plus the SDK
+rate means the app leaks handles), `ranger_adapter_watchers` and
+`ranger_adapter_hot_routes` (keys `Route` and `RouteBatch` sent to a replica
+the `--hot-picker` chose), plus the SDK
 logs. `GetStatus` gives the application's view: ready, generation, owned
 fraction, lease expiry, misrouted requests and draining.

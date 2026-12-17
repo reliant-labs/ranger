@@ -185,6 +185,23 @@ The exclusivity then comes from the backends' `Owns` checks, not from Envoy.
 
 ## 3. Run ranger extproc
 
+> **Note: `hot_picker` and key affinity.** When a job's `max_replicas` is above
+> its `min_replicas`, Ranger replicates hot ranges, and `hot_picker: random`
+> (the default) then spreads those ranges' requests per request, so a key on
+> such a range no longer keeps to one replica. Jobs where affinity matters more
+> than spreading (an LLM's per-session KV cache) should set
+> `hot_picker: rendezvous` or keep `max_replicas = 1`.
+>
+> **Upgrading:** a job already running with `max_replicas > 1` before this
+> release has replicas the old balancer added. They count as load-replicated, so
+> their requests are spread until the new balancer's cooling step removes them,
+> which takes a few rebalances (bounded by `move_churn` per round). Set
+> `hot_picker: rendezvous` when you upgrade to avoid the transient.
+>
+> At startup `ranger extproc` logs each job's effective `picker` and
+> `hot_picker`; `ranger_extproc_hot_routes{job}` counts the requests the hot
+> picker routed.
+
 The route table says which jobs to follow and, per route, where the key is:
 
 ```yaml
@@ -570,6 +587,8 @@ covered in [Ranger in an Istio mesh](istio.md#gateway-api-inferencepool).
 
 - `ranger_extproc_requests{job, outcome, reason}` — `routed`, `fallback`,
   `rejected`, `passthrough`, and why;
+- `ranger_extproc_hot_routes{job}` — routed requests whose replica the job's
+  `hot_picker` chose (a load-replicated range); a subset of `routed`;
 - `ranger_extproc_decision_duration{job}` — in-process decision time;
 - `ranger_extproc_streams` — open ext_proc streams;
 - `ranger_extproc_caller_identity_refused{reason}` — callers whose identity
