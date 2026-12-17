@@ -158,7 +158,8 @@ message GetJobStatusResponse {
   google.protobuf.Timestamp generation_created_at = 4;
   shared.v1.AssignmentStats stats = 5;
   repeated TaskStatus tasks = 6;
-  // What the leader is doing; absent when the job is unled.
+  // What the leader is doing; absent when no replica holds a live lease of
+  // the job (no leader).
   LeaderStatus leader_status = 7;
 }
 
@@ -171,8 +172,11 @@ message LeaderStatus {
   // changes when another replica takes the job).
   google.protobuf.Timestamp leading_since = 1;
   uint64 epoch = 2;
-  // When the leader last reported (unset before its first renewal). Older
-  // than ranger.lease_ttl means the leader is not renewing its lease.
+  // When the leader last reported, with a renewal (unset before its
+  // first). It renews every third of ranger.lease_ttl, so older than that
+  // means renewals are slow or failing. A leader that stopped renewing
+  // altogether loses its lease, and then leader_status is absent. A replica
+  // older than this field leaves it unset or stale.
   google.protobuf.Timestamp reported_at = 3;
   // LEASED jobs: set while the leader is quarantined. It promotes no
   // PENDING replica and drops no REVOKING one until then (a new leader, or
@@ -194,7 +198,9 @@ message LeaderStatus {
   google.protobuf.Timestamp last_step_at = 7;
   // When the leader last decided: published a generation, or found nothing
   // to change (or no task to assign); its lease time before its first. A
-  // led job whose last_progress_at falls minutes behind is stalled.
+  // leader warns that its job is stalled once this is older than
+  // max(1m, 3 x membership_poll_interval, and for a LEASED job 3 x its
+  // lease gap).
   google.protobuf.Timestamp last_progress_at = 8;
 }
 

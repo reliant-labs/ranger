@@ -50,8 +50,11 @@ One vocabulary, three outputs:
 3. **Lease losses.** Each way a runner loses its lease is counted with a
    closed reason: `renewal_timeout`, `taken`, `fenced` or `epoch_changed`
    (the lease came back after another replica led). The service keeps the
-   last few losses per job. A second loss within `10 × lease_ttl` is logged
-   as a WARN that leadership is flapping.
+   last few losses per job. A second loss of any reason within
+   `10 × lease_ttl` is logged as a WARN that leadership is flapping: when the
+   job starts flapping, then at most once per window. The same count is a
+   gauge (`ranger_assigner_recent_lease_losses`), so the alert and the log
+   agree. A counter's `increase()` would miss each series' first loss.
 
 These go to:
 
@@ -65,12 +68,20 @@ These go to:
   - `ranger_assigner_lease_losses{job,reason}`
   - `ranger_assigner_steps_skipped{job,reason}`
   - `ranger_assigner_progress_age{job}`: seconds since the last decision
+  - `ranger_assigner_stalled{job}` (0/1): the leader's own stall verdict
+    (below). Alerts read it instead of comparing `progress_age` with a fixed
+    number, because the right threshold depends on the job (a LEASED job's
+    lease can be up to an hour).
+  - `ranger_assigner_recent_lease_losses{job}`: what the flapping
+    warning counts. It outlives the runner, since flapping is about the job
+    across its runners.
   - `ranger_assigner_lease_renewal_duration{outcome}`
 
   The ages are observable gauges computed at collection time. A loop stuck
   inside one step still shows a growing age, which a value the loop records
   itself could not do. The gauges disappear when the replica stops leading
-  the job (`ForgetJob`), like the other per-job gauges.
+  the job (`ForgetJob`), like the other per-job gauges, and nothing
+  recorded after that recreates them.
 
 - **Logs:** the transitions above (a resumed quarantine says `resumed`, one
   that lengthens an active quarantine says `extended`), a WARN at most once
@@ -124,7 +135,8 @@ revisited if users ask for `kubectl get` visibility.
 
 Every per-job series carries only `job` (bounded by the number of jobs, and
 already used by the existing per-job gauges) and a closed `reason`.
-`steps_skipped` has at most 15 reasons per job, `lease_losses` 4 and
+`steps_skipped` has at most 15 reasons per job (every outcome but
+`published` and `unchanged`), `lease_losses` 4 and
 `quarantine_entries` 4. The renewal histogram has no job label.
 
 ## The frozen-generation case, reproduced

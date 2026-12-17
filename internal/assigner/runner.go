@@ -114,6 +114,14 @@ type runner struct {
 	// quarantineResumed: the quarantine was resumed from this replica's
 	// previous runner of the job (resumeQuarantine), until it is logged.
 	quarantineResumed bool
+	// uncertainStartOver is the publish_id of a start-over publish whose
+	// outcome is unknown (it failed, but may have committed); the next
+	// reload restarts the quarantine if it did (loadPrevious).
+	uncertainStartOver string
+	// resumeCheck is what the previous runner of the job on this replica
+	// knew, when this one resumed its quarantine; the first reload checks
+	// the store is not behind it (loadPrevious).
+	resumeCheck *resumeState
 	// tombstoneUntil is when, on this runner's clock, every lease a deleted
 	// LEASED job of the same name granted has certainly ended (zero: no
 	// tombstone); tombstoneRead says it was read since the last reload, and

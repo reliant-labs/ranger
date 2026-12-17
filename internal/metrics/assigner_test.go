@@ -140,11 +140,54 @@ func TestLoopGauges(t *testing.T) {
 		t.Errorf("lease losses = %v", got)
 	}
 
-	// Not leading any more: the gauges go.
+	// The leader's stall verdict.
+	if v, ok := gauge(t, "ranger_assigner_stalled", job); !ok || v != 0 {
+		t.Errorf("stalled = %v, %v; want 0 while leading", v, ok)
+	}
+	RecordStalled(ctx, job, true)
+	if v, _ := gauge(t, "ranger_assigner_stalled", job); v != 1 {
+		t.Errorf("stalled = %v, want 1", v)
+	}
+
+	// Not leading any more: the gauges go, and nothing recorded late (a
+	// step or a lease goroutine finishing after the runner stopped) brings
+	// them back.
 	ForgetJob(job)
-	for _, name := range []string{"ranger_assigner_progress_age", "ranger_assigner_quarantined", "ranger_assigner_quarantine_age"} {
+	RecordStep(ctx, job, StepPublished, now)
+	RecordQuarantine(ctx, job, QuarantineTakeover, now, now.Add(time.Minute))
+	RecordQuarantineUntil(ctx, job, now.Add(time.Minute))
+	RecordStalled(ctx, job, true)
+	for _, name := range []string{"ranger_assigner_progress_age", "ranger_assigner_quarantined", "ranger_assigner_quarantine_age", "ranger_assigner_stalled"} {
 		if _, ok := gauge(t, name, job); ok {
 			t.Errorf("%s still reported for a forgotten job", name)
 		}
+	}
+}
+
+// TestRecentLeaseLossesGauge: the gauge counts the losses within the window
+// at collection time, outlives the leader (ForgetJob), reads 0 once they aged
+// out, and goes away later.
+func TestRecentLeaseLossesGauge(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	clock = func() time.Time { return now }
+	t.Cleanup(func() { clock = time.Now })
+	const job = "test/flap"
+	window := 10 * time.Second
+	RecordRecentLeaseLosses(t.Context(), job, []time.Time{now.Add(-8 * time.Second), now.Add(-time.Second)}, window)
+	ForgetJob(job)
+	if v, ok := gauge(t, "ranger_assigner_recent_lease_losses", job); !ok || v != 2 {
+		t.Errorf("recent losses = %v, %v; want 2", v, ok)
+	}
+	now = now.Add(5 * time.Second) // the older loss aged out
+	if v, _ := gauge(t, "ranger_assigner_recent_lease_losses", job); v != 1 {
+		t.Errorf("recent losses = %v, want 1", v)
+	}
+	now = now.Add(5 * time.Second)
+	if v, ok := gauge(t, "ranger_assigner_recent_lease_losses", job); !ok || v != 0 {
+		t.Errorf("recent losses = %v, %v; want 0 once aged out", v, ok)
+	}
+	now = now.Add(2 * window)
+	if _, ok := gauge(t, "ranger_assigner_recent_lease_losses", job); ok {
+		t.Error("recent losses still reported long after the last loss")
 	}
 }

@@ -2,6 +2,7 @@ package metrics
 
 import (
 	"context"
+	"sync"
 	"time"
 
 	"go.opentelemetry.io/otel/attribute"
@@ -168,6 +169,52 @@ func init() {
 		}
 		return nil
 	})
+	metrics.Default().Int64ObservableGauge(metrics.Spec{
+		Name:        "ranger_assigner_stalled",
+		Unit:        "{job}",
+		Description: "1 while this replica's leader of the job considers its loop stalled: no decision (see ranger_assigner_progress_age) for longer than the job's stall threshold, max(1m, 3 x membership_poll_interval, and for a LEASED job 3 x its lease gap). 0 otherwise. The leader logs `job stalled` when it turns 1. Alert on this rather than on a fixed progress age.",
+		Attributes:  []metrics.Attribute{jobAttr},
+		Since:       "v0.8.0",
+	}, func(_ context.Context, o metric.Int64Observer) error {
+		jobGaugesMu.Lock()
+		defer jobGaugesMu.Unlock()
+		for job, g := range jobGauges {
+			if !g.leading {
+				continue
+			}
+			v := int64(0)
+			if g.stalled {
+				v = 1
+			}
+			o.Observe(v, jobLabel(job))
+		}
+		return nil
+	})
+	metrics.Default().Int64ObservableGauge(metrics.Spec{
+		Name:        "ranger_assigner_recent_lease_losses",
+		Unit:        "{loss}",
+		Description: "Job leases this replica lost (any reason of ranger_assigner_lease_losses, epoch_changed included) within the last 10 x ranger.lease_ttl: what the leader's `job leadership is flapping` warning counts (it warns at 2). Kept after the replica stops leading the job. Sum it over replicas to alert on flapping leadership.",
+		Attributes:  []metrics.Attribute{jobAttr},
+		Since:       "v0.8.0",
+	}, func(_ context.Context, o metric.Int64Observer) error {
+		now := clock()
+		recentLossesMu.Lock()
+		defer recentLossesMu.Unlock()
+		for job, lw := range recentLosses {
+			n := int64(0)
+			for _, t := range lw.at {
+				if now.Sub(t) < lw.window {
+					n++
+				}
+			}
+			if len(lw.at) == 0 || now.Sub(lw.at[len(lw.at)-1]) >= 2*lw.window {
+				delete(recentLosses, job)
+				continue
+			}
+			o.Observe(n, jobLabel(job))
+		}
+		return nil
+	})
 	metrics.Default().Float64ObservableGauge(metrics.Spec{
 		Name:        "ranger_assigner_progress_age",
 		Unit:        "s",
@@ -192,7 +239,7 @@ func init() {
 func RecordLeading(_ context.Context, job string, since time.Time) {
 	jobGaugesMu.Lock()
 	g := gaugeOf(job)
-	g.leading, g.progressAt = true, since
+	g.leading, g.progressAt, g.stalled = true, since, false
 	g.quarantineSince, g.quarantineUntil = time.Time{}, time.Time{}
 	jobGaugesMu.Unlock()
 }
@@ -202,8 +249,9 @@ func RecordLeading(_ context.Context, job string, since time.Time) {
 // start of the unbroken quarantine) until until.
 func RecordQuarantine(ctx context.Context, job, reason string, since, until time.Time) {
 	jobGaugesMu.Lock()
-	g := gaugeOf(job)
-	g.leased, g.quarantineSince, g.quarantineUntil = true, since, until
+	if g := leadingGauge(job); g != nil {
+		g.leased, g.quarantineSince, g.quarantineUntil = true, since, until
+	}
 	jobGaugesMu.Unlock()
 	quarantineEntries.Add(ctx, 1, metric.WithAttributes(attribute.String("job", job), attribute.String("reason", reason)))
 }
@@ -213,13 +261,58 @@ func RecordQuarantine(ctx context.Context, job, reason string, since, until time
 // quarantine gauges are exported.
 func RecordQuarantineUntil(_ context.Context, job string, until time.Time) {
 	jobGaugesMu.Lock()
-	g := gaugeOf(job)
-	g.leased, g.quarantineUntil = true, until
-	if until.IsZero() {
-		g.quarantineSince = time.Time{}
+	if g := leadingGauge(job); g != nil {
+		g.leased, g.quarantineUntil = true, until
+		if until.IsZero() {
+			g.quarantineSince = time.Time{}
+		}
 	}
 	jobGaugesMu.Unlock()
 }
+
+// RecordStalled records whether job's leader considers its loop stalled
+// (no decision for longer than the job's stall threshold).
+func RecordStalled(_ context.Context, job string, stalled bool) {
+	jobGaugesMu.Lock()
+	if g := leadingGauge(job); g != nil {
+		g.stalled = stalled
+	}
+	jobGaugesMu.Unlock()
+}
+
+// leadingGauge is job's gauge entry while this replica leads it (since
+// RecordLeading, until ForgetJob), else nil: the loop gauges never recreate
+// a series for a job this replica stopped leading. Callers hold jobGaugesMu.
+func leadingGauge(job string) *jobGauge {
+	if g := jobGauges[job]; g != nil && g.leading {
+		return g
+	}
+	return nil
+}
+
+// RecordRecentLeaseLosses records when this replica lost job's lease within
+// the last window (the flapping detector's view); the gauge counts those
+// still within window at collection time.
+func RecordRecentLeaseLosses(_ context.Context, job string, losses []time.Time, window time.Duration) {
+	recentLossesMu.Lock()
+	recentLosses[job] = lossWindow{at: append([]time.Time(nil), losses...), window: window}
+	recentLossesMu.Unlock()
+}
+
+// lossWindow is one job's recent lease losses on this replica.
+type lossWindow struct {
+	at     []time.Time
+	window time.Duration
+}
+
+// The recent losses outlive the runner that lost the lease (ForgetJob does
+// not drop them): flapping is about the job, across its runners. An entry
+// is exported (0 once every loss aged out) until twice its window after its
+// last loss, so a query over a recent interval sees it fall to 0.
+var (
+	recentLossesMu sync.Mutex
+	recentLosses   = map[string]lossWindow{}
+)
 
 // RecordStep records the outcome of one step of job's loop, ended at at:
 // progress (StepProgress) moves the progress age's origin, and anything but
@@ -227,8 +320,9 @@ func RecordQuarantineUntil(_ context.Context, job string, until time.Time) {
 func RecordStep(ctx context.Context, job, outcome string, at time.Time) {
 	if StepProgress(outcome) {
 		jobGaugesMu.Lock()
-		g := gaugeOf(job)
-		g.leading, g.progressAt = true, at
+		if g := leadingGauge(job); g != nil {
+			g.progressAt = at
+		}
 		jobGaugesMu.Unlock()
 	}
 	if outcome != StepPublished && outcome != StepUnchanged {

@@ -91,8 +91,11 @@ func (r *runner) observeQuarantine(ctx context.Context, log *slog.Logger, st job
 	switch {
 	case until.After(now) && (!active || restarted || reason != cur.quarantineReason):
 		since := now
-		if active {
+		switch {
+		case active:
 			since = cur.quarantineSince
+		case r.quarantineResumed && !restarted && r.quarantineFrom.Before(now):
+			since = r.quarantineFrom // quarantined since the predecessor's start
 		}
 		r.status.quarantineSince, r.status.quarantineUntil, r.status.quarantineReason = since, until, reason
 		r.statusMu.Unlock()
@@ -205,6 +208,7 @@ func (r *runner) checkStall(ctx context.Context, log *slog.Logger) {
 	changed := stalled != st.stalled
 	r.status.stalled = stalled
 	r.statusMu.Unlock()
+	metrics.RecordStalled(ctx, r.label, stalled)
 	switch {
 	case !changed:
 	case stalled:
@@ -239,14 +243,22 @@ func (s *service) noteLeaseLoss(ctx context.Context, jobID, label, reason string
 			recent = append(recent, t)
 		}
 	}
+	wasFlapping := len(recent) >= 2
 	recent = append(recent, now)
 	if len(recent) > maxLossHistory {
 		recent = recent[len(recent)-maxLossHistory:]
 	}
 	s.losses[jobID] = recent
 	n := len(recent)
+	// Warn when the job starts flapping, then at most once per window
+	// while it goes on.
+	warn := n >= 2 && (!wasFlapping || now.Sub(s.flapWarned[jobID]) >= window)
+	if warn {
+		s.flapWarned[jobID] = now
+	}
 	s.lossMu.Unlock()
-	if n < 2 {
+	metrics.RecordRecentLeaseLosses(ctx, label, recent, window)
+	if !warn {
 		return
 	}
 	s.deps.Logger.WarnContext(ctx, "assigner: job leadership is flapping: its lease was lost repeatedly (each step it ran out of lease decided nothing, and a LEASED job taken over by another replica is quarantined again); give the control plane CPU, check database latency, or raise ranger.lease_ttl",
@@ -263,6 +275,7 @@ func (s *service) forgetLosses(keep map[string]bool) {
 	for id, ts := range s.losses {
 		if !keep[id] || len(ts) == 0 || now.Sub(ts[len(ts)-1]) >= window {
 			delete(s.losses, id)
+			delete(s.flapWarned, id)
 		}
 	}
 }
@@ -283,5 +296,21 @@ func (r *runner) resumeQuarantine(prior resumeState, l store.Lease) {
 		return
 	}
 	r.quarantineFrom, r.quarantineCause = prior.quarantineFrom, prior.quarantineCause
-	r.quarantineResumed = true
+	// Not a restart: the quarantine goes on, from when it began.
+	r.quarantineResumed, r.quarantineRestarted = true, false
+	r.resumeCheck = &prior
+}
+
+// resumeStateOf is what a runner that lost its lease leaves for the next
+// runner of its job on this replica. Called after r stopped.
+func resumeStateOf(r *runner) resumeState {
+	rs := resumeState{
+		epoch: r.currentLease().Epoch, quarantineFrom: r.quarantineFrom, quarantineCause: r.quarantineCause,
+		highWater: r.highWater,
+	}
+	if r.prev != nil {
+		rs.highWater = max(rs.highWater, r.prev.Generation)
+		rs.prevGeneration, rs.prevPublishID = r.prev.Generation, r.prev.PublishID
+	}
+	return rs
 }

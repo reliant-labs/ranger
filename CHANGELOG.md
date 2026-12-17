@@ -15,8 +15,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   load_source_error, ...).
   - New metrics: `ranger_assigner_steps_skipped{job,reason}`,
     `ranger_assigner_progress_age{job}` (seconds since the leader last
-    decided), `ranger_assigner_lease_losses{job,reason}`
-    (renewal_timeout, taken, fenced, epoch_changed) and
+    decided), `ranger_assigner_stalled{job}` (the leader's stall verdict),
+    `ranger_assigner_lease_losses{job,reason}` (renewal_timeout, taken,
+    fenced, epoch_changed), `ranger_assigner_recent_lease_losses{job}`
+    (what the flapping warning counts) and
     `ranger_assigner_lease_renewal_duration`.
   - LEASED jobs also get `ranger_assigner_quarantine_entries{job,reason}`
     (takeover, regression, start_over, tombstone),
@@ -34,6 +36,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     alerts, and says what to do (CPU, `ranger.lease_ttl`).
   - Migration `20261220000000_ranger_leader_report` adds nullable columns
     to `job_leases`.
+  - During a rolling upgrade, a leader still on an older release does not
+    report. Its job's `leader_status` stays unset, or keeps the last report
+    of a newer leader, whose `reported_at` shows its age. It is accurate
+    once every replica runs this release.
 
 ### Fixed
 
@@ -42,6 +48,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   replica that took the lease back under the same epoch, meaning no other
   replica had led, restarted a full lease of quarantine at every re-take.
   It now resumes the quarantine it already had.
+- A LEASED start-over publish (after a history regression) that committed
+  but lost its acknowledgement now restarts the leader's quarantine, as a
+  successful one does. Before, the reload that followed cleared the
+  regression, and the quarantine ended one lease after detection rather
+  than one lease after the commit.
 - One failed read of a deleted job's lease tombstone quarantined a LEASED
   leader for about an hour. It now stays quarantined only until a read
   succeeds.

@@ -407,6 +407,7 @@ func TestRetakeUnderTheSameEpochResumesQuarantine(t *testing.T) {
 	}{
 		{"same holder and epoch", store.Lease{Holder: s.holder, Epoch: 3}, true},
 		{"another leader in between", store.Lease{Holder: s.holder, Epoch: 4}, false},
+		{"another holder", store.Lease{Holder: "someone-else", Epoch: 3}, false},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -422,6 +423,23 @@ func TestRetakeUnderTheSameEpochResumesQuarantine(t *testing.T) {
 				t.Errorf("marked resumed = %v, want %v (the entry log says so)", r.quarantineResumed, tc.resume)
 			}
 		})
+	}
+}
+
+// TestResumeNeedsAQuarantineClock: a predecessor with no quarantine clock
+// (zero) resumes nothing; the runner keeps its own takeover quarantine.
+func TestResumeNeedsAQuarantineClock(t *testing.T) {
+	svc, err := New(Deps{Store: &MockStore{}, Config: config.DefaultsRangerConfig()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := svc.(*service)
+	l := store.Lease{Holder: s.holder, Epoch: 3}
+	r := newRunner(s, testJob(leasedSpec()), l, time.Now(), func() {})
+	own := r.quarantineFrom
+	r.resumeQuarantine(resumeState{epoch: 3, quarantineCause: metrics.QuarantineStartOver}, l)
+	if r.quarantineResumed || !r.quarantineFrom.Equal(own) || r.quarantineCause != metrics.QuarantineTakeover || r.resumeCheck != nil {
+		t.Errorf("resumed a zero clock: from %v cause %s resumed %v", r.quarantineFrom, r.quarantineCause, r.quarantineResumed)
 	}
 }
 

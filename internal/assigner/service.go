@@ -113,6 +113,8 @@ type service struct {
 	// pruned by sweep.
 	lossMu sync.Mutex
 	losses map[string][]time.Time
+	// flapWarned is when each job's flapping was last logged.
+	flapWarned map[string]time.Time
 	// resumable holds, per job, the quarantine of this replica's last runner
 	// of it that lost its lease (guarded by mu); see resumeQuarantine.
 	resumable map[string]resumeState
@@ -124,6 +126,11 @@ type resumeState struct {
 	epoch           uint64
 	quarantineFrom  time.Time
 	quarantineCause string
+	// highWater is the highest generation the runner knew exists, and
+	// prevGeneration/prevPublishID the latest it held (checkResume).
+	highWater      uint64
+	prevGeneration uint64
+	prevPublishID  string
 }
 
 // knobs are the resolved server-wide timings.
@@ -180,6 +187,7 @@ func New(deps Deps) (Service, error) {
 		poke:            make(chan struct{}, 1),
 		incapable:       map[string]string{},
 		losses:          map[string][]time.Time{},
+		flapWarned:      map[string]time.Time{},
 		resumable:       map[string]resumeState{},
 	}, nil
 }
@@ -424,7 +432,7 @@ func (s *service) start(ctx context.Context, job store.Job, lease store.Lease, a
 		s.mu.Lock()
 		delete(s.runners, job.ID)
 		if reason == stopLeaseLost {
-			s.resumable[job.ID] = resumeState{epoch: r.currentLease().Epoch, quarantineFrom: r.quarantineFrom, quarantineCause: r.quarantineCause}
+			s.resumable[job.ID] = resumeStateOf(r)
 		}
 		s.mu.Unlock()
 		s.forgetJob(r.label)

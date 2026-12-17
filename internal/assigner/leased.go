@@ -239,6 +239,11 @@ func (r *runner) stepLeased(ctx context.Context, log *slog.Logger, job store.Job
 	}
 	published, err := r.publishLeased(ctx, next, st.HistoryLimit, reason, f)
 	if err != nil || !published {
+		if startOver && r.stepOutcome == metrics.StepPublishError {
+			// It may have committed with its acknowledgement lost; the
+			// reload that follows tells (loadPrevious).
+			r.uncertainStartOver = next.PublishID
+		}
 		return err
 	}
 	if startOver {

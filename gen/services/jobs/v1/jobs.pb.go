@@ -378,7 +378,8 @@ type GetJobStatusResponse struct {
 	GenerationCreatedAt *timestamppb.Timestamp `protobuf:"bytes,4,opt,name=generation_created_at,json=generationCreatedAt,proto3" json:"generation_created_at,omitempty"`
 	Stats               *v1.AssignmentStats    `protobuf:"bytes,5,opt,name=stats,proto3" json:"stats,omitempty"`
 	Tasks               []*TaskStatus          `protobuf:"bytes,6,rep,name=tasks,proto3" json:"tasks,omitempty"`
-	// What the leader is doing; absent when the job is unled.
+	// What the leader is doing; absent when no replica holds a live lease of
+	// the job (no leader).
 	LeaderStatus  *LeaderStatus `protobuf:"bytes,7,opt,name=leader_status,json=leaderStatus,proto3" json:"leader_status,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -473,8 +474,11 @@ type LeaderStatus struct {
 	// changes when another replica takes the job).
 	LeadingSince *timestamppb.Timestamp `protobuf:"bytes,1,opt,name=leading_since,json=leadingSince,proto3" json:"leading_since,omitempty"`
 	Epoch        uint64                 `protobuf:"varint,2,opt,name=epoch,proto3" json:"epoch,omitempty"`
-	// When the leader last reported (unset before its first renewal). Older
-	// than ranger.lease_ttl means the leader is not renewing its lease.
+	// When the leader last reported, with a renewal (unset before its
+	// first). It renews every third of ranger.lease_ttl, so older than that
+	// means renewals are slow or failing. A leader that stopped renewing
+	// altogether loses its lease, and then leader_status is absent. A replica
+	// older than this field leaves it unset or stale.
 	ReportedAt *timestamppb.Timestamp `protobuf:"bytes,3,opt,name=reported_at,json=reportedAt,proto3" json:"reported_at,omitempty"`
 	// LEASED jobs: set while the leader is quarantined. It promotes no
 	// PENDING replica and drops no REVOKING one until then (a new leader, or
@@ -496,7 +500,9 @@ type LeaderStatus struct {
 	LastStepAt      *timestamppb.Timestamp `protobuf:"bytes,7,opt,name=last_step_at,json=lastStepAt,proto3" json:"last_step_at,omitempty"`
 	// When the leader last decided: published a generation, or found nothing
 	// to change (or no task to assign); its lease time before its first. A
-	// led job whose last_progress_at falls minutes behind is stalled.
+	// leader warns that its job is stalled once this is older than
+	// max(1m, 3 x membership_poll_interval, and for a LEASED job 3 x its
+	// lease gap).
 	LastProgressAt *timestamppb.Timestamp `protobuf:"bytes,8,opt,name=last_progress_at,json=lastProgressAt,proto3" json:"last_progress_at,omitempty"`
 	unknownFields  protoimpl.UnknownFields
 	sizeCache      protoimpl.SizeCache

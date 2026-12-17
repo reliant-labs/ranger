@@ -287,6 +287,7 @@ type jobGauge struct {
 	// is LEASED, so it has quarantine gauges: quarantined from
 	// quarantineSince until quarantineUntil.
 	leading                          bool
+	stalled                          bool
 	progressAt                       time.Time
 	leased                           bool
 	quarantineSince, quarantineUntil time.Time
