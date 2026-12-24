@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -167,12 +168,26 @@ func TestServerRegistersTheBootstrapAdminKey(t *testing.T) {
 		}
 	}
 
-	waitFor("the probes", func() bool { return ready() != 0 })
-	// No schema, so nothing to register into: up, and not ready.
-	time.Sleep(time.Second)
-	if code := ready(); code != http.StatusServiceUnavailable {
-		t.Fatalf("/readyz before the schema exists = %d, want 503", code)
-	}
+	// No schema, so nothing to register into: up, and not ready, saying why.
+	waitFor("/readyz to name the registration", func() bool {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url+"/readyz", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			return false
+		}
+		defer func() { _ = resp.Body.Close() }()
+		body, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp.StatusCode == http.StatusOK {
+			t.Fatal("ready before the schema exists, so without the key")
+		}
+		return strings.Contains(string(body), "bootstrap admin key")
+	})
 	m, err := migratekit.Open(migratekit.Options{FS: forgedb.Source(), Dir: forgedb.SourceDir, DSN: dsn})
 	if err != nil {
 		t.Fatal(err)
