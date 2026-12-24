@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **A published Helm chart.** Each release publishes the chart, with the
+  `RangerJob` CRD, to `oci://ghcr.io/reliant-labs/charts/ranger`, signed like
+  the image.
+
 ## [0.8.0] - 2026-12-17
 
 ### Added

@@ -5,10 +5,20 @@ The chart in [`charts/ranger`](../charts/ranger) runs the Ranger control plane. 
 ## Install
 
 1. Provision a Postgres database and create a namespace. In that namespace, provision a Secret named `ranger-db` with a `DATABASE_URL` key containing the connection string. Use the database's required TLS settings (for example, `sslmode=verify-full` with a trusted CA).
-2. Install the chart. For an unpublished build, replace `IMAGE_REPO` and `IMAGE_TAG` with an image accessible to the cluster; the default image tag is only available once it is published.
+2. Install the chart. Releases after v0.8.0 publish it as an OCI chart, `oci://ghcr.io/reliant-labs/charts/ranger`, versioned like the release without the `v`; each chart installs its own release's image. The chart includes the `RangerJob` CRD, in `crds/`.
 
    ```sh
    kubectl create namespace ranger
+   helm upgrade --install ranger oci://ghcr.io/reliant-labs/charts/ranger --version VERSION \
+     -n ranger --wait --timeout 6m \
+     --set database.existingSecret=ranger-db
+   ```
+
+   The commands below install from a checkout instead. To use the published chart, replace `./charts/ranger` with the OCI reference and `--version`.
+
+   From a checkout, or for an unpublished build, replace `IMAGE_REPO` and `IMAGE_TAG` with an image accessible to the cluster; the default image tag is only available once it is published.
+
+   ```sh
    helm upgrade --install ranger ./charts/ranger -n ranger --wait --timeout 6m \
      --set database.existingSecret=ranger-db \
      --set image.repository=IMAGE_REPO --set image.tag=IMAGE_TAG
@@ -142,6 +152,8 @@ The old keys are revoked at once, or after `spec.credentialRotationGrace` (for e
 
 ```sh
 kubectl apply --server-side -f charts/ranger/crds/
+# or, from the published chart:
+helm show crds oci://ghcr.io/reliant-labs/charts/ranger --version VERSION | kubectl apply --server-side -f -
 ```
 
 **RBAC.** In each watched namespace: `rangerjobs` get, list, watch, update, patch (and `rangerjobs/status`, `rangerjobs/finalizers`), `secrets` get, list, watch, create, update, delete, and `events` create, patch; a Lease in the release namespace. Kubernetes cannot narrow Secret access by label, so the operator can read every Secret in the namespaces it watches; anyone who may create `RangerJob`s there may obtain keys for that namespace's jobs. See [SECURITY.md](../SECURITY.md#kubernetes-operator-ranger-operator).

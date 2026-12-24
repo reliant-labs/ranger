@@ -4,4 +4,8 @@ description: Load-aware range assignment for sharded applications
 version: 0.8.0
 appVersion: "v0.8.0"
 type: application
+home: https://github.com/reliant-labs/ranger
+# GHCR links the published chart package to the repository named here.
+sources:
+  - https://github.com/reliant-labs/ranger
 kubeVersion: ">=1.25.0-0"
