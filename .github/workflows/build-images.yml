@@ -94,7 +94,9 @@ jobs:
           # arm64 first: the runner's own platform is what stays pulled.
           for platform in linux/arm64 linux/amd64; do
             docker pull --platform "$platform" "$IMAGE"
-            docker run --rm --platform "$platform" "$IMAGE" version
+            version=$(docker run --rm --platform "$platform" "$IMAGE" version)
+            echo "$version"
+            grep -F "$GITHUB_SHA" <<<"$version" || { echo "the image does not report its commit" >&2; exit 1; }
           done
           echo "Published $IMAGE" >> "$GITHUB_STEP_SUMMARY"
       - name: Install k3d for the registry smoke test

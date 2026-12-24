@@ -33,6 +33,9 @@ RUN apk add --no-cache git
 ARG FORGE_VERSION=dev
 ARG FORGE_COMMIT=none
 ARG FORGE_DATE=unknown
+# The package that declares version, commit and date. The linker ignores a -X
+# naming a variable that does not exist, so the image would just say "dev".
+ARG VERSION_PKG=github.com/reliant-labs/ranger/cmd/ranger/cmd
 
 WORKDIR /app
 
@@ -71,7 +74,7 @@ COPY . .
 ARG FORGE_PGO_RANGER=auto
 RUN --mount=type=cache,target=/root/.cache/go-build \
     --mount=type=cache,target=/go/pkg \
-    CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -pgo=${FORGE_PGO_RANGER} -trimpath -buildvcs=true -ldflags="-s -w -X main.version=${FORGE_VERSION} -X main.commit=${FORGE_COMMIT} -X main.date=${FORGE_DATE}" -o /app/bin/ranger ./cmd/ranger
+    CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -pgo=${FORGE_PGO_RANGER} -trimpath -buildvcs=true -ldflags="-s -w -X ${VERSION_PKG}.version=${FORGE_VERSION} -X ${VERSION_PKG}.commit=${FORGE_COMMIT} -X ${VERSION_PKG}.date=${FORGE_DATE}" -o /app/bin/ranger ./cmd/ranger
 
 # ── Debug builder (only used by the `debug` stage) ──
 # Split out so the default production build doesn't pay the debug-build
@@ -150,7 +153,7 @@ ARG FORGE_COVERPKG=
 ARG FORGE_PGO_RANGER=auto
 RUN --mount=type=cache,target=/root/.cache/go-build \
     --mount=type=cache,target=/go/pkg \
-    CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -cover -covermode=atomic ${FORGE_COVERPKG:+-coverpkg=${FORGE_COVERPKG}} -pgo=${FORGE_PGO_RANGER} -trimpath -buildvcs=true -ldflags="-s -w -X main.version=${FORGE_VERSION} -X main.commit=${FORGE_COMMIT} -X main.date=${FORGE_DATE}" -o /app/cover/ranger ./cmd/ranger
+    CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -cover -covermode=atomic ${FORGE_COVERPKG:+-coverpkg=${FORGE_COVERPKG}} -pgo=${FORGE_PGO_RANGER} -trimpath -buildvcs=true -ldflags="-s -w -X ${VERSION_PKG}.version=${FORGE_VERSION} -X ${VERSION_PKG}.commit=${FORGE_COMMIT} -X ${VERSION_PKG}.date=${FORGE_DATE}" -o /app/cover/ranger ./cmd/ranger
 
 # ── Cover stage (use with: docker build --target cover) ──
 # The production image with instrumented binaries. Go writes a binary's
