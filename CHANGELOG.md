@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **A first install needs no `kubectl exec`.** The server registers an admin key
+  you make beforehand with the new `ranger apikey generate`
+  (`RANGER_BOOTSTRAP_ADMIN_KEY`, the chart's `bootstrapAdminKey`). Off unless
+  set. **Whoever can write that Secret becomes an admin at the next server
+  restart.** New metric `ranger_bootstrap_admin_key_unusable` counts starts
+  whose key is revoked or expired.
+
 ## [0.8.0] - 2026-12-17
 
 ### Added

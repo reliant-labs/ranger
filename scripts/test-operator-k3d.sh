@@ -263,19 +263,22 @@ spec:
 EOF
 kubectl -n shop rollout status deployment/cart --timeout=120s
 
-# Ranger first, without the operator: the operator's admin key can only be
-# minted once the server (and its database) exist. The chart's crds/ installs
-# the RangerJob CRD with this first release.
+# One Secret holds the admin key, made before anything runs: the server registers
+# it (bootstrapAdminKey) and the operator uses it, so the first install needs no
+# `kubectl exec`. The chart's crds/ installs the RangerJob CRD with it.
+admin=$(docker run --rm "$image" apikey generate)
+kubectl -n ranger create secret generic ranger-admin-key --from-literal=RANGER_API_KEY="$admin"
 chart=(./charts/ranger --namespace ranger --wait --timeout 4m
   --set database.existingSecret=ranger-db --set image.repository=ranger
   --set "image.tag=operator-$cluster" --set image.pullPolicy=Never
   --set kubernetesMembership.enabled=true --set 'kubernetesMembership.namespaces={shop}')
-operator_values=(--set operator.enabled=true --set operator.apiKey.existingSecret=ranger-operator-key
+operator_values=(--set operator.enabled=true --set operator.apiKey.existingSecret=ranger-admin-key
+  --set bootstrapAdminKey.existingSecret=ranger-admin-key
   --set 'operator.namespaces={shop}' --set operator.resyncInterval=5s
   --set operator.advertiseURL="http://$release-ranger.ranger.svc:8080")
 helm lint ./charts/ranger --set database.existingSecret=ranger-db --set kubernetesMembership.enabled=true \
   "${operator_values[@]}"
-helm upgrade --install "$release" "${chart[@]}"
+helm upgrade --install "$release" "${chart[@]}" "${operator_values[@]}"
 kubectl -n ranger rollout status deployment/$release-ranger --timeout=120s
 kubectl get crd rangerjobs.ranger.reliantlabs.io >/dev/null
 kubectl wait --for=condition=Established crd/rangerjobs.ranger.reliantlabs.io --timeout=60s
@@ -294,10 +297,15 @@ done
 url="http://127.0.0.1:$port"
 curl -fsS "$url/readyz" >/dev/null
 
-# The one admin key: for the operator, and for the test's own out-of-band calls.
-admin=$(kubectl -n ranger exec deploy/$release-ranger -- /app/ranger apikey create --name operator-e2e --role admin)
-kubectl -n ranger create secret generic ranger-operator-key --from-literal=RANGER_API_KEY="$admin"
-helm upgrade --install "$release" "${chart[@]}" "${operator_values[@]}"
+# The server registered the key in that same install, and logged only its prefix.
+allowed "$admin" services.apikeys.v1.APIKeysService/ListAPIKeys '{}'
+jq -e '[.apiKeys[] | select(.name == "bootstrap" and .createdBy == "bootstrap")] | length == 1' "$work/body" >/dev/null \
+  || fail "no bootstrap key listed: $(cat "$work/body")"
+# Every replica: one registers the key, the others find it there.
+kubectl -n ranger logs -l "app.kubernetes.io/instance=$release,app.kubernetes.io/component=server" \
+  --all-containers --prefix --tail=-1 >"$work/server.log"
+grep -q 'bootstrap admin key registered' "$work/server.log" || fail "the server did not say it registered the key"
+if grep -qF "${admin:11}" "$work/server.log"; then fail "the server logged the admin key"; fi
 kubectl -n ranger rollout status deployment/$release-ranger-operator --timeout=120s
 
 # The operator's ServiceAccount: its Role in shop, the Lease in ranger, nothing else.
@@ -493,7 +501,7 @@ echo "11. a 200-character RangerJob name works: job longjob, Secret labelled wit
 helm template "$second" ./charts/ranger --namespace ranger --show-only templates/operator.yaml \
   --set database.existingSecret=ranger-db --set kubernetesMembership.enabled=true --set 'kubernetesMembership.namespaces={shop}' \
   --set image.repository=ranger --set "image.tag=operator-$cluster" --set image.pullPolicy=Never \
-  --set operator.enabled=true --set operator.apiKey.existingSecret=ranger-operator-key \
+  --set operator.enabled=true --set operator.apiKey.existingSecret=ranger-admin-key \
   --set 'operator.namespaces={shop}' --set operator.resyncInterval=5s --set operator.replicaCount=1 \
   --set "operator.rangerURL=http://$release-ranger.ranger.svc:8080" --set operator.instance=other \
   --set operator.claimUnassigned=false | kubectl apply -f -

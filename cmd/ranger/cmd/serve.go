@@ -52,6 +52,12 @@ func runRoot(ctx context.Context, deps Deps, root rootSpec) error {
 		return err
 	}
 
+	// Checked here, before anything is waited for, so a bad one fails at once.
+	adminKey, adminKeySource, err := bootstrapAdminKey()
+	if err != nil {
+		return err
+	}
+
 	logger := serverkit.NewLogger(skCfg)
 	slog.SetDefault(logger)
 	if skCfg.IsDevelopment() {
@@ -99,6 +105,17 @@ func runRoot(ctx context.Context, deps Deps, root rootSpec) error {
 	otelShutdown, metrics, oerr := serverkit.SetupTelemetry(ctx, skCfg)
 	if oerr != nil {
 		logger.Error("failed to initialize OpenTelemetry", "error", oerr)
+	}
+
+	// Before the graph, so the API never serves without the key it was given.
+	// After telemetry, so its counter is exported.
+	if adminKey != "" {
+		done := bootProbes.Constructing("bootstrap admin key")
+		rerr := registerBootstrapAdminKey(ctx, skCfg, logger, adminKey, adminKeySource)
+		done(rerr)
+		if rerr != nil {
+			return rerr
+		}
 	}
 
 	// THE ROOT POLICY: the readiness gate and stop budget (PRE_STOP_DELAY,

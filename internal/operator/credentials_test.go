@@ -8,6 +8,7 @@ import (
 	"time"
 
 	connect "connectrpc.com/connect/v2"
+	"github.com/reliant-labs/forge/pkg/apikey"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -450,7 +451,11 @@ func TestCredentialsNoKeyMaterialAnywhere(t *testing.T) {
 // forged here so that nothing but the owner reference protects this one.
 func TestCredentialsNeverTouchTheBootstrapAdminKeySecret(t *testing.T) {
 	const name = "ranger-bootstrap"
-	adminKey := []byte("fk_Qm3xT9vLb2Rk7WcY5nHj8PdZs4GfA1Ue")
+	generated, err := apikey.Generate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	adminKey := []byte(generated)
 	e := synced(t, nil)
 	e.putSecret(&corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{Namespace: testNS, Name: name, Labels: map[string]string{

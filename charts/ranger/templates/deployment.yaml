@@ -53,6 +53,19 @@ spec:
                   name: {{ required "database.existingSecret is required" .Values.database.existingSecret | quote }}
                   key: {{ .Values.database.secretKey | quote }}
             {{- $reserved := list "PORT" "AUTO_MIGRATE" "DATABASE_URL" }}
+            {{- /* default: values kept by `helm upgrade --reuse-values` from an older chart have no such map. */}}
+            {{- $bootstrap := .Values.bootstrapAdminKey | default dict }}
+            {{- if $bootstrap.existingSecret }}
+            {{- $secretKey := $bootstrap.secretKey | default "RANGER_API_KEY" }}
+            - name: RANGER_BOOTSTRAP_ADMIN_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $bootstrap.existingSecret | quote }}
+                  key: {{ $secretKey | quote }}
+            - name: RANGER_BOOTSTRAP_ADMIN_KEY_SOURCE
+              value: {{ printf "Secret %s, key %s" $bootstrap.existingSecret $secretKey | quote }}
+            {{- $reserved = concat $reserved (list "RANGER_BOOTSTRAP_ADMIN_KEY" "RANGER_BOOTSTRAP_ADMIN_KEY_SOURCE") }}
+            {{- end }}
             {{- if .Values.kubernetesMembership.enabled }}
             - name: RANGER_KUBERNETES_NAMESPACES
               value: {{ include "ranger.kubernetesMembership.namespaces" . | quote }}

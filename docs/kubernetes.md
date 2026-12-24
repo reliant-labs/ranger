@@ -16,11 +16,27 @@ The chart in [`charts/ranger`](../charts/ranger) runs the Ranger control plane. 
 
    A pre-install/pre-upgrade Job runs `ranger db migrate up` before the Deployment changes. The server never auto-migrates. For a separate database role with DDL permissions, set `migration.existingSecret` (and `migration.secretKey` if needed). If your own release pipeline runs migrations, disable the hook with `migration.enabled=false`. Helm rollback or uninstall does not reverse migrations or delete Postgres data; use backward-compatible migrations so old pods can serve during a rollout.
 
-3. Bootstrap an admin key from an authorized terminal. This prints a credential once; store it in your secret manager, not in Helm values or logs.
+3. Get an admin key. Either give the install one of your own, or make one afterwards.
+
+   **In the install itself** (releases after v0.8.0). Before step 2, put a new key in a Secret, and add `--set bootstrapAdminKey.existingSecret=ranger-admin-key` to the install. The server registers it when it starts; nothing has to `exec` into the cluster.
+
+   ```sh
+   kubectl -n ranger create secret generic ranger-admin-key \
+     --from-literal=RANGER_API_KEY="$(docker run --rm ghcr.io/reliant-labs/ranger:vVERSION apikey generate)"
+   ```
+
+   Whoever can write that Secret becomes a Ranger admin at the next server restart; see [the bootstrap admin key](../SECURITY.md#the-bootstrap-admin-key) for that, and for rotating it.
+
+   **Afterwards,** from an authorized terminal. This prints a credential once; store it in your secret manager, not in Helm values or logs.
 
    ```sh
    kubectl -n ranger exec deploy/ranger-ranger -- \
      /app/ranger apikey create --name bootstrap --role admin
+   ```
+
+   Then reach the server:
+
+   ```sh
    kubectl -n ranger port-forward svc/ranger-ranger 8080:8080
    ```
 
@@ -65,7 +81,18 @@ A job then names the Service to watch:
 
 Instead of creating jobs and keys with the API, a platform team can declare a job next to the application, in its Helm chart or GitOps repository, as a `RangerJob` resource. `ranger operator` creates the Ranger job, keeps it equal to the resource (a change made through the API is reverted at the next resync), and writes job-scoped API keys to Secrets the application takes with `envFrom`. The design, with the alternatives it rejected, is in [Kubernetes operator](design/operator.md).
 
-**Install.** The operator authenticates to Ranger with an **admin** key, minted once with database access (it can mint only scoped `dataplane`, `routing` and `proxy` keys itself, never an admin key):
+**Install.** The operator authenticates to Ranger with an **admin** key (it can mint only scoped `dataplane`, `routing` and `proxy` keys itself, never an admin key). On a first install, point it and the server's `bootstrapAdminKey` at one Secret, and the operator works from the start:
+
+```sh
+helm upgrade --install ranger ./charts/ranger -n ranger --wait --timeout 6m \
+  --set database.existingSecret=ranger-db \
+  --set bootstrapAdminKey.existingSecret=ranger-admin-key \
+  --set operator.enabled=true --set operator.apiKey.existingSecret=ranger-admin-key \
+  --set kubernetesMembership.enabled=true --set 'kubernetesMembership.namespaces={shop}' \
+  --set 'operator.namespaces={shop}'
+```
+
+To add the operator to an existing release, it can have a key of its own instead:
 
 ```sh
 kubectl -n ranger create secret generic ranger-operator-key \

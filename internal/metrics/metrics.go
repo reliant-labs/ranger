@@ -245,6 +245,12 @@ var (
 		Description: "Members kept for one task_ttl by the mass-eviction guard: more than half of a Kubernetes job's ACTIVE members vanished at once without draining first (a selector typo, a fleet-wide readiness failure). Alert on any.",
 		Since:       "v0.4.0",
 	})
+	bootstrapKeyUnusable = metrics.Default().Int64Counter(metrics.Spec{
+		Name:        "ranger_bootstrap_admin_key_unusable",
+		Unit:        "{start}",
+		Description: "Server starts whose bootstrap admin key is revoked or expired: whatever still holds that key is being refused.",
+		Since:       "v0.9.0",
+	})
 	distributorWatchers = metrics.Default().Int64UpDownCounter(metrics.Spec{
 		Name:        "ranger_distributor_watchers",
 		Unit:        "{stream}",
@@ -403,6 +409,12 @@ func RecordMembershipSourceError(ctx context.Context, source string) {
 // guard.
 func RecordMembershipGuardHolds(ctx context.Context, n int) {
 	membershipGuardHolds.Add(ctx, int64(n))
+}
+
+// RecordBootstrapKeyUnusable counts a start whose bootstrap admin key does not
+// work any more.
+func RecordBootstrapKeyUnusable(ctx context.Context) {
+	bootstrapKeyUnusable.Add(ctx, 1)
 }
 
 // RecordHandoffsInFlight records how many replicas of a LEASED job's latest

@@ -11,6 +11,17 @@ database:
   existingSecret: "" # Required. Create it in the release namespace before installing.
   secretKey: DATABASE_URL
 
+# An admin key the server registers when it starts, so a first install needs no
+# `kubectl exec`. Make it with `ranger apikey generate` and put it in a Secret
+# in the release namespace. WHOEVER CAN WRITE THAT SECRET BECOMES AN ADMIN at
+# the next server restart. The server only adds the key: removing this setting
+# or the Secret does not revoke it (`ranger apikey revoke`), and a revoked key
+# stays revoked. Point operator.apiKey.existingSecret at the same Secret to
+# give the operator its key in the same install.
+bootstrapAdminKey:
+  existingSecret: "" # Off when empty.
+  secretKey: RANGER_API_KEY
+
 migration:
   enabled: true
   activeDeadlineSeconds: 300
