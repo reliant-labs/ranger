@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Python client: `on_change`'s first call has `initial=True` again when the
+  ownership stream failed before sending anything, which is usual for a task
+  that starts beside its adapter. It arrived with `initial=False`, or not at
+  all when the task owned nothing.
+
 - `weighted-move`: a task joining soon after ranges were split could be given
   nearly every key, most of which moved back over the following rounds. The
   load window still held reports on the wide, pre-split ranges, which were read

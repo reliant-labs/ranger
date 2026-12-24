@@ -213,6 +213,9 @@ class _Rangelet(rangelet_pb2_grpc.RangeletServiceServicer):
         f = self.f
         q: "queue.Queue" = queue.Queue()
         with f.lock:
+            if f.own_watch_failures > 0:  # an adapter that has not read its job yet
+                f.own_watch_failures -= 1
+                context.abort(grpc.StatusCode.UNAVAILABLE, "adapter starting: the job has not been read yet")
             f.own_watchers.append(q)
             q.put(rangelet_pb2.WatchOwnershipResponse(
                 acquired=[types_pb2.KeyRange(start=s, end=e) for s, e in f.owned],
@@ -274,6 +277,7 @@ class FakeAdapter:
         self.drained = threading.Event()
         self.table_watchers: List[queue.Queue] = []
         self.own_watchers: List[queue.Queue] = []
+        self.own_watch_failures = 0  # WatchOwnership calls still to refuse
         self._reset_process()
 
     def _reset_process(self) -> None:
