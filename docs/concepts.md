@@ -176,10 +176,28 @@ is held. It is off by default (0).
 Set `min_tasks` to a count that the application's tasks reach on every start,
 not to its largest size.
 
-**Rolling the server back to v0.8.0.** That release cannot list jobs while a
-stored spec has a field it does not know. A job that does not set `min_tasks`
-is stored without it, so nothing is needed. If any job does, run this on the
-database once the older server is in place:
+**Upgrading from v0.8.0.** Do not set `min_tasks` until every server runs the
+new release. A v0.8.0 server ignores it in a write it handles, and once a newer
+one has stored it, v0.8.0 fails `ListJobs`, and `GetJob` and `UpdateJob` of that
+job.
+
+**Rolling the server back to v0.8.0** has the same limit: that release cannot
+read a stored spec with a field it does not know. A job that does not set
+`min_tasks` is stored without it, so there is nothing to do unless some job
+does. If one does, before rolling back:
+
+1. Remove `minTasks` and `minTasksTimeout` from every `RangerJob` that has
+   them. The operator writes them back over a change made only in the database.
+2. Unset them with `UpdateJob` on jobs managed through the API.
+3. Check that this returns no rows:
+
+   ```sql
+   SELECT namespace, name FROM jobs
+   WHERE spec ?| array['min_tasks', 'min_tasks_timeout'];
+   ```
+
+If you have rolled back already and `ListJobs` answers `internal`, run this on
+the database:
 
 ```sql
 UPDATE jobs SET spec = spec - 'min_tasks' - 'min_tasks_timeout'

@@ -19,8 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ranger_assigner_min_tasks_timeouts{job}` counts the waits that ran out.
   Upgrade: a database migration adds two columns to `job_leases`, and the
   `RangerJob` CRD gains the two fields (`helm upgrade` does not update CRDs:
-  apply `charts/ranger/crds` first).
-  Rolling back to v0.8.0 needs nothing unless a job set `min_tasks`; then see
+  apply `charts/ranger/crds` first). **Do not set `min_tasks` until every
+  server runs this release.** Rolling back to v0.8.0 needs nothing unless a job
+  set it; then unset it first, at its `RangerJob` if it has one. See
   [the first assignment](docs/concepts.md#the-first-assignment).
 
 ## [0.8.0] - 2026-12-17
