@@ -1,6 +1,7 @@
 package operator
 
 import (
+	"bytes"
 	"context"
 	"strings"
 	"testing"
@@ -440,4 +441,50 @@ func TestCredentialsNoKeyMaterialAnywhere(t *testing.T) {
 	if !strings.Contains(logs, "API key minted") {
 		t.Error("the mint was not logged at all (prefixes should be)")
 	}
+}
+
+// A namespace user who may only write RangerJobs can name any Secret as a
+// credential's, the one holding the server's bootstrap admin key included. The
+// operator's Secret rights would let it write there; only a controller owner
+// reference to the RangerJob may. The labels it selects its own Secrets by are
+// forged here so that nothing but the owner reference protects this one.
+func TestCredentialsNeverTouchTheBootstrapAdminKeySecret(t *testing.T) {
+	const name = "ranger-bootstrap"
+	adminKey := []byte("fk_Qm3xT9vLb2Rk7WcY5nHj8PdZs4GfA1Ue")
+	e := synced(t, nil)
+	e.putSecret(&corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Namespace: testNS, Name: name, Labels: map[string]string{
+			v1alpha1.LabelManagedBy:        v1alpha1.ManagedBy,
+			v1alpha1.LabelRangerJobUID:     testUID,
+			v1alpha1.LabelOperatorInstance: "default",
+		}},
+		Data: map[string][]byte{v1alpha1.SecretKeyAPIKey: adminKey},
+	})
+	untouched := func(when string) {
+		t.Helper()
+		sec := e.readSecret(testNS, name)
+		if sec == nil {
+			t.Fatalf("%s: the operator deleted the bootstrap Secret", when)
+		}
+		if len(sec.Data) != 1 || !bytes.Equal(sec.Data[v1alpha1.SecretKeyAPIKey], adminKey) || len(sec.OwnerReferences) != 0 {
+			t.Fatalf("%s: the bootstrap Secret was changed: keys %d, owners %v", when, len(sec.Data), sec.OwnerReferences)
+		}
+	}
+
+	// Named as a credential's Secret.
+	e.updateRJ(testNS, testName, func(rj *v1alpha1.RangerJob) {
+		rj.Spec.Credentials = append(rj.Spec.Credentials, v1alpha1.Credential{Role: v1alpha1.RoleProxy, SecretName: name})
+	})
+	e.mustReconcile(testNS, testName)
+	e.wantCondition(e.readRJ(testNS, testName), v1alpha1.ConditionSynced, metav1.ConditionFalse, v1alpha1.ReasonCredentialConflict)
+	untouched("named as a credential")
+
+	// Dropped again, which deletes the Secrets of removed credentials.
+	e.updateRJ(testNS, testName, func(rj *v1alpha1.RangerJob) { rj.Spec.Credentials = nil })
+	e.settle(testNS, testName)
+	untouched("credential removed")
+
+	e.markDeleted(testNS, testName)
+	e.mustReconcile(testNS, testName)
+	untouched("RangerJob deleted")
 }
