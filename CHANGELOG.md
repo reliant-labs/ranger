@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Documentation
+
+- The `uniform` balancer never rebalances: a task that joins after a job's
+  first assignment gets nothing until another leaves. Said where the balancer
+  is chosen (`JobSpec.balancer`, the `RangerJob` CRD, the concepts guide),
+  which no longer suggests it for load that cannot be measured.
+
 ## [0.8.0] - 2026-12-17
 
 ### Added
