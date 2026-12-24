@@ -344,3 +344,5 @@ gateways that call the app ([istio.md](istio.md)).
    Done through `ranger adapter` and generated stubs, with a thin Python
    client ([adapter.md](adapter.md)); more thin clients next.
 7. Hosted multi-tenant Ranger (namespaces already in the schema).
+8. A strongly consistent cache front end on LEASED jobs, `ranger kvshim`:
+   design proposed in [consistent-cache.md](consistent-cache.md).

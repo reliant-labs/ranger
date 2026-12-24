@@ -275,6 +275,7 @@ Retain`) and revokes its keys; an existing job is never taken over without
 - ~~Routing and Rangelet SDKs in other languages~~: via `ranger adapter` and generated stubs ([docs/adapter.md](docs/adapter.md)); the Python client is on PyPI as `ranger-adapter`; more thin clients (TypeScript, Java) next
 - ~~Delta-encoded watch streams~~ ([design](docs/design/delta-watch.md)); hierarchical distributors for very large fan-out
 - Hosted, multi-tenant Ranger (namespaces are already in the schema)
+- A strongly consistent cache front end, `ranger kvshim` (design proposed: [docs/design/consistent-cache.md](docs/design/consistent-cache.md))
 
 ## Pluggable by design
 
