@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **arm64 images.** `ghcr.io/reliant-labs/ranger` is published for
+  `linux/arm64` as well as `linux/amd64`, under the same tags.
+
+### Fixed
+
+- **The image reports its version.** `ranger version` in a published image
+  printed `dev`/`none`; it now prints the tag and commit it was built from.
+
 ## [0.8.0] - 2026-12-17
 
 ### Added
