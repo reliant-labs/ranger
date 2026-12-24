@@ -15,7 +15,17 @@ Keep the repository and GHCR package private during rehearsal. A version tag tri
 
 ## Release and verify the Go SDK
 
-The generated code in `gen/` is part of the root module, so a release is one tag, `vX.Y.Z`. Do not create `gen/vX.Y.Z` tags: `gen/` stopped being a module of its own after v0.8.0. `go.mod` still requires one empty version of it (see `pkg/keyspace/genmodule.go`), so keep the commit that version names reachable.
+The generated code in `gen/` is part of the root module, so a release is one tag, `vX.Y.Z`. `gen/` stopped being a module of its own after v0.8.0; `go.mod` requires one empty version of it (see `pkg/keyspace/genmodule.go`).
+
+**Once, with the first release after v0.8.0,** also tag that empty version as `gen/v0.8.1`, on the commit `go.mod`'s pseudo-version names, and push both tags together:
+
+```sh
+git tag vX.Y.Z <release commit>
+git tag gen/v0.8.1 08fbc97267ed
+git push --atomic origin vX.Y.Z gen/v0.8.1
+```
+
+The tag keeps that commit for good, and moves projects that require only `gen` on to the root module. Never push it before the root release: `gen@latest` would then hold no packages while no released root has them, and a new project could not resolve them at all. Create no other `gen/` tags.
 
 1. `scripts/check-installable.sh` must pass (CI runs it): `go install …@version` refuses a `go.mod` with a `replace` directive. To build against local code, use an uncommitted `go.work`.
 2. From a fresh directory, set `GOWORK=off`, then run `go install github.com/reliant-labs/ranger/...@vX.Y.Z`. In a module there (`go mod init example.test/ranger-smoke`), `go get github.com/reliant-labs/ranger@vX.Y.Z` and compile a small program importing `github.com/reliant-labs/ranger/pkg/routing` and `github.com/reliant-labs/ranger/pkg/rangelet`. This also works against untagged code with its commit in place of the version.

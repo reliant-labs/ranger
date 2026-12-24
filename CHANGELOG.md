@@ -15,9 +15,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - The generated code in `gen/` is part of the root module; import paths are
-  unchanged. `github.com/reliant-labs/ranger/gen` is no longer published with
-  packages. If you require it directly, `go get` of this release upgrades it to
-  an empty version.
+  unchanged. `github.com/reliant-labs/ranger/gen` ends with `v0.8.1`, which
+  holds no packages; `v0.8.0` stays as it is. If you require `gen` directly,
+  upgrade with `go get github.com/reliant-labs/ranger@<this release>`, or run
+  `go mod tidy` after bumping `gen`.
 
 ## [0.8.0] - 2026-12-17
 
