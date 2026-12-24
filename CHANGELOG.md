@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Python client: `on_change`'s first call has `initial=True` again when the
+  ownership stream failed before sending anything, which is usual for a task
+  that starts beside its adapter. It arrived with `initial=False`, or not at
+  all when the task owned nothing.
+
 ## [0.8.0] - 2026-12-17
 
 ### Added
