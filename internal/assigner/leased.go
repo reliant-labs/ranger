@@ -170,6 +170,10 @@ func (r *runner) stepLeased(ctx context.Context, log *slog.Logger, job store.Job
 		return nil
 	}
 
+	if r.awaitMinTasks(ctx, log, st, eligible) {
+		return nil // lastFP stays behind, so the check at the deadline plans
+	}
+
 	target, reason, ok := r.leasedTarget(ctx, log, job, st, trig, m, inFlight)
 	if !ok || target == nil {
 		if ok {

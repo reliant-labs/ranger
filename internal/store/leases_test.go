@@ -132,6 +132,7 @@ func TestRenewLeaseStoresLeaderReport(t *testing.T) {
 	rep := store.LeaderReport{
 		QuarantineLeft: 30 * time.Second, QuarantineReason: "takeover",
 		StepOutcome: "quarantined", StepAge: 2 * time.Second, ProgressAge: time.Minute,
+		AwaitingLeft: 20 * time.Second, AwaitingHave: 2,
 	}
 	renewed, ok, err := h.st.RenewLease(h.ctx, job, "a", testLeaseTTL, rep)
 	if err != nil || !ok || renewed.Epoch != 1 {
@@ -152,6 +153,10 @@ func TestRenewLeaseStoresLeaderReport(t *testing.T) {
 	near("quarantined_until", r.QuarantinedUntil, now.Add(30*time.Second))
 	near("last_step_at", r.LastStepAt, now.Add(-2*time.Second))
 	near("last_progress_at", r.LastProgressAt, now.Add(-time.Minute))
+	near("awaiting_publish_by", r.AwaitingPublishBy, now.Add(20*time.Second))
+	if r.AwaitingHave != 2 {
+		t.Errorf("awaiting_tasks_have = %d, want 2", r.AwaitingHave)
+	}
 	if r.QuarantineReason != "takeover" || r.LastStepOutcome != "quarantined" {
 		t.Errorf("report = %+v", r)
 	}
@@ -160,7 +165,8 @@ func TestRenewLeaseStoresLeaderReport(t *testing.T) {
 	if _, _, err := h.st.RenewLease(h.ctx, job, "a", testLeaseTTL, store.LeaderReport{ProgressAge: time.Second}); err != nil {
 		t.Fatal(err)
 	}
-	if l, _ = h.st.GetLease(h.ctx, job); !l.Report.QuarantinedUntil.IsZero() || !l.Report.LastStepAt.IsZero() || l.Report.QuarantineReason != "" {
+	if l, _ = h.st.GetLease(h.ctx, job); !l.Report.QuarantinedUntil.IsZero() || !l.Report.LastStepAt.IsZero() || l.Report.QuarantineReason != "" ||
+		!l.Report.AwaitingPublishBy.IsZero() || l.Report.AwaitingHave != 0 {
 		t.Errorf("empty report stored %+v", l.Report)
 	}
 

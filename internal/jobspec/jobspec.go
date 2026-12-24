@@ -59,6 +59,10 @@ const (
 	MaxRebalanceInterval = 24 * time.Hour
 	// MaxTaskTTL bounds task_ttl: a dead task keeps its ranges that long.
 	MaxTaskTTL = time.Hour
+	// DefaultMinTasksTimeout and MaxMinTasksTimeout bound how long a job's
+	// first assignment waits for min_tasks.
+	DefaultMinTasksTimeout = 30 * time.Second
+	MaxMinTasksTimeout     = 10 * time.Minute
 	// MaxHistoryLimit bounds history_limit (generations kept per job).
 	MaxHistoryLimit = 10_000
 	// MaxReplicasLimit bounds min_replicas and max_replicas.
@@ -96,6 +100,10 @@ type Settings struct {
 	// heartbeat every grant it holds has certainly ended. 0 for an EVENTUAL
 	// job.
 	LeaseGap time.Duration
+	// MinTasks is how many eligible tasks the first assignment waits for (0:
+	// none), for at most MinTasksTimeout.
+	MinTasks        int
+	MinTasksTimeout time.Duration
 }
 
 // Resolve layers spec over the server defaults in cfg. It checks what can be
@@ -162,6 +170,21 @@ func Resolve(spec *jobsv1.JobSpec, cfg *config.RangerConfig) (Settings, error) {
 		errs = append(errs, fmt.Errorf("task_ttl %s must exceed twice the server's heartbeat interval (%s)", s.TaskTTL, hb))
 	}
 	s.HeartbeatInterval = min(hb, s.TaskTTL/3)
+
+	s.MinTasks = int(spec.GetMinTasks())
+	if d, set, err := duration(spec.GetMinTasksTimeout(), "min_tasks_timeout"); err != nil {
+		errs = append(errs, err)
+	} else if set {
+		s.MinTasksTimeout = d
+		if s.MinTasks == 0 {
+			errs = append(errs, errors.New("min_tasks_timeout needs min_tasks"))
+		}
+		if d > MaxMinTasksTimeout {
+			errs = append(errs, fmt.Errorf("min_tasks_timeout %s must be at most %s", d, MaxMinTasksTimeout))
+		}
+	} else if s.MinTasks > 0 {
+		s.MinTasksTimeout = DefaultMinTasksTimeout
+	}
 
 	s.MinReplicas, s.MaxReplicas = int(spec.GetMinReplicas()), int(spec.GetMaxReplicas())
 	if s.MinReplicas == 0 {

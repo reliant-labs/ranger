@@ -64,6 +64,7 @@ func TestDesiredMapsEveryField(t *testing.T) {
 		s.Consistency = ConsistencyLeased
 		s.LeaseDuration = "10s"
 		s.HistoryLimit = ptr(int32(5))
+		s.MinTasks, s.MinTasksTimeout = ptr(int32(4)), "2m"
 	})
 	d, err := rj.Desired(Options{})
 	if err != nil {
@@ -73,7 +74,8 @@ func TestDesiredMapsEveryField(t *testing.T) {
 	if d.Description != "the cart" || s.Balancer != "weighted-move" || s.Hash != sharedv1.HashFunction_HASH_FUNCTION_PREHASHED ||
 		s.MinReplicas != 2 || s.MaxReplicas != 3 || s.RebalanceInterval.AsDuration() != 45*time.Second || s.TaskTtl.AsDuration() != 20*time.Second ||
 		s.MembershipSource != "kubernetes" || s.LoadSource != "router" || s.Consistency != sharedv1.ConsistencyMode_CONSISTENCY_MODE_LEASED ||
-		s.LeaseDuration.AsDuration() != 10*time.Second || s.HistoryLimit != 5 {
+		s.LeaseDuration.AsDuration() != 10*time.Second || s.HistoryLimit != 5 ||
+		s.MinTasks != 4 || s.MinTasksTimeout.AsDuration() != 2*time.Minute {
 		t.Errorf("spec = %v", s)
 	}
 	if got := s.BalancerParams.AsMap(); got["move_churn"] != 0.09 || got["nested"].(map[string]any)["a"].([]any)[0] != "x" {
@@ -200,6 +202,9 @@ func TestDesiredValidation(t *testing.T) {
 		{"addressType enum", func(rj *RangerJob) {
 			rj.Spec.MembershipSource, rj.Spec.MembershipSourceParams = MembershipKubernetes, &MembershipSourceParams{AddressType: "IPv5"}
 		}, Options{}, "addressType"},
+		{"negative minTasks", func(rj *RangerJob) { rj.Spec.MinTasks = ptr(int32(-1)) }, Options{}, "spec.minTasks"},
+		{"minTasksTimeout past 10m", func(rj *RangerJob) { rj.Spec.MinTasks, rj.Spec.MinTasksTimeout = ptr(int32(2)), "11m" }, Options{}, "at most 10m"},
+		{"minTasksTimeout alone", func(rj *RangerJob) { rj.Spec.MinTasksTimeout = "1m" }, Options{}, "needs spec.minTasks"},
 		{"historyLimit", func(rj *RangerJob) { rj.Spec.HistoryLimit = ptr(int32(0)) }, Options{}, "historyLimit"},
 		{"deletionPolicy enum", func(rj *RangerJob) { rj.Spec.DeletionPolicy = "Orphan" }, Options{}, "deletionPolicy"},
 		{"role enum", func(rj *RangerJob) { rj.Spec.Credentials = []Credential{{Role: "admin", SecretName: "s"}} }, Options{}, "role"},

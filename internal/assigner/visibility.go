@@ -37,6 +37,11 @@ type loopStatus struct {
 	// (see stallAfter); stalled says the stall was logged.
 	stallAfter time.Duration
 	stalled    bool
+	// awaitingHave and awaitingUntil describe a first assignment held for
+	// min_tasks: the eligible tasks seen, and when it is published anyway
+	// (zero: none is held).
+	awaitingHave  int
+	awaitingUntil time.Time
 }
 
 // flapWindowTTLs: a job whose lease this replica loses twice within this
@@ -189,6 +194,9 @@ func (r *runner) report() store.LeaderReport {
 	if st.quarantineUntil.After(now) {
 		rep.QuarantineLeft, rep.QuarantineReason = st.quarantineUntil.Sub(now), st.quarantineReason
 	}
+	if st.awaitingUntil.After(now) {
+		rep.AwaitingLeft, rep.AwaitingHave = st.awaitingUntil.Sub(now), st.awaitingHave
+	}
 	return rep
 }
 
@@ -282,7 +290,8 @@ func (s *service) forgetLosses(keep map[string]bool) {
 
 // resumeQuarantine lets a runner that took its job's lease back under the
 // epoch its predecessor on this replica lost keep that predecessor's
-// quarantine clock instead of starting a new one (issue #31). The epoch
+// quarantine clock instead of starting a new one (issue #31), and its
+// min_tasks clock with it. The epoch
 // changes whenever another holder takes the lease, and the holder names this
 // process, so the same epoch means no other replica led the job in between:
 // nothing happened that this process did not watch on its own monotonic
@@ -296,6 +305,7 @@ func (r *runner) resumeQuarantine(prior resumeState, l store.Lease) {
 		return
 	}
 	r.quarantineFrom, r.quarantineCause = prior.quarantineFrom, prior.quarantineCause
+	r.awaitSince = prior.awaitSince
 	// Not a restart: the quarantine goes on, from when it began.
 	r.quarantineResumed, r.quarantineRestarted = true, false
 	r.resumeCheck = &prior
@@ -306,7 +316,7 @@ func (r *runner) resumeQuarantine(prior resumeState, l store.Lease) {
 func resumeStateOf(r *runner) resumeState {
 	rs := resumeState{
 		epoch: r.currentLease().Epoch, quarantineFrom: r.quarantineFrom, quarantineCause: r.quarantineCause,
-		highWater: r.highWater,
+		highWater: r.highWater, awaitSince: r.awaitSince,
 	}
 	if r.prev != nil {
 		rs.highWater = max(rs.highWater, r.prev.Generation)

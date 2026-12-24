@@ -95,6 +95,9 @@ func TestValidateRejects(t *testing.T) {
 		{"lease past ttl", &jobsv1.JobSpec{Consistency: sharedv1.ConsistencyMode_CONSISTENCY_MODE_LEASED, LeaseDuration: durationpb.New(14600 * time.Millisecond)}, "at most task_ttl"},
 		{"lease under two heartbeats", &jobsv1.JobSpec{Consistency: sharedv1.ConsistencyMode_CONSISTENCY_MODE_LEASED, LeaseDuration: durationpb.New(9 * time.Second)}, "twice the heartbeat"},
 		{"lease under a second", &jobsv1.JobSpec{Consistency: sharedv1.ConsistencyMode_CONSISTENCY_MODE_LEASED, TaskTtl: durationpb.New(1200 * time.Millisecond), LeaseDuration: durationpb.New(500 * time.Millisecond)}, "at least 1s"},
+		{"min_tasks timeout past 10m", &jobsv1.JobSpec{MinTasks: 2, MinTasksTimeout: durationpb.New(10*time.Minute + time.Second)}, "at most 10m"},
+		{"min_tasks zero timeout", &jobsv1.JobSpec{MinTasks: 2, MinTasksTimeout: durationpb.New(0)}, "min_tasks_timeout must be positive"},
+		{"min_tasks timeout alone", &jobsv1.JobSpec{MinTasksTimeout: durationpb.New(time.Second)}, "needs min_tasks"},
 		{"negative lease", &jobsv1.JobSpec{Consistency: sharedv1.ConsistencyMode_CONSISTENCY_MODE_LEASED, LeaseDuration: durationpb.New(-time.Second)}, "lease_duration"},
 		{"membership source", &jobsv1.JobSpec{MembershipSource: "consul"}, "membership_source"},
 		{"heartbeat params", &jobsv1.JobSpec{MembershipSourceParams: mustStruct(t, map[string]any{"namespace": "shop"})}, "takes no membership_source_params"},
@@ -446,4 +449,23 @@ func TestKubernetesMembershipSpec(t *testing.T) {
 func withLeased(spec *jobsv1.JobSpec) *jobsv1.JobSpec {
 	spec.Consistency = sharedv1.ConsistencyMode_CONSISTENCY_MODE_LEASED
 	return spec
+}
+
+// min_tasks is off unless asked for, and then waits 30s unless told otherwise.
+func TestResolveMinTasks(t *testing.T) {
+	cfg := config.DefaultsRangerConfig()
+	for _, tc := range []struct {
+		spec    *jobsv1.JobSpec
+		tasks   int
+		timeout time.Duration
+	}{
+		{&jobsv1.JobSpec{}, 0, 0},
+		{&jobsv1.JobSpec{MinTasks: 3}, 3, 30 * time.Second},
+		{&jobsv1.JobSpec{MinTasks: 3, MinTasksTimeout: durationpb.New(10 * time.Minute)}, 3, 10 * time.Minute},
+	} {
+		st, err := jobspec.Resolve(tc.spec, cfg)
+		if err != nil || st.MinTasks != tc.tasks || st.MinTasksTimeout != tc.timeout {
+			t.Errorf("Resolve(%v) = %d, %s, %v; want %d, %s", tc.spec, st.MinTasks, st.MinTasksTimeout, err, tc.tasks, tc.timeout)
+		}
+	}
 }

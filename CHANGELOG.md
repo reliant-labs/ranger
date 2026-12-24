@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`min_tasks` and `min_tasks_timeout`** (`JobSpec` fields 15 and 16;
+  `spec.minTasks` and `spec.minTasksTimeout` on a `RangerJob`): hold a job's
+  first assignment until that many tasks are eligible, so that tasks starting
+  a moment apart share it. Off by default. The wait is at most
+  `min_tasks_timeout` (default 30s, at most 10m) and never applies to a job
+  that already has an assignment. `GetJobStatus` shows it as
+  `leader_status.awaiting_tasks`, and
+  `ranger_assigner_min_tasks_timeouts{job}` counts the waits that ran out.
+  Upgrade: a database migration adds two columns to `job_leases`, and the
+  `RangerJob` CRD gains the two fields (`helm upgrade` does not update CRDs:
+  apply `charts/ranger/crds` first).
+
 ## [0.8.0] - 2026-12-17
 
 ### Added
