@@ -24,4 +24,19 @@ find "$tree" -mindepth 2 -name go.mod -exec dirname {} \; | while read -r nested
 cd "$tree"
 go build -o /dev/null ./cmd/ranger
 go build ./...
+
+# go.mod requires an empty version of the gen module (pkg/keyspace/genmodule.go).
+# While that is a pseudo-version, it names a commit of this repository, which
+# must stay in history: a squash or rebase merge would drop it, leaving nothing
+# but a branch or the module proxy's cache holding it. A tag keeps it too.
+cd - >/dev/null
+gen=$(go list -m -f '{{.Version}}' github.com/reliant-labs/ranger/gen)
+if [[ $gen =~ [0-9]{14}-([0-9a-f]{12})$ ]] && [[ $(git rev-parse --is-shallow-repository) == false ]]; then
+	commit=${BASH_REMATCH[1]}
+	if ! git merge-base --is-ancestor "$commit" HEAD 2>/dev/null && [[ -z $(git tag --contains "$commit" 2>/dev/null) ]]; then
+		echo "go.mod requires gen $gen, but commit $commit is neither in this history nor tagged." >&2
+		echo "Was its pull request squashed or rebased? Tag it (git tag gen/vX.Y.Z $commit) or restore it to main." >&2
+		exit 1
+	fi
+fi
 echo "installable"
