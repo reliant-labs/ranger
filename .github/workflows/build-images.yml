@@ -86,15 +86,31 @@ jobs:
         env:
           IMAGE: ${{ steps.image.outputs.name }}@${{ steps.push.outputs.digest }}
         run: cosign sign --yes "$IMAGE"
+      # The published digest is an index. Each platform is pulled and scanned by
+      # its own manifest digest: Docker cannot hold two platforms of one index
+      # digest, and a scan of an index reads only one of them.
+      - name: Resolve the platform images
+        id: platforms
+        env:
+          NAME: ${{ steps.image.outputs.name }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          set -euo pipefail
+          index=$(docker buildx imagetools inspect --raw "$NAME@$DIGEST")
+          for arch in amd64 arm64; do
+            manifest=$(jq -er --arg arch "$arch" '.manifests[] | select(.platform.os == "linux" and .platform.architecture == $arch) | .digest' <<<"$index")
+            echo "$arch=$NAME@$manifest" >> "$GITHUB_OUTPUT"
+          done
       - name: Verify the image from GHCR by digest
         env:
           IMAGE: ${{ steps.image.outputs.name }}@${{ steps.push.outputs.digest }}
+          AMD64: ${{ steps.platforms.outputs.amd64 }}
+          ARM64: ${{ steps.platforms.outputs.arm64 }}
         run: |
           set -euo pipefail
-          # arm64 first: the runner's own platform is what stays pulled.
-          for platform in linux/arm64 linux/amd64; do
-            docker pull --platform "$platform" "$IMAGE"
-            version=$(docker run --rm --platform "$platform" "$IMAGE" version)
+          for image in "$AMD64" "$ARM64"; do
+            docker pull "$image"
+            version=$(docker run --rm "$image" version)
             echo "$version"
             grep -F "$GITHUB_SHA" <<<"$version" || { echo "the image does not report its commit" >&2; exit 1; }
           done
@@ -136,19 +152,14 @@ jobs:
           version=$(sed -n 's/^forge_version:[[:space:]]*//p' forge.yaml)
           test -n "$version"
           go install "github.com/reliant-labs/forge/cmd/forge@$version"
-      # The published digest is an index, and a scan of it reads one platform.
       - name: Scan each published platform
         env:
-          NAME: ${{ steps.image.outputs.name }}
-          DIGEST: ${{ steps.push.outputs.digest }}
+          AMD64: ${{ steps.platforms.outputs.amd64 }}
+          ARM64: ${{ steps.platforms.outputs.arm64 }}
         run: |
           set -euo pipefail
-          for arch in amd64 arm64; do
-            manifest=$(docker buildx imagetools inspect --raw "$NAME@$DIGEST" |
-              jq -er --arg arch "$arch" '.manifests[] | select(.platform.os == "linux" and .platform.architecture == $arch) | .digest')
-            echo "Scanning linux/$arch"
-            forge vuln scan --image "$NAME@$manifest"
-          done
+          forge vuln scan --image "$AMD64"
+          forge vuln scan --image "$ARM64"
 
   # Istio's install adds minutes, so its suite runs as its own job after the
   # image is published, in parallel with nothing it could slow down.
