@@ -29,6 +29,11 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+      # The Go build cross-compiles; emulation only runs the arm64 stage's
+      # package install and the smoke run below.
+      - uses: docker/setup-qemu-action@v4
+        with:
+          platforms: arm64
       - uses: docker/setup-buildx-action@v4
       - uses: docker/login-action@v4
         with:
@@ -58,6 +63,7 @@ jobs:
           pull: true
           no-cache-filters: production
           push: true
+          platforms: linux/amd64,linux/arm64
           tags: ${{ steps.image.outputs.name }}:${{ steps.image.outputs.tag }}
           build-args: |
             FORGE_VERSION=${{ steps.image.outputs.tag }}
@@ -85,8 +91,11 @@ jobs:
           IMAGE: ${{ steps.image.outputs.name }}@${{ steps.push.outputs.digest }}
         run: |
           set -euo pipefail
-          docker pull "$IMAGE"
-          docker run --rm "$IMAGE" version
+          # arm64 first: the runner's own platform is what stays pulled.
+          for platform in linux/arm64 linux/amd64; do
+            docker pull --platform "$platform" "$IMAGE"
+            docker run --rm --platform "$platform" "$IMAGE" version
+          done
           echo "Published $IMAGE" >> "$GITHUB_STEP_SUMMARY"
       - name: Install k3d for the registry smoke test
         env:
@@ -125,10 +134,19 @@ jobs:
           version=$(sed -n 's/^forge_version:[[:space:]]*//p' forge.yaml)
           test -n "$version"
           go install "github.com/reliant-labs/forge/cmd/forge@$version"
-      - name: Scan published digest
+      # The published digest is an index, and a scan of it reads one platform.
+      - name: Scan each published platform
         env:
-          IMAGE: ${{ steps.image.outputs.name }}@${{ steps.push.outputs.digest }}
-        run: forge vuln scan --image "$IMAGE"
+          NAME: ${{ steps.image.outputs.name }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          set -euo pipefail
+          for arch in amd64 arm64; do
+            manifest=$(docker buildx imagetools inspect --raw "$NAME@$DIGEST" |
+              jq -er --arg arch "$arch" '.manifests[] | select(.platform.os == "linux" and .platform.architecture == $arch) | .digest')
+            echo "Scanning linux/$arch"
+            forge vuln scan --image "$NAME@$manifest"
+          done
 
   # Istio's install adds minutes, so its suite runs as its own job after the
   # image is published, in parallel with nothing it could slow down.
