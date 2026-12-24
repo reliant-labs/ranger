@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `go install github.com/reliant-labs/ranger/...@<version>` works again. It
+  refused the module because `go.mod` had a `replace` directive.
+
+### Changed
+
+- The generated code in `gen/` is part of the root module; import paths are
+  unchanged. `github.com/reliant-labs/ranger/gen` is no longer published with
+  packages. If you require it directly, `go get` of this release upgrades it to
+  an empty version.
+
 ## [0.8.0] - 2026-12-17
 
 ### Added

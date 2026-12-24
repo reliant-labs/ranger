@@ -15,11 +15,10 @@ Keep the repository and GHCR package private during rehearsal. A version tag tri
 
 ## Release and verify the Go SDK
 
-`gen/` is a separate Go module. The root checkout's `replace` directive lets contributors build from adjacent generated sources, but **a downstream module ignores that directive**.
+The generated code in `gen/` is part of the root module, so a release is one tag, `vX.Y.Z`. Do not create `gen/vX.Y.Z` tags: `gen/` stopped being a module of its own after v0.8.0. `go.mod` still requires one empty version of it (see `pkg/keyspace/genmodule.go`), so keep the commit that version names reachable.
 
-1. After freezing the protobufs, tag the commit containing the generated sources as `gen/vX.Y.Z`. Check that `go list -m github.com/reliant-labs/ranger/gen@vX.Y.Z` resolves on a clean machine (for a private rehearsal, configure Git authentication and `GOPRIVATE=github.com/reliant-labs/ranger`).
-2. Pin `github.com/reliant-labs/ranger/gen vX.Y.Z` in the root `go.mod`, update the sums, and commit. The root source tag must include that pin, not `v0.0.0`. If preparing a vetted public snapshot under the same module path, create and verify the nested tag there too.
-3. From a fresh directory, set `GOWORK=off`, `go mod init example.test/ranger-smoke`, `go get github.com/reliant-labs/ranger@vX.Y.Z`, and compile a small program importing `github.com/reliant-labs/ranger/pkg/routing` and `github.com/reliant-labs/ranger/pkg/rangelet`. Do not add a local replacement. This also works against untagged preview code by substituting its exact commit for the root version once the nested dependency resolves.
+1. `scripts/check-installable.sh` must pass (CI runs it): `go install …@version` refuses a `go.mod` with a `replace` directive. To build against local code, use an uncommitted `go.work`.
+2. From a fresh directory, set `GOWORK=off`, then run `go install github.com/reliant-labs/ranger/...@vX.Y.Z`. In a module there (`go mod init example.test/ranger-smoke`), `go get github.com/reliant-labs/ranger@vX.Y.Z` and compile a small program importing `github.com/reliant-labs/ranger/pkg/routing` and `github.com/reliant-labs/ranger/pkg/rangelet`. This also works against untagged code with its commit in place of the version.
 
 ## Public launch decision
 
