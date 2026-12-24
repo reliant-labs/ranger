@@ -176,6 +176,16 @@ is held. It is off by default (0).
 Set `min_tasks` to a count that the application's tasks reach on every start,
 not to its largest size.
 
+**Rolling the server back to v0.8.0.** That release cannot list jobs while a
+stored spec has a field it does not know. A job that does not set `min_tasks`
+is stored without it, so nothing is needed. If any job does, run this on the
+database once the older server is in place:
+
+```sql
+UPDATE jobs SET spec = spec - 'min_tasks' - 'min_tasks_timeout'
+WHERE spec ?| array['min_tasks', 'min_tasks_timeout'];
+```
+
 ## JobSpec bounds
 
 Every `JobSpec` knob has a floor and a ceiling, checked when the spec is
