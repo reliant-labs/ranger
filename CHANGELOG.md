@@ -20,6 +20,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   as uniform over them. That load is now divided over the current ranges the
   way newer reports measured it.
 
+- A first migration on Postgres 14 or older no longer fails because `PUBLIC`
+  may create in schema `public`. The check concerns the `forge_dash` role the
+  migrator creates `NOLOGIN` and Ranger grants nothing, so it is now a warning,
+  with what to type, while that role cannot log in; it still fails the run once
+  the role can.
+
 ## [0.8.0] - 2026-12-17
 
 ### Added

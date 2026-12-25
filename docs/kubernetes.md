@@ -16,6 +16,8 @@ The chart in [`charts/ranger`](../charts/ranger) runs the Ranger control plane. 
 
    A pre-install/pre-upgrade Job runs `ranger db migrate up` before the Deployment changes. The server never auto-migrates. For a separate database role with DDL permissions, set `migration.existingSecret` (and `migration.secretKey` if needed). If your own release pipeline runs migrations, disable the hook with `migration.enabled=false`. Helm rollback or uninstall does not reverse migrations or delete Postgres data; use backward-compatible migrations so old pods can serve during a rollout.
 
+   **Postgres 14 and older** let every role create in schema `public`, including the `forge_dash` role the migration creates. While that role cannot log in (its default, and Ranger grants it nothing) the migration only warns. To clear the warning, and before ever letting the role log in, run as the schema's owner or a superuser `REVOKE CREATE ON SCHEMA public FROM PUBLIC;`, then `GRANT CREATE ON SCHEMA public TO <ranger user>;` if Ranger's database user is neither.
+
 3. Bootstrap an admin key from an authorized terminal. This prints a credential once; store it in your secret manager, not in Helm values or logs.
 
    ```sh

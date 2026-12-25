@@ -82,6 +82,9 @@ func newDBCmd(deps Deps) *cobra.Command {
 
 			res, err := m.Up()
 			if err != nil {
+				err = allowUnusableDashboardRoleAt(cmd, err)
+			}
+			if err != nil {
 				// A schema AHEAD of this binary that nobody declared
 				// backward-compatible arrives here as a
 				// *migratekit.SchemaAheadError. Failing is the safe
