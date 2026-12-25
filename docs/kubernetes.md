@@ -1,20 +1,32 @@
 # Install Ranger on Kubernetes
 
-The chart in [`charts/ranger`](../charts/ranger) runs the Ranger control plane. Your application tasks run separately and register with Ranger through the SDK. The chart does not install Postgres or require Forge on the cluster. This chart is how Ranger is deployed: Forge builds the image and runs the local development environment (`deploy/kcl/dev`), and is not part of the deployment.
+The chart in [`charts/ranger`](../charts/ranger) runs the Ranger control plane. Your application tasks run separately and register with Ranger through the SDK. The chart does not install Postgres or require Forge on the cluster. This chart is how Ranger is deployed: Forge builds the image and runs the local development environment (`deploy/kcl/dev`), and is not part of the deployment. The published image, `ghcr.io/reliant-labs/ranger`, runs on `linux/amd64` and `linux/arm64`.
 
 ## Install
 
 1. Provision a Postgres database and create a namespace. In that namespace, provision a Secret named `ranger-db` with a `DATABASE_URL` key containing the connection string. Use the database's required TLS settings (for example, `sslmode=verify-full` with a trusted CA).
-2. Install the chart. For an unpublished build, replace `IMAGE_REPO` and `IMAGE_TAG` with an image accessible to the cluster; the default image tag is only available once it is published.
+2. Install the chart. Releases after v0.8.0 publish it as an OCI chart, `oci://ghcr.io/reliant-labs/charts/ranger`, versioned like the release without the `v`; each chart installs its own release's image. The chart includes the `RangerJob` CRD, in `crds/`.
 
    ```sh
    kubectl create namespace ranger
+   helm upgrade --install ranger oci://ghcr.io/reliant-labs/charts/ranger --version VERSION \
+     -n ranger --wait --timeout 6m \
+     --set database.existingSecret=ranger-db
+   ```
+
+   The commands below install from a checkout instead. To use the published chart, replace `./charts/ranger` with the OCI reference and `--version`.
+
+   From a checkout, or for an unpublished build, replace `IMAGE_REPO` and `IMAGE_TAG` with an image accessible to the cluster; the default image tag is only available once it is published.
+
+   ```sh
    helm upgrade --install ranger ./charts/ranger -n ranger --wait --timeout 6m \
      --set database.existingSecret=ranger-db \
      --set image.repository=IMAGE_REPO --set image.tag=IMAGE_TAG
    ```
 
    A pre-install/pre-upgrade Job runs `ranger db migrate up` before the Deployment changes. The server never auto-migrates. For a separate database role with DDL permissions, set `migration.existingSecret` (and `migration.secretKey` if needed). If your own release pipeline runs migrations, disable the hook with `migration.enabled=false`. Helm rollback or uninstall does not reverse migrations or delete Postgres data; use backward-compatible migrations so old pods can serve during a rollout.
+
+   **Postgres 14 and older** let every role create in schema `public`, including the `forge_dash` role the migration creates. While that role cannot log in (its default, and Ranger grants it nothing) the migration only warns. To clear the warning, and before ever letting the role log in, run as the schema's owner or a superuser `REVOKE CREATE ON SCHEMA public FROM PUBLIC;`, then `GRANT CREATE ON SCHEMA public TO <ranger user>;` if Ranger's database user is neither.
 
 3. Get an admin key. Either give the install one of your own, or make one afterwards.
 
@@ -169,6 +181,8 @@ The old keys are revoked at once, or after `spec.credentialRotationGrace` (for e
 
 ```sh
 kubectl apply --server-side -f charts/ranger/crds/
+# or, from the published chart:
+helm show crds oci://ghcr.io/reliant-labs/charts/ranger --version VERSION | kubectl apply --server-side -f -
 ```
 
 **RBAC.** In each watched namespace: `rangerjobs` get, list, watch, update, patch (and `rangerjobs/status`, `rangerjobs/finalizers`), `secrets` get, list, watch, create, update, delete, and `events` create, patch; a Lease in the release namespace. Kubernetes cannot narrow Secret access by label, so the operator can read every Secret in the namespaces it watches; anyone who may create `RangerJob`s there may obtain keys for that namespace's jobs. See [SECURITY.md](../SECURITY.md#kubernetes-operator-ranger-operator).

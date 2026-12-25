@@ -9,12 +9,59 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **arm64 images.** `ghcr.io/reliant-labs/ranger` is published for
+  `linux/arm64` as well as `linux/amd64`, under the same tags.
+
+- **A published Helm chart.** Each release publishes the chart, with the
+  `RangerJob` CRD, to `oci://ghcr.io/reliant-labs/charts/ranger`, signed like
+  the image.
+
 - **A first install needs no `kubectl exec`.** The server registers an admin key
   you make beforehand with the new `ranger apikey generate`
   (`RANGER_BOOTSTRAP_ADMIN_KEY`, the chart's `bootstrapAdminKey`). Off unless
   set. **Whoever can write that Secret becomes an admin at the next server
   restart.** New metric `ranger_bootstrap_admin_key_unusable` counts starts
   whose key is revoked or expired.
+
+### Changed
+
+- The generated code in `gen/` is part of the root module; import paths are
+  unchanged. `github.com/reliant-labs/ranger/gen` ends with `v0.8.1`, which
+  holds no packages; `v0.8.0` stays as it is. If you require `gen` directly,
+  upgrade with `go get github.com/reliant-labs/ranger@<this release>`, or run
+  `go mod tidy` after bumping `gen`.
+
+### Fixed
+
+- Python client: `on_change`'s first call has `initial=True` again when the
+  ownership stream failed before sending anything, which is usual for a task
+  that starts beside its adapter. It arrived with `initial=False`, or not at
+  all when the task owned nothing.
+
+- `weighted-move`: a task joining soon after ranges were split could be given
+  nearly every key, most of which moved back over the following rounds. The
+  load window still held reports on the wide, pre-split ranges, which were read
+  as uniform over them. That load is now divided over the current ranges the
+  way newer reports measured it.
+
+- A first migration on Postgres 14 or older no longer fails because `PUBLIC`
+  may create in schema `public`. The check concerns the `forge_dash` role the
+  migrator creates `NOLOGIN` and Ranger grants nothing, so it is now a warning,
+  with what to type, while that role cannot log in; it still fails the run once
+  the role can.
+
+- `go install github.com/reliant-labs/ranger/...@<version>` works again. It
+  refused the module because `go.mod` had a `replace` directive.
+
+- **The image reports its version.** `ranger version` in a published image
+  printed `dev`/`none`; it now prints the tag and commit it was built from.
+
+### Documentation
+
+- The `uniform` balancer never rebalances: a task that joins after a job's
+  first assignment gets nothing until another leaves. Said where the balancer
+  is chosen (`JobSpec.balancer`, the `RangerJob` CRD, the concepts guide),
+  which no longer suggests it for load that cannot be measured.
 
 ## [0.8.0] - 2026-12-17
 

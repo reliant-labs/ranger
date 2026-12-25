@@ -89,7 +89,7 @@ func runRoot(ctx context.Context, deps Deps, root rootSpec) error {
 	// until the schema is current; migrate=none leaves it alone.
 	if root.Migrate {
 		if merr := serverkit.AutoMigrateContext(ctx, skCfg, logger,
-			migratekit.AutoMigrate(forgedb.Source(), forgedb.SourceDir)); merr != nil {
+			autoMigrate(migratekit.AutoMigrate(forgedb.Source(), forgedb.SourceDir))); merr != nil {
 			return merr
 		}
 	} else if root.AwaitMigrations {
