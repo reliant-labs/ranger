@@ -1,7 +1,7 @@
 // Command client is the kvcache example's load generator. It uses a Router to
-// route every key to the task that owns it, retries once on 421 Misdirected
-// Request after waiting for a newer assignment, and prints throughput,
-// misroutes and how requests spread across tasks.
+// route every key to the task that owns it, retries on 421 Misdirected Request
+// after waiting for a newer assignment, and prints throughput, misroutes and
+// how requests spread across tasks.
 package main
 
 import (
@@ -109,7 +109,7 @@ func run() error {
 		duration    = flag.Duration("duration", 30*time.Second, "how long to run (0 = until interrupted)")
 		writeRatio  = flag.Float64("write-ratio", 0.1, "fraction of requests that are PUTs")
 		report      = flag.Duration("report", 5*time.Second, "interval between throughput lines")
-		wait        = flag.Duration("retry-wait", 2*time.Second, "how long a 421 waits for a newer assignment before retrying anyway")
+		wait        = flag.Duration("retry-wait", 2*time.Second, "how long a 421 waits for a newer assignment, and is retried while the new owner answers 421 too")
 	)
 	flag.Parse()
 	if *zipf != 0 && *zipf <= 1 {
@@ -217,7 +217,12 @@ type client struct {
 	live       *liveCounts // nil: no progress counts
 }
 
-// do sends one request, retrying once after a 421.
+// retryPause spaces the retries of a request that keeps getting a 421.
+const retryPause = 10 * time.Millisecond
+
+// do sends one request. After a 421 it waits for a newer assignment and retries;
+// if the new owner answers 421 too, having not heard of the move yet, it keeps
+// trying until the retry wait is over.
 func (c *client) do(ctx context.Context, rng *rand.Rand, key string, st *stats) {
 	method := http.MethodGet
 	body := ""
@@ -233,14 +238,21 @@ func (c *client) do(ctx context.Context, rng *rand.Rand, key string, st *stats) 
 	code, err := c.send(ctx, method, route.Address, key, body)
 	if err == nil && code == http.StatusMisdirectedRequest {
 		st.misroutes++
-		// Our assignment is stale: wait for a newer one, then route again.
-		c.waitNewer(ctx, route.Generation)
 		st.retried++
-		if route, ok = c.ck.RouteString(key); !ok {
-			st.errs++
-			return
+		// Our assignment is stale: wait for a newer one, then route again.
+		deadline := time.Now().Add(c.wait)
+		c.waitNewer(ctx, route.Generation)
+		for {
+			if route, ok = c.ck.RouteString(key); !ok {
+				st.errs++
+				return
+			}
+			code, err = c.send(ctx, method, route.Address, key, body)
+			if err != nil || code != http.StatusMisdirectedRequest || ctx.Err() != nil || !time.Now().Before(deadline) {
+				break
+			}
+			time.Sleep(retryPause)
 		}
-		code, err = c.send(ctx, method, route.Address, key, body)
 	}
 	switch {
 	case ctx.Err() != nil:

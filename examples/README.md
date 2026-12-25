@@ -63,7 +63,9 @@ they can reach.
 Spawns `-concurrency` workers that send a mix of GETs and PUTs
 (`-write-ratio`) for `-duration`. Each key is routed with
 `Router.RouteString`. On a `421` it waits (up to `-retry-wait`) for the Router to
-hold a newer assignment than the one it routed with, then retries once.
+hold a newer assignment than the one it routed with, then retries. The new owner
+can hear of the move after the client does and answer `421` too, so it keeps
+retrying until that wait is over.
 `-keys` sets the key population; `-zipf 1.2` skews it (exponent must be > 1).
 It prints throughput every `-report` with that interval's requests per task and
 the busiest task's share over the mean (`max/mean 1.70  kv-1 57% kv-2 24% kv-3

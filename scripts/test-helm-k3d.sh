@@ -192,7 +192,7 @@ done
 failover <<< "$after"
 printf 'Assignment leadership transferred in %ss (%s → %s)\n' "$((SECONDS - start))" "$leader" "$(jq -r '.leader' <<< "$after")"
 wait "$load_pid"
-tail -5 "$work/failover-load"
+tail -6 "$work/failover-load"
 grep -Eq '^[1-9][0-9]* ok, 0 errors' "$work/failover-load"
 k rollout status deployment/smoke-ranger --timeout=120s
 helm upgrade "${chart[@]}" --set 'extraEnv[0].name=LOG_SUCCESS_SAMPLE_WINDOW' --set 'extraEnv[0].value=15s'

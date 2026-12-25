@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- The kvcache example's client counted an error when a key's new owner had not
+  heard of the move yet and answered `421` too. It now retries until
+  `-retry-wait` is over.
+
 ## [0.9.0] - 2026-12-25
 
 **Before you upgrade:** apply `charts/ranger/crds` by hand (`helm upgrade`
