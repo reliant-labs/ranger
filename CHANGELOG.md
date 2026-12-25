@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The kvcache example's client counted an error when a key's new owner had not
+  heard of the move yet and answered `421` too. It now retries until
+  `-retry-wait` is over.
+
 - `rangertest`: `Server.Stop` (and so `Close`) could block while a client was
   redialing: a watch the server accepted after `Stop` had closed the open
   connections kept it waiting until the client gave up.

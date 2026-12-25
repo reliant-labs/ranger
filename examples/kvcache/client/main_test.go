@@ -94,6 +94,56 @@ func TestMisdirectedRequestRetriesOnNewerAssignment(t *testing.T) {
 	}
 }
 
+// The new owner can hear of a move after the client does, and answer 421 too.
+func TestMisdirectedRequestOutwaitsANewOwnerThatIsBehind(t *testing.T) {
+	firstMisdirect := make(chan struct{}, 1)
+	stale := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		select {
+		case firstMisdirect <- struct{}{}:
+		default:
+		}
+		w.WriteHeader(http.StatusMisdirectedRequest)
+	}))
+	defer stale.Close()
+	var freshHits int
+	fresh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if freshHits++; freshHits == 1 {
+			w.WriteHeader(http.StatusMisdirectedRequest)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer fresh.Close()
+
+	fake := rangertest.New(t)
+	fake.Publish(assignTo(1, strings.TrimPrefix(stale.URL, "http://")))
+	ck, err := routing.New(routing.Config{Config: fake.Config()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ck.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	defer ck.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := ck.Ready(ctx); err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		<-firstMisdirect
+		fake.Publish(assignTo(2, strings.TrimPrefix(fresh.URL, "http://")))
+	}()
+
+	c := &client{ck: ck, http: http.DefaultClient, wait: 5 * time.Second, writeRatio: 1}
+	st := &stats{perTask: map[string]uint64{}}
+	c.do(ctx, rand.New(rand.NewSource(1)), "user:1", st)
+
+	if st.ok != 1 || st.errs != 0 {
+		t.Fatalf("stats = %+v, want 1 ok, 0 errors", *st)
+	}
+}
+
 func TestFormatShares(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
