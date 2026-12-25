@@ -459,6 +459,8 @@ class RangeletClient:
         everything owned is released until the next stream says otherwise."""
         with self._cb_lock:
             prev = self._owned
+            if prev is None:
+                return  # nothing reported yet: the first call is still the initial one
             self._owned = []
             if not prev:
                 return

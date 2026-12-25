@@ -7,11 +7,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Fixed
-
-- `go install github.com/reliant-labs/ranger/...@<version>` works again. It
-  refused the module because `go.mod` had a `replace` directive.
-
 ### Changed
 
 - The generated code in `gen/` is part of the root module; import paths are
@@ -19,6 +14,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   holds no packages; `v0.8.0` stays as it is. If you require `gen` directly,
   upgrade with `go get github.com/reliant-labs/ranger@<this release>`, or run
   `go mod tidy` after bumping `gen`.
+
+### Fixed
+
+- Python client: `on_change`'s first call has `initial=True` again when the
+  ownership stream failed before sending anything, which is usual for a task
+  that starts beside its adapter. It arrived with `initial=False`, or not at
+  all when the task owned nothing.
+
+- `weighted-move`: a task joining soon after ranges were split could be given
+  nearly every key, most of which moved back over the following rounds. The
+  load window still held reports on the wide, pre-split ranges, which were read
+  as uniform over them. That load is now divided over the current ranges the
+  way newer reports measured it.
+
+- A first migration on Postgres 14 or older no longer fails because `PUBLIC`
+  may create in schema `public`. The check concerns the `forge_dash` role the
+  migrator creates `NOLOGIN` and Ranger grants nothing, so it is now a warning,
+  with what to type, while that role cannot log in; it still fails the run once
+  the role can.
+
+- `go install github.com/reliant-labs/ranger/...@<version>` works again. It
+  refused the module because `go.mod` had a `replace` directive.
+
+### Documentation
+
+- The `uniform` balancer never rebalances: a task that joins after a job's
+  first assignment gets nothing until another leaves. Said where the balancer
+  is chosen (`JobSpec.balancer`, the `RangerJob` CRD, the concepts guide),
+  which no longer suggests it for load that cannot be measured.
 
 ## [0.8.0] - 2026-12-17
 

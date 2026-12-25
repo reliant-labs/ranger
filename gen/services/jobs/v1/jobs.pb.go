@@ -148,6 +148,12 @@ type JobSpec struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Rebalancing algorithm by registered name: "weighted-move" (default) or
 	// "uniform", or any balancer compiled into the server.
+	//
+	// "uniform" never rebalances: it splits the key space into equal ranges at
+	// the job's first assignment and afterwards only moves the ranges of tasks
+	// that leave. A task that joins later gets nothing until another one
+	// leaves, so adding tasks adds no capacity. Use "weighted-move" for a job
+	// that scales, with load_source "none" if its load cannot be measured.
 	Balancer string `protobuf:"bytes,1,opt,name=balancer,proto3" json:"balancer,omitempty"`
 	// Free-form parameters for the balancer, e.g. {"move_churn": 0.09}.
 	BalancerParams *structpb.Struct `protobuf:"bytes,2,opt,name=balancer_params,json=balancerParams,proto3" json:"balancer_params,omitempty"`
