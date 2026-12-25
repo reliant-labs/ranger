@@ -253,8 +253,12 @@ func (s *Server) Stop() {
 		return
 	}
 	s.KillStreams()
-	hs.CloseClientConnections()
-	hs.Close()
+	// http.Server.Close stops accepting and then closes every connection.
+	// hs.CloseClientConnections closes only those open so far, and hs.Close
+	// then waits for any request a later one carries, such as a watch that a
+	// client has just redialed.
+	_ = hs.Config.Close()
+	hs.Close() // waits for the handlers to return
 }
 
 // Restart brings a Stopped server back on its original address. It fails

@@ -33,6 +33,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `rangertest`: `Server.Stop` (and so `Close`) could block while a client was
+  redialing: a watch the server accepted after `Stop` had closed the open
+  connections kept it waiting until the client gave up.
+
 - Python client: `on_change`'s first call has `initial=True` again when the
   ownership stream failed before sending anything, which is usual for a task
   that starts beside its adapter. It arrived with `initial=False`, or not at
