@@ -2,6 +2,7 @@ package rangertest
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"sync"
 	"testing"
@@ -9,6 +10,8 @@ import (
 
 	connect "connectrpc.com/connect/v2"
 	"connectrpc.com/connect/v2/connecthttp"
+
+	"github.com/reliant-labs/forge/pkg/testkit"
 
 	assignmentsv1 "github.com/reliant-labs/ranger/gen/services/assignments/v1"
 	"github.com/reliant-labs/ranger/gen/services/assignments/v1/assignmentsv1connect"
@@ -47,11 +50,7 @@ func TestStopWhileClientsRedial(t *testing.T) {
 			s.Stop()
 			close(stopped)
 		})
-		select {
-		case <-stopped:
-		case <-time.After(3 * time.Second):
-			t.Fatalf("Stop %d is still blocked after 3s", i+1)
-		}
+		testkit.Receive(t, fmt.Sprintf("the return of Stop %d", i+1), stopped)
 		if err := s.Restart(); err != nil {
 			t.Fatal(err)
 		}
