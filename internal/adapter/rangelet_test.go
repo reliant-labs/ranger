@@ -24,7 +24,7 @@ var (
 )
 
 // started returns a rangelet-mode harness whose task "a" has started and
-// holds the low half at generation 2.
+// holds the low half at generation 2, which the router has too.
 func started(t *testing.T, o harnessOpts) *harness {
 	t.Helper()
 	h := newHarness(t, o)
@@ -39,6 +39,10 @@ func started(t *testing.T, o harnessOpts) *harness {
 	wctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	if _, err := h.rangelet.GetStatus(wctx, &adapterv1.RangeletServiceGetStatusRequest{WaitReady: true}); err != nil {
+		t.Fatal(err)
+	}
+	// The router follows the assignment on a watch of its own.
+	if _, err := h.router.GetStatus(wctx, &adapterv1.RouterServiceGetStatusRequest{WaitReady: true}); err != nil {
 		t.Fatal(err)
 	}
 	return h
