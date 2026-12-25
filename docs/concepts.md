@@ -469,6 +469,9 @@ look hot on the wrong task.
 Load is reported against range boundaries of the generation the task measured
 under, and the control plane re-projects it onto the current ranges (uniform
 density inside a reported range; unreported keys assume the mean density).
+After a split the window still holds reports on the old, wider range; where
+newer reports have measured its parts, `weighted-move` divides the old load the
+way they did instead of by width.
 
 The balancer sees load **over a window**, not one heartbeat. Every heartbeat's
 report is kept (pruned after `ranger.load_report_max_age`, 5m by default), and
