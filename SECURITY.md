@@ -71,16 +71,37 @@ it routes (`ranger extproc`, `routing.Config.ReportLoad`); a server process that
 `dataplane` key scoped to that job; `admin` keys belong to operators and
 automation that manage jobs.
 
-**Admin keys are minted only with database access.** `APIKeysService`
+**Admin keys are never minted through the API.** `APIKeysService`
 (`CreateAPIKey`, `ListAPIKeys`, `RevokeAPIKey`) lets an admin mint
 `dataplane`, `routing` and `proxy` keys over the API and refuses the `admin`
 role, so an admin credential cannot create another: revoking a leaked admin
-key (`ranger apikey revoke`) ends its holder's admin access, and `ranger
-apikey create --role admin`, which needs `DATABASE_URL`, stays the only way
-to make one. Every key records who minted it (`created_by`: `cli`, or
+key (`ranger apikey revoke`) ends its holder's admin access. There are two
+ways to make one: `ranger apikey create --role admin`, which needs
+`DATABASE_URL`, and the server's bootstrap admin key below. Every key records
+who minted it (`created_by`: `cli`, `bootstrap`, or
 `apikey:<name>/<prefix>` / `jwt:<subject>` for the API), shown by `ranger
 apikey list` and `ListAPIKeys`, so after a credential leaks everything it
 minted can be found and revoked.
+
+### The bootstrap admin key
+
+With `RANGER_BOOTSTRAP_ADMIN_KEY` set (the chart's `bootstrapAdminKey`), the
+server registers that key as an admin key when it starts.
+
+- **Whoever can write that variable, or the Secret it comes from, becomes a
+  Ranger admin at the next server restart**, without ever reading
+  `DATABASE_URL`. Restrict writes to that Secret, and to the server's
+  Deployment, as you would the database credential. Whoever can read it is an
+  admin already.
+- **The server only adds.** It never changes a stored key, so a restart does
+  not un-revoke one, and it refuses to start on a key stored with another role.
+- **Removing the setting or the Secret revokes nothing.** To rotate: put a new
+  key in the Secret, restart the server (and the operator, if it reads the same
+  Secret), then `ranger apikey revoke` the old prefix.
+- The key must come from `ranger apikey generate`. Malformed, repeated and
+  sequential values are refused; that catches typing mistakes, not every weak
+  value.
+- Only the lookup prefix is ever logged.
 
 ### What a key cannot protect against
 

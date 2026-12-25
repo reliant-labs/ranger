@@ -8,7 +8,15 @@
 # `GOTOOLCHAIN=auto` means the in-image toolchain will auto-download and use
 # a newer Go toolchain at build time if `go.mod` requires one. This keeps the
 # builder base stable while the effective compiler tracks `go.mod`.
-FROM golang:1.27-alpine AS builder
+# The builder runs on the machine doing the build and cross-compiles for the
+# image's platform (GOOS/GOARCH below), so an arm64 image built on an amd64
+# runner, or the reverse, does not run the Go toolchain under emulation.
+# CGO_ENABLED=0 makes the cross-compile exact.
+FROM --platform=$BUILDPLATFORM golang:1.27-alpine AS builder
+
+# Set by BuildKit from `--platform`, e.g. linux and arm64.
+ARG TARGETOS
+ARG TARGETARCH
 
 # Let Go's toolchain manager fetch a newer toolchain when go.mod requires it.
 # (This is the default on Go 1.21+, but we set it explicitly for clarity and
@@ -25,6 +33,9 @@ RUN apk add --no-cache git
 ARG FORGE_VERSION=dev
 ARG FORGE_COMMIT=none
 ARG FORGE_DATE=unknown
+# The package that declares version, commit and date. The linker ignores a -X
+# naming a variable that does not exist, so the image would just say "dev".
+ARG VERSION_PKG=github.com/reliant-labs/ranger/cmd/ranger/cmd
 
 WORKDIR /app
 
@@ -35,12 +46,11 @@ WORKDIR /app
 # made the image depend on the builder's disk: a clean CI checkout failed on
 # the COPY because the file does not exist, and a dev machine failed on `go
 # mod download` because the host path does not exist inside the container.
-# go.mod already resolves gen/ through its `replace … => ./gen`, so workspace
+# gen/ is part of this module, so workspace
 # mode buys the image nothing. GOWORK=off makes that true for every RUN below.
 ENV GOWORK=off
 
 COPY go.mod go.sum ./
-COPY gen/go.mod gen/go.sum ./gen/
 
 RUN go mod download
 
@@ -63,7 +73,7 @@ COPY . .
 ARG FORGE_PGO_RANGER=auto
 RUN --mount=type=cache,target=/root/.cache/go-build \
     --mount=type=cache,target=/go/pkg \
-    CGO_ENABLED=0 go build -pgo=${FORGE_PGO_RANGER} -trimpath -buildvcs=true -ldflags="-s -w -X main.version=${FORGE_VERSION} -X main.commit=${FORGE_COMMIT} -X main.date=${FORGE_DATE}" -o /app/bin/ranger ./cmd/ranger
+    CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -pgo=${FORGE_PGO_RANGER} -trimpath -buildvcs=true -ldflags="-s -w -X ${VERSION_PKG}.version=${FORGE_VERSION} -X ${VERSION_PKG}.commit=${FORGE_COMMIT} -X ${VERSION_PKG}.date=${FORGE_DATE}" -o /app/bin/ranger ./cmd/ranger
 
 # ── Debug builder (only used by the `debug` stage) ──
 # Split out so the default production build doesn't pay the debug-build
@@ -80,12 +90,13 @@ FROM builder AS debug-builder
 ARG FORGE_PGO_RANGER=auto
 RUN --mount=type=cache,target=/root/.cache/go-build \
     --mount=type=cache,target=/go/pkg \
-    CGO_ENABLED=0 go build -pgo=${FORGE_PGO_RANGER} -trimpath -buildvcs=true -gcflags="all=-N -l" -o /app/bin/ranger-debug ./cmd/ranger
+    CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -pgo=${FORGE_PGO_RANGER} -trimpath -buildvcs=true -gcflags="all=-N -l" -o /app/bin/ranger-debug ./cmd/ranger
 
 # Install Delve
 RUN --mount=type=cache,target=/root/.cache/go-build \
     --mount=type=cache,target=/go/pkg \
-    go install github.com/go-delve/delve/cmd/dlv@latest
+    GOOS=${TARGETOS} GOARCH=${TARGETARCH} go install github.com/go-delve/delve/cmd/dlv@latest && \
+    if [ -f "/go/bin/${TARGETOS}_${TARGETARCH}/dlv" ]; then mv "/go/bin/${TARGETOS}_${TARGETARCH}/dlv" /go/bin/dlv; fi
 
 # ── Dev stage (hot-reload with Air) ──
 FROM golang:1.27-alpine AS dev
@@ -141,7 +152,7 @@ ARG FORGE_COVERPKG=
 ARG FORGE_PGO_RANGER=auto
 RUN --mount=type=cache,target=/root/.cache/go-build \
     --mount=type=cache,target=/go/pkg \
-    CGO_ENABLED=0 go build -cover -covermode=atomic ${FORGE_COVERPKG:+-coverpkg=${FORGE_COVERPKG}} -pgo=${FORGE_PGO_RANGER} -trimpath -buildvcs=true -ldflags="-s -w -X main.version=${FORGE_VERSION} -X main.commit=${FORGE_COMMIT} -X main.date=${FORGE_DATE}" -o /app/cover/ranger ./cmd/ranger
+    CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -cover -covermode=atomic ${FORGE_COVERPKG:+-coverpkg=${FORGE_COVERPKG}} -pgo=${FORGE_PGO_RANGER} -trimpath -buildvcs=true -ldflags="-s -w -X ${VERSION_PKG}.version=${FORGE_VERSION} -X ${VERSION_PKG}.commit=${FORGE_COMMIT} -X ${VERSION_PKG}.date=${FORGE_DATE}" -o /app/cover/ranger ./cmd/ranger
 
 # ── Cover stage (use with: docker build --target cover) ──
 # The production image with instrumented binaries. Go writes a binary's

@@ -17,11 +17,8 @@
 # the same PR.
 version: 2
 updates:
-  # The generated protobuf module lives under /gen with its own go.mod.
   - package-ecosystem: gomod
-    directories:
-      - /
-      - /gen
+    directory: /
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
@@ -83,9 +80,9 @@ updates:
       - dependency-name: github.com/reliant-labs/forge
       # google.golang.org/protobuf's version is also protoc-gen-go's: `forge
       # tools install` installs the plugin at the version go.mod resolves, and
-      # protoc-gen-go writes it into every gen/**/*.pb.go header. Bump by hand
-      # in both modules, then reinstall the plugin and regenerate:
-      #   go get google.golang.org/protobuf@vX && (cd gen && go get google.golang.org/protobuf@vX)
+      # protoc-gen-go writes it into every gen/**/*.pb.go header. Bump by hand,
+      # then reinstall the plugin and regenerate:
+      #   go get google.golang.org/protobuf@vX
       #   forge tools install --force && forge generate
       # (Another bump can still raise it through a shared requirement; that
       # PR needs the same regenerate.) connectrpc.com/connect drives

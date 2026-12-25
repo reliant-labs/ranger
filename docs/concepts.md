@@ -435,8 +435,13 @@ The balancer is deterministic (ties break by task ID and key order, never map
 order), which is what makes it testable in the simulator.
 
 The other built-in is `uniform`: equal-width ranges, no load input. It is the
-baseline and a safe choice if your load cannot be measured. A job with no load
-reports at all behaves like it too (load proportional to key-space width).
+baseline the simulator measures `weighted-move` against, and it **never
+rebalances**: ranges are dealt out at the job's first assignment, and afterwards
+only those of departed tasks move. **A task that joins later gets nothing until
+another one leaves**, so scaling up adds no capacity. Choose it only for a job
+whose task set does not grow. If your load cannot be measured, keep
+`weighted-move` with `load_source: "none"`: it then weighs ranges by key-space
+width and still gives a joiner ranges.
 
 Balancers are pluggable: a third-party balancer is a package that calls
 `balancer.Register` from `init` and is blank-imported into the server. To try
@@ -522,6 +527,9 @@ look hot on the wrong task.
 Load is reported against range boundaries of the generation the task measured
 under, and the control plane re-projects it onto the current ranges (uniform
 density inside a reported range; unreported keys assume the mean density).
+After a split the window still holds reports on the old, wider range; where
+newer reports have measured its parts, `weighted-move` divides the old load the
+way they did instead of by width.
 
 The balancer sees load **over a window**, not one heartbeat. Every heartbeat's
 report is kept (pruned after `ranger.load_report_max_age`, 5m by default), and

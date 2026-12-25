@@ -867,3 +867,56 @@ func TestOperatorStrategy(t *testing.T) {
 		t.Errorf("Recreate must not carry rollingUpdate parameters: %v", st)
 	}
 }
+
+// The bootstrap admin key reaches the server only as a reference to the Secret,
+// and only when one is named.
+func TestBootstrapAdminKey(t *testing.T) {
+	base := []string{"template", "t", "..", "--set", "database.existingSecret=db"}
+	render := func(args ...string) string {
+		t.Helper()
+		if _, err := exec.LookPath("helm"); err != nil {
+			t.Skip("helm is not installed")
+		}
+		out, err := exec.CommandContext(context.Background(), "helm", append(base, args...)...).CombinedOutput()
+		if err != nil {
+			return "ERROR " + string(out)
+		}
+		return string(out)
+	}
+
+	if out := render(); strings.Contains(out, "BOOTSTRAP") {
+		t.Errorf("off by default, rendered:\n%s", out)
+	}
+	// Values kept from a chart without the setting.
+	if out := render("--set", "bootstrapAdminKey=null"); strings.HasPrefix(out, "ERROR") || strings.Contains(out, "BOOTSTRAP") {
+		t.Errorf("without the map:\n%s", out)
+	}
+
+	var env []any
+	for _, d := range docs(t, []byte(render("--set", "bootstrapAdminKey.existingSecret=boot", "--set", "bootstrapAdminKey.secretKey=admin")), "Deployment") {
+		spec := d["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)
+		env = spec["containers"].([]any)[0].(map[string]any)["env"].([]any)
+	}
+	got := map[string]string{}
+	for _, e := range env {
+		b, err := yaml.Marshal(e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got[e.(map[string]any)["name"].(string)] = string(b)
+	}
+	for name, want := range map[string]string{
+		"RANGER_BOOTSTRAP_ADMIN_KEY":        "secretKeyRef:\n    key: admin\n    name: boot",
+		"RANGER_BOOTSTRAP_ADMIN_KEY_SOURCE": "value: Secret boot, key admin",
+	} {
+		if !strings.Contains(got[name], want) {
+			t.Errorf("%s = %q, want %q", name, got[name], want)
+		}
+	}
+
+	out := render("--set", "bootstrapAdminKey.existingSecret=boot",
+		"--set", "extraEnv[0].name=RANGER_BOOTSTRAP_ADMIN_KEY", "--set", "extraEnv[0].value=x")
+	if !strings.Contains(out, "extraEnv must not override RANGER_BOOTSTRAP_ADMIN_KEY") {
+		t.Errorf("extraEnv overrode the Secret reference:\n%s", out)
+	}
+}

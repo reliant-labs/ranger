@@ -157,7 +157,9 @@ spec:
                   type: string
                   description: >-
                     Rebalancing algorithm: weighted-move (default), uniform, or
-                    any balancer compiled into the server.
+                    any balancer compiled into the server. uniform never
+                    rebalances: a task that joins after the first assignment
+                    gets nothing until another task leaves.
                   maxLength: 253
                 balancerParams:
                   type: object

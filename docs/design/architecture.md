@@ -117,7 +117,8 @@ tokens (cannot express load-driven split/merge).
   `(previous assignment, tasks, load, params) → new assignment + stats`.
   Public so users can plug in their own. Built-ins: `weighted-move` (the
   paper's algorithm, default) and `uniform` (equal key-space split, no load —
-  a baseline and the bootstrap for a brand-new job). Selected per job by
+  a baseline and the bootstrap for a brand-new job; it only repairs after that,
+  so a task that joins later gets nothing until another leaves). Selected per job by
   name in `JobSpec.balancer`, with free-form parameters in
   `JobSpec.balancer_params`. Pure functions make every balancer testable in
   a simulator (`ranger sim`, `pkg/balancer/sim`) without a database.

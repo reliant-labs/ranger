@@ -435,8 +435,9 @@ service, admin only:
 - `CreateAPIKey(name, role, job, expires_at) → (api_key, key)`. The plaintext
   is returned once. **`admin` is refused**: an admin key can mint only scoped
   data-plane, routing and proxy keys, so revoking a leaked admin key ends its
-  holder's admin access (admin keys are minted only with database access,
-  through `ranger apikey create`). The name is at most 253 characters.
+  holder's admin access (admin keys are made only with database access,
+  through `ranger apikey create`, or given to the server as its bootstrap
+  admin key; see SECURITY.md). The name is at most 253 characters.
 - `ListAPIKeys(name_prefix, include_revoked) → api_keys`. Never secrets.
 - `RevokeAPIKey(prefix)`. Idempotent.
 
