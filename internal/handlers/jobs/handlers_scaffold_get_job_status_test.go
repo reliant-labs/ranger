@@ -479,3 +479,42 @@ func TestGetJobStatus_LeaderStatus(t *testing.T) {
 		})
 	}
 }
+
+// A first assignment held for min_tasks shows how many tasks the leader has,
+// how many it waits for and when it publishes anyway; a wait that has ended by
+// the database's clock does not.
+func TestGetJobStatus_AwaitingTasks(t *testing.T) {
+	t.Parallel()
+	read := time.Unix(1_700_000_500, 0)
+	held := &pb.AwaitingTasks{MinTasks: 3, EligibleTasks: 2, PublishBy: timestamppb.New(read.Add(20 * time.Second))}
+	for _, tc := range []struct {
+		name      string
+		outcome   string
+		publishBy time.Time
+		want      *pb.AwaitingTasks
+	}{
+		{"waiting", "awaiting_min_tasks", read.Add(20 * time.Second), held},
+		{"timeout passed", "awaiting_min_tasks", read.Add(-time.Millisecond), nil},
+		{"published since", "published", read.Add(20 * time.Second), nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			st := statusStore()
+			st.ResolveJobFunc = func(context.Context, string, string) (store.Job, error) {
+				return store.Job{ID: statusJobID, Namespace: "default", Name: "web", Spec: &pb.JobSpec{MinTasks: 3}}, nil
+			}
+			st.GetLeaseFunc = func(context.Context, string) (store.Lease, error) {
+				return store.Lease{JobID: statusJobID, Holder: "replica-a", ReadAt: read, Report: store.LeaderReportRow{
+					LastStepOutcome: tc.outcome, AwaitingPublishBy: tc.publishBy, AwaitingHave: 2,
+				}}, nil
+			}
+			resp, err := statusSvc(t, st).GetJobStatus(t.Context(), statusReq())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := resp.GetLeaderStatus().GetAwaitingTasks(); !proto.Equal(got, tc.want) {
+				t.Errorf("awaiting_tasks = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}

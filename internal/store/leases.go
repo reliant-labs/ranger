@@ -9,7 +9,8 @@ import (
 )
 
 const leaseColumns = `job_id, holder, epoch, expires_at, acquired_at, expires_at <= now(),
-	reported_at, quarantined_until, quarantine_reason, last_step_at, last_step_outcome, last_progress_at, now()`
+	reported_at, quarantined_until, quarantine_reason, last_step_at, last_step_outcome, last_progress_at,
+	awaiting_publish_by, awaiting_tasks_have, now()`
 
 // AcquireLease takes or renews the leadership lease of a job for ttl, by the
 // database's clock. The lease is taken when absent or expired (epoch + 1
@@ -48,14 +49,17 @@ func (s *service) acquireLease(ctx context.Context, jobID, holder string, ttl ti
 	// Report times are ages applied to the database's now(); a nil report
 	// stores NULLs and empty strings.
 	row := s.deps.DB.QueryRow(ctx, `INSERT INTO job_leases AS l (job_id, holder, epoch, expires_at, acquired_at,
-			reported_at, quarantined_until, quarantine_reason, last_step_at, last_step_outcome, last_progress_at)
+			reported_at, quarantined_until, quarantine_reason, last_step_at, last_step_outcome, last_progress_at,
+			awaiting_publish_by, awaiting_tasks_have)
 		VALUES ($1, $2, 1, now() + make_interval(secs => $3::float8), now(),
 			CASE WHEN $4::bool THEN now() END,
 			CASE WHEN $4::bool AND $5::float8 > 0 THEN now() + make_interval(secs => $5::float8) END,
 			$6::text,
 			CASE WHEN $4::bool AND $7::text <> '' THEN now() - make_interval(secs => $8::float8) END,
 			$7::text,
-			CASE WHEN $4::bool THEN now() - make_interval(secs => $9::float8) END)
+			CASE WHEN $4::bool THEN now() - make_interval(secs => $9::float8) END,
+			CASE WHEN $4::bool AND $10::float8 > 0 THEN now() + make_interval(secs => $10::float8) END,
+			$11::integer)
 		ON CONFLICT (job_id) DO UPDATE SET
 			holder = EXCLUDED.holder,
 			epoch = CASE WHEN l.holder = EXCLUDED.holder THEN l.epoch ELSE l.epoch + 1 END,
@@ -66,10 +70,13 @@ func (s *service) acquireLease(ctx context.Context, jobID, holder string, ttl ti
 			quarantine_reason = EXCLUDED.quarantine_reason,
 			last_step_at = EXCLUDED.last_step_at,
 			last_step_outcome = EXCLUDED.last_step_outcome,
-			last_progress_at = EXCLUDED.last_progress_at
+			last_progress_at = EXCLUDED.last_progress_at,
+			awaiting_publish_by = EXCLUDED.awaiting_publish_by,
+			awaiting_tasks_have = EXCLUDED.awaiting_tasks_have
 		WHERE l.holder = EXCLUDED.holder OR l.expires_at <= now()
 		RETURNING `+leaseColumns, jobID, holder, ttl.Seconds(), rep != nil,
-		max(r.QuarantineLeft, 0).Seconds(), r.QuarantineReason, r.StepOutcome, max(r.StepAge, 0).Seconds(), max(r.ProgressAge, 0).Seconds())
+		max(r.QuarantineLeft, 0).Seconds(), r.QuarantineReason, r.StepOutcome, max(r.StepAge, 0).Seconds(), max(r.ProgressAge, 0).Seconds(),
+		max(r.AwaitingLeft, 0).Seconds(), r.AwaitingHave)
 	lease, err := scanLease(row)
 	switch {
 	case err == nil:
@@ -144,16 +151,18 @@ func (s *service) GetLease(ctx context.Context, jobID string) (Lease, error) {
 
 func scanLease(r rowScanner) (Lease, error) {
 	var (
-		l                             Lease
-		ep                            int64
-		reported, until, step, progAt sql.NullTime
+		l                                        Lease
+		ep                                       int64
+		reported, until, step, progAt, publishBy sql.NullTime
 	)
 	if err := r.Scan(&l.JobID, &l.Holder, &ep, &l.ExpiresAt, &l.AcquiredAt, &l.Expired,
-		&reported, &until, &l.Report.QuarantineReason, &step, &l.Report.LastStepOutcome, &progAt, &l.ReadAt); err != nil {
+		&reported, &until, &l.Report.QuarantineReason, &step, &l.Report.LastStepOutcome, &progAt,
+		&publishBy, &l.Report.AwaitingHave, &l.ReadAt); err != nil {
 		return Lease{}, err
 	}
 	l.Epoch = uint64(ep)
 	l.Report.ReportedAt, l.Report.QuarantinedUntil = reported.Time, until.Time
 	l.Report.LastStepAt, l.Report.LastProgressAt = step.Time, progAt.Time
+	l.Report.AwaitingPublishBy = publishBy.Time
 	return l, nil
 }

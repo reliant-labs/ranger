@@ -3045,6 +3045,21 @@
         },
         "Audience": "user",
         "Schemas": {
+          "services.jobs.v1.AwaitingTasks": [
+            {
+              "name": "min_tasks",
+              "kind": "uint32"
+            },
+            {
+              "name": "eligible_tasks",
+              "kind": "uint32"
+            },
+            {
+              "name": "publish_by",
+              "kind": "message",
+              "type_name": "google.protobuf.Timestamp"
+            }
+          ],
           "services.jobs.v1.CreateJobRequest": [
             {
               "name": "namespace",
@@ -3265,6 +3280,15 @@
               "name": "lease_duration",
               "kind": "message",
               "type_name": "google.protobuf.Duration"
+            },
+            {
+              "name": "min_tasks",
+              "kind": "uint32"
+            },
+            {
+              "name": "min_tasks_timeout",
+              "kind": "message",
+              "type_name": "google.protobuf.Duration"
             }
           ],
           "services.jobs.v1.LeaderStatus": [
@@ -3304,6 +3328,11 @@
               "name": "last_progress_at",
               "kind": "message",
               "type_name": "google.protobuf.Timestamp"
+            },
+            {
+              "name": "awaiting_tasks",
+              "kind": "message",
+              "type_name": "services.jobs.v1.AwaitingTasks"
             }
           ],
           "services.jobs.v1.ListJobsRequest": [
@@ -3459,6 +3488,7 @@
           ]
         },
         "SchemaFiles": {
+          "services.jobs.v1.AwaitingTasks": "services/jobs/v1/jobs.proto",
           "services.jobs.v1.CreateJobRequest": "services/jobs/v1/jobs.proto",
           "services.jobs.v1.CreateJobResponse": "services/jobs/v1/jobs.proto",
           "services.jobs.v1.DeleteJobRequest": "services/jobs/v1/jobs.proto",

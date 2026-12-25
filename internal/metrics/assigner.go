@@ -61,6 +61,7 @@ const (
 	StepStoreError   = "store_error"
 	StepMembership   = "membership_source"
 	StepNoEligible   = "no_eligible_tasks"
+	StepAwaitingMin  = "awaiting_min_tasks"
 	StepLoadSource   = "load_source_error"
 	StepBalancer     = "balancer_error"
 	StepQuarantined  = "quarantined"
@@ -76,12 +77,12 @@ const (
 
 // StepProgress reports whether a step that ended with outcome made progress.
 func StepProgress(outcome string) bool {
-	return outcome == StepPublished || outcome == StepUnchanged || outcome == StepNoEligible
+	return outcome == StepPublished || outcome == StepUnchanged || outcome == StepNoEligible || outcome == StepAwaitingMin
 }
 
 // StepSkipReasons is every outcome that is not a decision.
 var StepSkipReasons = []string{
-	StepInvalidSpec, StepStoreError, StepMembership, StepNoEligible, StepLoadSource, StepBalancer,
+	StepInvalidSpec, StepStoreError, StepMembership, StepNoEligible, StepAwaitingMin, StepLoadSource, StepBalancer,
 	StepQuarantined, StepHandoff, StepDeferred, StepRejected, StepPublishError, StepStale, StepConflict,
 	StepFenced, StepDeadline,
 }
@@ -93,6 +94,13 @@ var (
 		Description: "LEASED jobs: times this replica's leader entered or restarted its quarantine (no promotion and no drop for one lease_duration), by why: takeover (it took the job's lease), regression (the store's history fell behind), start_over (the republish after a regression committed) or tombstone (a deleted job of the same name may still have leases out). A steady rise of takeover means leadership keeps changing: see ranger_assigner_lease_losses.",
 		Attributes:  []metrics.Attribute{jobAttr, {Key: "reason", Values: []string{QuarantineTakeover, QuarantineRegression, QuarantineStartOver, QuarantineTombstone}}},
 		Since:       "v0.8.0",
+	})
+	minTasksTimeouts = metrics.Default().Int64Counter(metrics.Spec{
+		Name:        "ranger_assigner_min_tasks_timeouts",
+		Unit:        "{assignment}",
+		Description: "Waits for min_tasks that ran out, so a job's first assignment went ahead with fewer tasks: the application started fewer tasks than it declares, or slower than it allows for.",
+		Attributes:  []metrics.Attribute{jobAttr},
+		Since:       "v0.9.0",
 	})
 	leaseLosses = metrics.Default().Int64Counter(metrics.Spec{
 		Name:        "ranger_assigner_lease_losses",
@@ -356,4 +364,9 @@ func RecordLeaseRenewal(ctx context.Context, seconds float64, err error) {
 		outcome = "failed"
 	}
 	leaseRenewalDuration.Record(ctx, seconds, metric.WithAttributes(attribute.String("outcome", outcome)))
+}
+
+// RecordMinTasksTimeout counts a wait for the job's min_tasks that ran out.
+func RecordMinTasksTimeout(ctx context.Context, job string) {
+	minTasksTimeouts.Add(ctx, 1, metric.WithAttributes(attribute.String("job", job)))
 }

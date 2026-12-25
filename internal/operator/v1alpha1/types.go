@@ -168,6 +168,15 @@ type RangerJobSpec struct {
 	LeaseDuration string `json:"leaseDuration,omitempty"`
 	HistoryLimit  *int32 `json:"historyLimit,omitempty"`
 
+	// MinTasks holds the job's first assignment until this many tasks are
+	// eligible, for at most MinTasksTimeout (default 30s, at most 10m). Unset
+	// or 0 publishes as soon as there is one; a job that already has an
+	// assignment is never held. With membershipSource kubernetes, Pods that
+	// only turn Ready once they own ranges never reach the count, so the
+	// first assignment waits out the whole timeout.
+	MinTasks        *int32 `json:"minTasks,omitempty"`
+	MinTasksTimeout string `json:"minTasksTimeout,omitempty"`
+
 	// DeletionPolicy is Delete (default) or Retain.
 	DeletionPolicy DeletionPolicy `json:"deletionPolicy,omitempty"`
 	// Credentials are the keys to mint and the Secrets to write them to.

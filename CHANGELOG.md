@@ -23,6 +23,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   restart.** New metric `ranger_bootstrap_admin_key_unusable` counts starts
   whose key is revoked or expired.
 
+- **`min_tasks` and `min_tasks_timeout`** (`JobSpec` fields 15 and 16;
+  `spec.minTasks` and `spec.minTasksTimeout` on a `RangerJob`): hold a job's
+  first assignment until that many tasks are eligible, so that tasks starting
+  a moment apart share it. Off by default. The wait is at most
+  `min_tasks_timeout` (default 30s, at most 10m) and never applies to a job
+  that already has an assignment. `GetJobStatus` shows it as
+  `leader_status.awaiting_tasks`, and
+  `ranger_assigner_min_tasks_timeouts{job}` counts the waits that ran out.
+  Upgrade: a database migration adds two columns to `job_leases`, and the
+  `RangerJob` CRD gains the two fields (`helm upgrade` does not update CRDs:
+  apply `charts/ranger/crds` first). **Do not set `min_tasks` until every
+  server runs this release.** Rolling back to v0.8.0 needs nothing unless a job
+  set it; then unset it first, at its `RangerJob` if it has one. See
+  [the first assignment](docs/concepts.md#the-first-assignment).
+
 ### Changed
 
 - The generated code in `gen/` is part of the root module; import paths are

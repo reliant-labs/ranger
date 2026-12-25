@@ -270,6 +270,10 @@ func (r *runner) stepEventual(ctx context.Context, log *slog.Logger, job store.J
 		return nil
 	}
 
+	if r.awaitMinTasks(ctx, log, st, eligible) {
+		return nil // lastFP stays behind, so the check at the deadline balances
+	}
+
 	p := decide(r.prev, eligible, trig)
 	load, err := r.measure(ctx, job, st, live, p)
 	if err != nil {

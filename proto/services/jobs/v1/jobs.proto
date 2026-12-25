@@ -150,6 +150,21 @@ message JobSpec {
   // stores the resolved default): shortening it would let grants already
   // handed out outlive what the control plane assumes.
   google.protobuf.Duration lease_duration = 14;
+  // Hold the job's FIRST assignment until this many tasks are eligible, so
+  // that tasks starting together share it instead of the first one getting
+  // every range and the others filling in over later rebalances. 0 (the
+  // default) publishes as soon as there is one. It never affects a job that
+  // already has an assignment: losing tasks later stalls nothing.
+  //
+  // With membership_source "kubernetes", an application whose Pods only turn
+  // Ready once they own ranges never reaches the count, so its first
+  // assignment waits out the whole timeout.
+  uint32 min_tasks = 15;
+  // How long min_tasks is waited for, counted from when the job's leader first
+  // sees an eligible task; then the first assignment is published over
+  // whoever is there. Tasks leaving or restarting do not restart it, a new
+  // leader does. Default 30s, at most 10m. Needs min_tasks.
+  google.protobuf.Duration min_tasks_timeout = 16;
 }
 
 message GetJobStatusRequest {
@@ -208,6 +223,20 @@ message LeaderStatus {
   // max(1m, 3 x membership_poll_interval, and for a LEASED job 3 x its
   // lease gap).
   google.protobuf.Timestamp last_progress_at = 8;
+  // Set while the job's first assignment waits for spec.min_tasks.
+  AwaitingTasks awaiting_tasks = 9;
+}
+
+// AwaitingTasks is a first assignment being held for spec.min_tasks, as of the
+// leader's last report.
+message AwaitingTasks {
+  // The count waited for: spec.min_tasks.
+  uint32 min_tasks = 1;
+  // How many tasks were eligible.
+  uint32 eligible_tasks = 2;
+  // When the leader publishes over whoever is eligible, if the count is not
+  // reached first.
+  google.protobuf.Timestamp publish_by = 3;
 }
 
 // TaskStatus is one task as the control plane sees it.
