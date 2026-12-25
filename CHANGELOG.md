@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `rangertest`: `Server.Stop` (and so `Close`) could block while a client was
+  redialing: a watch the server accepted after `Stop` had closed the open
+  connections kept it waiting until the client gave up.
+
 ## [0.9.0] - 2026-12-25
 
 **Before you upgrade:** apply `charts/ranger/crds` by hand (`helm upgrade`

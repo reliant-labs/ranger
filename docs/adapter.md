@@ -186,6 +186,12 @@ Taking the handle answers "do I own this key?" and starts the continuity
 check at once, so a request costs two local calls. A separate `owns()` first
 would add a third and decide nothing more.
 
+`rl.wait_ready()` waits for the task's assignment, not the router's. The
+adapter follows each on its own stream, so just after a job's first assignment
+`rl.router.route()` can still raise `AdapterUnavailableError` ("no assignment
+yet"). Call `rl.router.wait_ready()` as well before relying on it; `/readyz`
+already checks both.
+
 **Every ownership answer can be stale by the time you act on it.** `Owns`,
 `AcquireHandle` and `CheckHandle` describe the moment the adapter answered.
 The key can move away after that, and in a LEASED job the lease can lapse in
