@@ -83,8 +83,13 @@ type runner struct {
 	// deferPublish.
 	lastPublish time.Time
 	// recheckIn asks the loop for a membership check after that long: a
-	// publish was deferred and must be retried.
+	// publish was deferred and must be retried, or a first assignment held
+	// for min_tasks falls due.
 	recheckIn time.Duration
+	// awaitSince is when the wait for min_tasks began (zero: it has not);
+	// awaitTimedOut that it ran out and was counted.
+	awaitSince    time.Time
+	awaitTimedOut bool
 	// lastFP is the membership fingerprint the last balance ran on; a
 	// membership check with an unchanged fingerprint does nothing.
 	lastFP string
@@ -491,11 +496,13 @@ func (r *runner) loop(ctx context.Context) stopReason {
 }
 
 // forgetForTakeover drops what this runner remembers about the job before
-// another replica led it: the previous assignment and fingerprint, and a
-// kubernetes job's guard baseline (reseeded from the rows the other leader
-// left, at the next sync).
+// another replica led it: the previous assignment and fingerprint, a wait for
+// min_tasks (this is a new leadership, with its own clock), and a kubernetes
+// job's guard baseline (reseeded from the rows the other leader left, at the
+// next sync).
 func (r *runner) forgetForTakeover() {
 	r.prevLoaded, r.lastFP = false, ""
+	r.awaitSince, r.awaitTimedOut = time.Time{}, false
 	if r.kube != nil {
 		r.kube.seeded, r.kube.written = false, ""
 	}

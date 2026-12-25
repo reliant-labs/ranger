@@ -140,6 +140,8 @@ stuck. These signals tell the two apart ([design](design/leader-visibility.md)):
     or found nothing to change).
   - `quarantined_until` and `quarantine_reason` are set while a LEASED
     leader is quarantined.
+  - `awaiting_tasks` is set while a new job's first assignment waits for
+    [`min_tasks`](concepts.md#the-first-assignment).
   - `reported_at` is the leader's last renewal. Renewals run every third of
     `ranger.lease_ttl`, so older than that means renewals are slow or
     failing.
@@ -173,6 +175,10 @@ again` when it turns back.
     log.
   - `no_eligible_tasks`: no live task to assign. This counts as progress for
     the stall signal, since there is nothing to do.
+  - `awaiting_min_tasks`: the first assignment is held for
+    [`min_tasks`](concepts.md#the-first-assignment). This counts as progress
+    for the stall signal. `ranger_assigner_min_tasks_timeouts{job}` counts the
+    waits that ran out: check why the job started fewer tasks than `min_tasks`.
 
   A leader whose load-driven rebalances keep failing still decides its
   membership checks, so it is not stalled. A steady rate of

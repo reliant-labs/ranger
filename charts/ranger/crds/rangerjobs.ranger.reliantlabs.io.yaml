@@ -119,6 +119,10 @@ spec:
                     !has(self.leaseDuration) ||
                     (has(self.consistency) && self.consistency == 'LEASED')
                   message: leaseDuration needs consistency LEASED
+                - rule: >-
+                    !has(self.minTasksTimeout) ||
+                    (has(self.minTasks) && self.minTasks > 0)
+                  message: minTasksTimeout needs minTasks
               properties:
                 operatorInstance:
                   type: string
@@ -193,6 +197,27 @@ spec:
                   x-kubernetes-validations:
                     - rule: duration(self) > duration('0s')
                       message: must be a positive duration such as 15s
+                minTasks:
+                  type: integer
+                  format: int32
+                  description: >-
+                    Hold the job's first assignment until this many tasks are
+                    eligible, so tasks starting together share it. 0 (default)
+                    publishes as soon as there is one. A job that already has
+                    an assignment is never held. With membershipSource
+                    kubernetes, Pods that only turn Ready once they own ranges
+                    never reach the count, so the first assignment waits out
+                    the whole minTasksTimeout.
+                  minimum: 0
+                minTasksTimeout:
+                  type: string
+                  description: >-
+                    How long minTasks is waited for, from the first eligible
+                    task; then the first assignment is published over whoever
+                    is there. Default 30s, at most 10m.
+                  x-kubernetes-validations:
+                    - rule: duration(self) > duration('0s') && duration(self) <= duration('10m')
+                      message: must be a duration above 0s and at most 10m, such as 30s
                 membershipSource:
                   type: string
                   description: >-

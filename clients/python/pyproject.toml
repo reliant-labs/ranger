@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ranger-adapter"
-version = "0.8.0"
+version = "0.9.0"
 description = "Thin Python client for Ranger's language-neutral adapter (`ranger adapter`): key routing and ownership over a local gRPC socket."
 readme = "README.md"
 license = { text = "Apache-2.0" }

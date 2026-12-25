@@ -121,6 +121,8 @@ The spec mirrors `JobSpec` field by field, with Kubernetes conventions
 | `consistency`             | `consistency`              | `EVENTUAL` or `LEASED`. Immutable.                                                                                                                |
 | `leaseDuration`           | `lease_duration`           | Duration. Immutable.                                                                                                                              |
 | `historyLimit`            | `history_limit`            |                                                                                                                                                   |
+| `minTasks`                | `min_tasks`                | 0 or more. Holds only the job's first assignment.                                                                                                 |
+| `minTasksTimeout`         | `min_tasks_timeout`        | Duration, at most `10m`. Needs `minTasks`.                                                                                                        |
 | `deletionPolicy`          | —                          | `Delete` (default) or `Retain` (Decision 4).                                                                                                      |
 | `credentials`             | —                          | Up to 8 of `{role: dataplane\|routing\|proxy, secretName}`, unique by `secretName` (Decision 5).                                                  |
 | `credentialRotationGrace` | —                          | Duration, default `0s`: how long a replaced key stays valid (Decision 5).                                                                         |

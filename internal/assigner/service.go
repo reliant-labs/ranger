@@ -131,6 +131,8 @@ type resumeState struct {
 	highWater      uint64
 	prevGeneration uint64
 	prevPublishID  string
+	// awaitSince is when its wait for min_tasks began (zero: it had not).
+	awaitSince time.Time
 }
 
 // knobs are the resolved server-wide timings.

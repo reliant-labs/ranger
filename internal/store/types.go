@@ -293,6 +293,10 @@ type LeaderReport struct {
 	// ProgressAge is how long ago the leader last decided (published, or
 	// found nothing to change); from when it took the job before its first.
 	ProgressAge time.Duration
+	// AwaitingLeft is how much longer the leader holds the first assignment
+	// for min_tasks (0: it does not); AwaitingHave how many tasks it has.
+	AwaitingLeft time.Duration
+	AwaitingHave int
 }
 
 // LeaderReportRow is a stored LeaderReport. A zero time is NULL.
@@ -303,6 +307,10 @@ type LeaderReportRow struct {
 	LastStepAt       time.Time
 	LastStepOutcome  string
 	LastProgressAt   time.Time
+	// AwaitingPublishBy and AwaitingHave describe a first assignment held for
+	// min_tasks; meaningful while LastStepOutcome is awaiting_min_tasks.
+	AwaitingPublishBy time.Time
+	AwaitingHave      int
 }
 
 // Role is what an API key may do.

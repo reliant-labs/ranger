@@ -15,6 +15,7 @@ import (
 	"github.com/reliant-labs/ranger/internal/handlers/access"
 	"github.com/reliant-labs/ranger/internal/jobspec"
 	"github.com/reliant-labs/ranger/internal/loadsource"
+	"github.com/reliant-labs/ranger/internal/metrics"
 	"github.com/reliant-labs/ranger/internal/store"
 	"github.com/reliant-labs/ranger/pkg/keyspace"
 )
@@ -48,7 +49,7 @@ func (s *Service) GetJobStatus(
 	case err == nil:
 		if !lease.Expired {
 			resp.Leader = lease.Holder
-			resp.LeaderStatus = leaderStatus(lease)
+			resp.LeaderStatus = leaderStatus(lease, settings.MinTasks)
 		}
 	case !errors.Is(err, store.ErrNotFound):
 		return nil, svcerr.Wrap(err)
@@ -110,9 +111,10 @@ func (s *Service) GetJobStatus(
 }
 
 // leaderStatus is what a live lease's holder last reported about its loop.
-// A quarantine that has ended by the database's clock (the report is up to a
-// third of the lease TTL old) is not shown.
-func leaderStatus(l store.Lease) *pb.LeaderStatus {
+// A quarantine or a wait for minTasks (spec.min_tasks) that has ended by the
+// database's clock (the report is up to a third of the lease TTL old) is not
+// shown.
+func leaderStatus(l store.Lease, minTasks int) *pb.LeaderStatus {
 	rep := l.Report
 	out := &pb.LeaderStatus{
 		LeadingSince:    timestamppb.New(l.AcquiredAt),
@@ -124,6 +126,13 @@ func leaderStatus(l store.Lease) *pb.LeaderStatus {
 	}
 	if !rep.QuarantinedUntil.IsZero() && rep.QuarantinedUntil.After(l.ReadAt) {
 		out.QuarantinedUntil, out.QuarantineReason = timestamppb.New(rep.QuarantinedUntil), rep.QuarantineReason
+	}
+	if minTasks > 0 && rep.LastStepOutcome == metrics.StepAwaitingMin && rep.AwaitingPublishBy.After(l.ReadAt) {
+		out.AwaitingTasks = &pb.AwaitingTasks{
+			MinTasks:      uint32(minTasks),
+			EligibleTasks: uint32(rep.AwaitingHave),
+			PublishBy:     timestamppb.New(rep.AwaitingPublishBy),
+		}
 	}
 	return out
 }

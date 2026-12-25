@@ -152,6 +152,58 @@ replaced by the first heartbeats or age out. The design and its rejected
 alternatives are in
 [`design/kubernetes-membership.md`](design/kubernetes-membership.md).
 
+## The first assignment
+
+A job's first assignment is published as soon as it has one eligible task, so
+tasks that start a moment apart do not all share it: the first takes every
+range and the others get theirs from later rebalances, which move little at a
+time. `min_tasks` holds the first assignment until that many tasks are
+eligible, and `min_tasks_timeout` (default 30s, at most 10m) is the longest it
+is held. It is off by default (0).
+
+- Only a job that has never been assigned waits. A job that later has fewer
+  tasks than `min_tasks` is assigned over the tasks it has.
+- The timeout runs from when the job's leader first sees an eligible task.
+  Tasks leaving or restarting do not restart it. A new leader starts its own.
+- When the timeout passes, the assignment is published over whoever is there,
+  the leader logs a warning and `ranger_assigner_min_tasks_timeouts` counts it.
+- While it waits, `GetJobStatus` shows `leader_status.awaiting_tasks`: the
+  count waited for, the eligible tasks, and `publish_by`.
+- With the `kubernetes` membership source, a task is eligible once its endpoint
+  is ready. An application whose Pods only turn Ready once they own ranges
+  never reaches the count, so its first assignment waits out the whole timeout.
+
+Set `min_tasks` to a count that the application's tasks reach on every start,
+not to its largest size.
+
+**Upgrading from v0.8.0.** Do not set `min_tasks` until every server runs the
+new release. A v0.8.0 server ignores it in a write it handles, and once a newer
+one has stored it, v0.8.0 fails `ListJobs`, and `GetJob` and `UpdateJob` of that
+job.
+
+**Rolling the server back to v0.8.0** has the same limit: that release cannot
+read a stored spec with a field it does not know. A job that does not set
+`min_tasks` is stored without it, so there is nothing to do unless some job
+does. If one does, before rolling back:
+
+1. Remove `minTasks` and `minTasksTimeout` from every `RangerJob` that has
+   them. The operator writes them back over a change made only in the database.
+2. Unset them with `UpdateJob` on jobs managed through the API.
+3. Check that this returns no rows:
+
+   ```sql
+   SELECT namespace, name FROM jobs
+   WHERE spec ?| array['min_tasks', 'min_tasks_timeout'];
+   ```
+
+If you have rolled back already and `ListJobs` answers `internal`, run this on
+the database:
+
+```sql
+UPDATE jobs SET spec = spec - 'min_tasks' - 'min_tasks_timeout'
+WHERE spec ?| array['min_tasks', 'min_tasks_timeout'];
+```
+
 ## JobSpec bounds
 
 Every `JobSpec` knob has a floor and a ceiling, checked when the spec is
@@ -164,6 +216,7 @@ config block are held to the same ceilings at startup.
 | `rebalance_interval`                                                                | 1s to 24h                                                                                     | below 1s the leader would rebalance (and fan out a full assignment) almost continuously |
 | `task_ttl`                                                                          | above twice the server's heartbeat interval, at most 1h                                       | a dead task must lose its ranges within the hour                                        |
 | `lease_duration` (LEASED only)                                                      | at least twice the heartbeat interval, at most `task_ttl` − 500ms; fixed at creation          | every lease gets two renewals, and a task past its TTL has already lost its lease       |
+| `min_tasks_timeout` (needs `min_tasks`)                                             | above 0, at most 10m; default 30s                                                             | a new job must not stay unassigned for long                                             |
 | `history_limit`                                                                     | at most 10,000                                                                                | history is kept in Postgres, one full assignment per generation                         |
 | `min_replicas`, `max_replicas`                                                      | at most 16                                                                                    | each replica multiplies the assignment's size and every task's work                     |
 | `balancer_params` ranges per task (`merge_`, `split_`, `bootstrap_ranges_per_task`) | at most 10,000; total ranges at most `max_total_ranges`                                       | bounds the balancer's memory and the assignment's size                                  |

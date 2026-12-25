@@ -30,6 +30,8 @@ const (
 	maxSecretNameLen  = 253
 	maxReplicas       = 255
 
+	maxMinTasksTimeout = 10 * time.Minute
+
 	// MaxKeyNameLen is the longest name Ranger accepts for an API key
 	// (CreateAPIKeyRequest.name).
 	MaxKeyNameLen = 512
@@ -281,6 +283,8 @@ func (rj *RangerJob) Desired(opts Options) (*Desired, error) {
 	}
 	spec.MinReplicas, spec.MaxReplicas = minR, maxR
 
+	spec.MinTasks, spec.MinTasksTimeout = v.minTasks(s)
+
 	spec.RebalanceInterval = v.duration("spec.rebalanceInterval", s.RebalanceInterval, false)
 	spec.TaskTtl = v.duration("spec.taskTTL", s.TaskTTL, false)
 
@@ -363,6 +367,26 @@ func (v *validator) pattern(field, value string, maxLen int, re *regexp.Regexp, 
 	if len(value) > maxLen || !re.MatchString(value) {
 		v.addf("%s %q must be at most %d characters of %s", field, value, maxLen, what)
 	}
+}
+
+// minTasks maps the optional wait of the first assignment.
+func (v *validator) minTasks(s *RangerJobSpec) (uint32, *durationpb.Duration) {
+	var n int32
+	if s.MinTasks != nil {
+		n = *s.MinTasks
+	}
+	if n < 0 {
+		v.addf("spec.minTasks %d must not be negative", n)
+		n = 0
+	}
+	timeout := v.duration("spec.minTasksTimeout", s.MinTasksTimeout, false)
+	if s.MinTasksTimeout != "" && n == 0 {
+		v.addf("spec.minTasksTimeout needs spec.minTasks")
+	}
+	if timeout.AsDuration() > maxMinTasksTimeout {
+		v.addf("spec.minTasksTimeout %s must be at most %s", s.MinTasksTimeout, maxMinTasksTimeout)
+	}
+	return uint32(n), timeout
 }
 
 // replicas maps an optional 1–255 replica count.
