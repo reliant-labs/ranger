@@ -1,6 +1,6 @@
 # Install Ranger on Kubernetes
 
-The chart in [`charts/ranger`](../charts/ranger) runs the Ranger control plane. Your application tasks run separately and register with Ranger through the SDK. The chart does not install Postgres or require Forge on the cluster. This chart is how Ranger is deployed: Forge builds the image and runs the local development environment (`deploy/kcl/dev`), and is not part of the deployment.
+The chart in [`charts/ranger`](../charts/ranger) runs the Ranger control plane. Your application tasks run separately and register with Ranger through the SDK. The chart does not install Postgres or require Forge on the cluster. This chart is how Ranger is deployed: Forge builds the image and runs the local development environment (`deploy/kcl/dev`), and is not part of the deployment. The published image, `ghcr.io/reliant-labs/ranger`, runs on `linux/amd64` and `linux/arm64`.
 
 ## Install
 
