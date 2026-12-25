@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The generated code in `gen/` is part of the root module; import paths are
+  unchanged. `github.com/reliant-labs/ranger/gen` ends with `v0.8.1`, which
+  holds no packages; `v0.8.0` stays as it is. If you require `gen` directly,
+  upgrade with `go get github.com/reliant-labs/ranger@<this release>`, or run
+  `go mod tidy` after bumping `gen`.
+
 ### Fixed
 
 - Python client: `on_change`'s first call has `initial=True` again when the
@@ -25,6 +33,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   migrator creates `NOLOGIN` and Ranger grants nothing, so it is now a warning,
   with what to type, while that role cannot log in; it still fails the run once
   the role can.
+
+- `go install github.com/reliant-labs/ranger/...@<version>` works again. It
+  refused the module because `go.mod` had a `replace` directive.
 
 ### Documentation
 

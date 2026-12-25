@@ -4,7 +4,6 @@ FROM golang:1.27-alpine AS build
 ENV GOTOOLCHAIN=auto GOWORK=off CGO_ENABLED=0
 WORKDIR /src
 COPY go.mod go.sum ./
-COPY gen/go.mod gen/go.sum ./gen/
 RUN go mod download
 COPY . .
 RUN go build -trimpath -o /out/backend ./examples/envoy/backend \
