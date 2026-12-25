@@ -571,3 +571,31 @@ func leavers(events map[int]sim.Event, n, k, round int) []keyspace.TaskID {
 	}
 	return out
 }
+
+// A load window longer than a round still holds measurements made before the
+// last split. A task joining then must get about its share of equal keys, not
+// nearly all of them, and nothing should move back afterwards.
+func TestJoinSoonAfterASplit(t *testing.T) {
+	b, err := balancer.New("weighted-move", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const keys = 16
+	load := sim.Zipf(keys, 0, 0, keys)
+	tr, err := sim.Run(sim.Config{
+		Balancer: b, Workload: load, Tasks: tasksN(2), Rounds: 8, WindowRounds: 4,
+		Events: map[int]sim.Event{1: {Join: tasksN(3)[2:]}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Three tasks and 16 equal keys: 6 on the busiest is 1.125, 8 is 1.5.
+	if imbalance := tr.Rounds[1].Imbalance; imbalance > 1.35 {
+		t.Errorf("imbalance after the join = %.3f, want at most 1.35", imbalance)
+	}
+	for _, r := range tr.Rounds[2:] {
+		if r.Churn > 0.001 {
+			t.Errorf("round %d moved %.4f of the key space after the join", r.Round, r.Churn)
+		}
+	}
+}

@@ -22,7 +22,8 @@
 //   - Load is projected onto ranges by balancer.LoadProfile (uniform density
 //     within a reported range; unreported keys take the mean density) and
 //     split equally among a range's replicas. Utilization is load divided by
-//     task capacity.
+//     task capacity. Load reported on ranges that have since been split is
+//     first divided the way narrower, newer reports measured it (alignLoad).
 //   - Churn is measured in fractions of the key space. A change of a range's
 //     replica set costs width x (replicas gained); a pure replica removal
 //     costs width x lost / (replicas before), the affected share of its
@@ -359,11 +360,16 @@ func (b *Balancer) Balance(in balancer.Input) (balancer.Result, error) {
 	}
 	tasks := balancer.SortedTasks(in.Tasks)
 	minReps, maxReps := balancer.ReplicaBounds(in)
-	prof := balancer.NewLoadProfile(in.Load)
+	load := in.Load
+	if in.Previous != nil {
+		// The window may still hold reports made before ranges were split.
+		load = alignLoad(in.Previous.Ranges, load)
+	}
+	prof := balancer.NewLoadProfile(load)
 	st := newState(tasks, prof, minReps, maxReps)
 	st.replicateAbove, st.unreplicateBelow = b.cfg.ReplicateAbove, b.cfg.UnreplicateBelow
 	if b.cfg.NoiseAware && b.cfg.NoiseMargin > 0 && prof.Measured() {
-		st.samples = balancer.NewSampleProfile(in.Load)
+		st.samples = balancer.NewSampleProfile(load)
 	}
 
 	var rep report

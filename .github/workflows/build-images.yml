@@ -29,6 +29,11 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+      # The Go build cross-compiles; emulation only runs the arm64 stage's
+      # package install and the smoke run below.
+      - uses: docker/setup-qemu-action@v4
+        with:
+          platforms: arm64
       - uses: docker/setup-buildx-action@v4
       - uses: docker/login-action@v4
         with:
@@ -58,6 +63,7 @@ jobs:
           pull: true
           no-cache-filters: production
           push: true
+          platforms: linux/amd64,linux/arm64
           tags: ${{ steps.image.outputs.name }}:${{ steps.image.outputs.tag }}
           build-args: |
             FORGE_VERSION=${{ steps.image.outputs.tag }}
@@ -80,13 +86,34 @@ jobs:
         env:
           IMAGE: ${{ steps.image.outputs.name }}@${{ steps.push.outputs.digest }}
         run: cosign sign --yes "$IMAGE"
+      # The published digest is an index. Each platform is pulled and scanned by
+      # its own manifest digest: Docker cannot hold two platforms of one index
+      # digest, and a scan of an index reads only one of them.
+      - name: Resolve the platform images
+        id: platforms
+        env:
+          NAME: ${{ steps.image.outputs.name }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          set -euo pipefail
+          index=$(docker buildx imagetools inspect --raw "$NAME@$DIGEST")
+          for arch in amd64 arm64; do
+            manifest=$(jq -er --arg arch "$arch" '.manifests[] | select(.platform.os == "linux" and .platform.architecture == $arch) | .digest' <<<"$index")
+            echo "$arch=$NAME@$manifest" >> "$GITHUB_OUTPUT"
+          done
       - name: Verify the image from GHCR by digest
         env:
           IMAGE: ${{ steps.image.outputs.name }}@${{ steps.push.outputs.digest }}
+          AMD64: ${{ steps.platforms.outputs.amd64 }}
+          ARM64: ${{ steps.platforms.outputs.arm64 }}
         run: |
           set -euo pipefail
-          docker pull "$IMAGE"
-          docker run --rm "$IMAGE" version
+          for image in "$AMD64" "$ARM64"; do
+            docker pull "$image"
+            version=$(docker run --rm "$image" version)
+            echo "$version"
+            grep -F "$GITHUB_SHA" <<<"$version" || { echo "the image does not report its commit" >&2; exit 1; }
+          done
           echo "Published $IMAGE" >> "$GITHUB_STEP_SUMMARY"
       - name: Install k3d for the registry smoke test
         env:
@@ -125,10 +152,14 @@ jobs:
           version=$(sed -n 's/^forge_version:[[:space:]]*//p' forge.yaml)
           test -n "$version"
           go install "github.com/reliant-labs/forge/cmd/forge@$version"
-      - name: Scan published digest
+      - name: Scan each published platform
         env:
-          IMAGE: ${{ steps.image.outputs.name }}@${{ steps.push.outputs.digest }}
-        run: forge vuln scan --image "$IMAGE"
+          AMD64: ${{ steps.platforms.outputs.amd64 }}
+          ARM64: ${{ steps.platforms.outputs.arm64 }}
+        run: |
+          set -euo pipefail
+          forge vuln scan --image "$AMD64"
+          forge vuln scan --image "$ARM64"
 
   # Istio's install adds minutes, so its suite runs as its own job after the
   # image is published, in parallel with nothing it could slow down.

@@ -19,11 +19,20 @@ Before tagging `vX.Y.Z`, set `version: X.Y.Z` and `appVersion: "vX.Y.Z"` in `cha
 
 ## Release and verify the Go SDK
 
-`gen/` is a separate Go module. The root checkout's `replace` directive lets contributors build from adjacent generated sources, but **a downstream module ignores that directive**.
+The generated code in `gen/` is part of the root module, so a release is one tag, `vX.Y.Z`. `gen/` stopped being a module of its own after v0.8.0; `go.mod` requires one empty version of it (see `pkg/keyspace/genmodule.go`).
 
-1. After freezing the protobufs, tag the commit containing the generated sources as `gen/vX.Y.Z`. Check that `go list -m github.com/reliant-labs/ranger/gen@vX.Y.Z` resolves on a clean machine (for a private rehearsal, configure Git authentication and `GOPRIVATE=github.com/reliant-labs/ranger`).
-2. Pin `github.com/reliant-labs/ranger/gen vX.Y.Z` in the root `go.mod`, update the sums, and commit. The root source tag must include that pin, not `v0.0.0`. If preparing a vetted public snapshot under the same module path, create and verify the nested tag there too.
-3. From a fresh directory, set `GOWORK=off`, `go mod init example.test/ranger-smoke`, `go get github.com/reliant-labs/ranger@vX.Y.Z`, and compile a small program importing `github.com/reliant-labs/ranger/pkg/routing` and `github.com/reliant-labs/ranger/pkg/rangelet`. Do not add a local replacement. This also works against untagged preview code by substituting its exact commit for the root version once the nested dependency resolves.
+**Once, with the first release after v0.8.0,** also tag that empty version as `gen/v0.8.1`, on the commit `go.mod`'s pseudo-version names, and push both tags together:
+
+```sh
+git tag vX.Y.Z <release commit>
+git tag gen/v0.8.1 08fbc97267ed
+git push --atomic origin vX.Y.Z gen/v0.8.1
+```
+
+The tag keeps that commit for good, and moves projects that require only `gen` on to the root module. Never push it before the root release: `gen@latest` would then hold no packages while no released root has them, and a new project could not resolve them at all. Create no other `gen/` tags.
+
+1. `scripts/check-installable.sh` must pass (CI runs it): `go install …@version` refuses a `go.mod` with a `replace` directive. To build against local code, use an uncommitted `go.work`.
+2. From a fresh directory, set `GOWORK=off`, then run `go install github.com/reliant-labs/ranger/...@vX.Y.Z`. In a module there (`go mod init example.test/ranger-smoke`), `go get github.com/reliant-labs/ranger@vX.Y.Z` and compile a small program importing `github.com/reliant-labs/ranger/pkg/routing` and `github.com/reliant-labs/ranger/pkg/rangelet`. This also works against untagged code with its commit in place of the version.
 
 ## Public launch decision
 

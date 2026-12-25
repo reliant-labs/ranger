@@ -37,3 +37,10 @@ scaffold:
         - deploy/kcl/prod/**
         - benchmarks/**
         - pkg/app/**
+ci:
+    gate:
+        extra_checks:
+            # A replace directive in go.mod once made the released module
+            # impossible to `go install`.
+            - name: installable
+              command: [bash, scripts/check-installable.sh]
