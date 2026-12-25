@@ -204,3 +204,85 @@ jobs:
         env:
           RANGER_TEST_IMAGE: ${{ needs.build-push.outputs.image }}
         run: scripts/test-istio-k3d.sh
+
+  # The chart is a release artifact: published for version tags only, after the
+  # image it names has passed the suites above.
+  publish-chart:
+    name: Publish Helm chart
+    needs: [build-push, istio-k3d]
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.19.0
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Package the chart for this tag
+        id: chart
+        run: |
+          set -euo pipefail
+          meta=$(helm show chart charts/ranger)
+          version=$(sed -n 's/^version: //p' <<<"$meta" | tr -d '"')
+          app_version=$(sed -n 's/^appVersion: //p' <<<"$meta" | tr -d '"')
+          # A chart left at the last release would install that release's image.
+          if [[ "v$version" != "$GITHUB_REF_NAME" || "$app_version" != "$GITHUB_REF_NAME" ]]; then
+            echo "charts/ranger/Chart.yaml has version $version and appVersion $app_version; tag $GITHUB_REF_NAME needs ${GITHUB_REF_NAME#v} and $GITHUB_REF_NAME" >&2
+            exit 1
+          fi
+          helm package charts/ranger --destination dist
+          printf 'version=%s\narchive=dist/ranger-%s.tgz\n' "$version" "$version" >> "$GITHUB_OUTPUT"
+      - name: Push the chart to GHCR
+        id: push
+        env:
+          ARCHIVE: ${{ steps.chart.outputs.archive }}
+          OWNER: ${{ github.repository_owner }}
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          helm registry login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<<"$TOKEN"
+          repository="ghcr.io/${OWNER,,}/charts"
+          pushed=$(helm push "$ARCHIVE" "oci://$repository" 2>&1)
+          echo "$pushed"
+          digest=$(sed -n 's/^Digest: *//p' <<<"$pushed")
+          test -n "$digest"
+          printf 'name=%s/ranger\ndigest=%s\n' "$repository" "$digest" >> "$GITHUB_OUTPUT"
+      - name: Attest the published chart
+        if: ${{ !github.event.repository.private }}
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-name: ${{ steps.push.outputs.name }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+      - name: Install cosign
+        if: ${{ !github.event.repository.private }}
+        uses: sigstore/cosign-installer@v3
+      - name: Sign with GitHub OIDC
+        if: ${{ !github.event.repository.private }}
+        env:
+          CHART: ${{ steps.push.outputs.name }}@${{ steps.push.outputs.digest }}
+        run: cosign sign --yes "$CHART"
+      - name: Verify the chart from GHCR
+        env:
+          NAME: ${{ steps.push.outputs.name }}
+          VERSION: ${{ steps.chart.outputs.version }}
+          PUBLIC: ${{ !github.event.repository.private }}
+        run: |
+          set -euo pipefail
+          chart="oci://$NAME"
+          helm template ranger "$chart" --version "$VERSION" --include-crds --set database.existingSecret=db > rendered.yaml
+          grep -q 'name: rangerjobs.ranger.reliantlabs.io' rendered.yaml
+          grep -q "image: \"ghcr.io/reliant-labs/ranger:$GITHUB_REF_NAME\"" rendered.yaml
+          echo "Published $chart version $VERSION" >> "$GITHUB_STEP_SUMMARY"
+          # A new GHCR package can start private, and only an organization admin
+          # can change that. Warn, since the push itself succeeded.
+          anonymous=$(mktemp -d)
+          if [[ "$PUBLIC" == true ]] && ! HELM_REGISTRY_CONFIG="$anonymous/helm.json" DOCKER_CONFIG="$anonymous" \
+              helm show chart "$chart" --version "$VERSION" >/dev/null; then
+            echo "::warning::$NAME cannot be pulled anonymously; make the package public in the organization's package settings"
+          fi

@@ -13,6 +13,10 @@ Keep the repository and GHCR package private during rehearsal. A version tag tri
 
    This imports the registry image into k3d instead of rebuilding it. On a public release also verify an anonymous pull, and repeat the chart smoke with the release digest. See [Kubernetes install](kubernetes.md) for TLS and database requirements.
 
+## Publish the chart
+
+Before tagging `vX.Y.Z`, set `version: X.Y.Z` and `appVersion: "vX.Y.Z"` in `charts/ranger/Chart.yaml`. The tag's image workflow publishes `oci://ghcr.io/<owner>/charts/ranger`, and refuses a chart that does not match the tag. The first publish creates a new GHCR package: if the workflow warns that it cannot be pulled anonymously, an organization admin has to make the package public.
+
 ## Release and verify the Go SDK
 
 The generated code in `gen/` is part of the root module, so a release is one tag, `vX.Y.Z`. `gen/` stopped being a module of its own after v0.8.0; `go.mod` requires one empty version of it (see `pkg/keyspace/genmodule.go`).

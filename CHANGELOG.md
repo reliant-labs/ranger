@@ -12,6 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **arm64 images.** `ghcr.io/reliant-labs/ranger` is published for
   `linux/arm64` as well as `linux/amd64`, under the same tags.
 
+- **A published Helm chart.** Each release publishes the chart, with the
+  `RangerJob` CRD, to `oci://ghcr.io/reliant-labs/charts/ranger`, signed like
+  the image.
+
 ### Changed
 
 - The generated code in `gen/` is part of the root module; import paths are
