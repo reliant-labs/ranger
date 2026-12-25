@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-25
+
+**Before you upgrade:** apply `charts/ranger/crds` by hand (`helm upgrade`
+never updates CRDs). If you turn on the new bootstrap admin key, read what it
+grants first (under Added). Do not set `min_tasks` until every server runs
+v0.9.0, and unset it before rolling back to v0.8.0
+([the first assignment](docs/concepts.md#the-first-assignment)).
+
 ### Added
 
 - **arm64 images.** `ghcr.io/reliant-labs/ranger` is published for
@@ -18,10 +26,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **A first install needs no `kubectl exec`.** The server registers an admin key
   you make beforehand with the new `ranger apikey generate`
-  (`RANGER_BOOTSTRAP_ADMIN_KEY`, the chart's `bootstrapAdminKey`). Off unless
-  set. **Whoever can write that Secret becomes an admin at the next server
-  restart.** New metric `ranger_bootstrap_admin_key_unusable` counts starts
-  whose key is revoked or expired.
+  (`RANGER_BOOTSTRAP_ADMIN_KEY`, the chart's `bootstrapAdminKey`). It is off
+  unless you set it. **With it, whoever can write that Secret, or the server's
+  Deployment, becomes a Ranger admin at the next server restart.** The server
+  only adds the key: **removing the setting or the Secret does not revoke it**;
+  run `ranger apikey revoke`. New metric `ranger_bootstrap_admin_key_unusable`
+  counts starts whose key is revoked or expired. See
+  [SECURITY.md](SECURITY.md#the-bootstrap-admin-key).
 
 - **`min_tasks` and `min_tasks_timeout`** (`JobSpec` fields 15 and 16;
   `spec.minTasks` and `spec.minTasksTimeout` on a `RangerJob`): hold a job's
@@ -43,7 +54,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The generated code in `gen/` is part of the root module; import paths are
   unchanged. `github.com/reliant-labs/ranger/gen` ends with `v0.8.1`, which
   holds no packages; `v0.8.0` stays as it is. If you require `gen` directly,
-  upgrade with `go get github.com/reliant-labs/ranger@<this release>`, or run
+  upgrade with `go get github.com/reliant-labs/ranger@v0.9.0`, or run
   `go mod tidy` after bumping `gen`.
 
 ### Fixed
@@ -690,7 +701,8 @@ shipped as a private preview; this release adds the following.
 - `ranger sidecar`: a shutdown before the first assignment arrived no longer
   lingers as though every range had moved away.
 
-[Unreleased]: https://github.com/reliant-labs/ranger/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/reliant-labs/ranger/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/reliant-labs/ranger/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/reliant-labs/ranger/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/reliant-labs/ranger/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/reliant-labs/ranger/compare/v0.5.0...v0.6.0
