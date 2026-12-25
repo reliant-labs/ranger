@@ -128,10 +128,10 @@ jobs:
           curl --retry 3 -fsSLO "$base/checksums.txt"
           awk '$2 == "_dist/k3d-linux-amd64" {print $1, " k3d-linux-amd64"}' checksums.txt | sha256sum --check --strict
           sudo install -m 0755 k3d-linux-amd64 /usr/local/bin/k3d
-      - uses: azure/setup-helm@v4
+      - uses: azure/setup-helm@v5
         with:
           version: v3.19.0
-      - uses: azure/setup-kubectl@v4
+      - uses: azure/setup-kubectl@v5
         with:
           version: v1.35.5
       - name: Test the published digest in k3d
@@ -194,10 +194,10 @@ jobs:
           curl --retry 3 -fsSLO "$base/checksums.txt"
           awk '$2 == "_dist/k3d-linux-amd64" {print $1, " k3d-linux-amd64"}' checksums.txt | sha256sum --check --strict
           sudo install -m 0755 k3d-linux-amd64 /usr/local/bin/k3d
-      - uses: azure/setup-helm@v4
+      - uses: azure/setup-helm@v5
         with:
           version: v3.19.0
-      - uses: azure/setup-kubectl@v4
+      - uses: azure/setup-kubectl@v5
         with:
           version: v1.35.5
       - name: Test Istio routing of the published digest in k3d
@@ -215,7 +215,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
-      - uses: azure/setup-helm@v4
+      - uses: azure/setup-helm@v5
         with:
           version: v3.19.0
       - uses: docker/login-action@v4
