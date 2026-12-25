@@ -14,6 +14,7 @@ import (
 	_ "github.com/jackc/pgx/v5/stdlib" // registers the "pgx" sql driver for DATABASE_URL
 	"github.com/spf13/cobra"
 
+	"github.com/reliant-labs/forge/pkg/apikey"
 	"github.com/reliant-labs/forge/pkg/cmdkit"
 	"github.com/reliant-labs/forge/pkg/orm"
 
@@ -119,12 +120,28 @@ func newAPIKeyCmd(_ Deps) *cobra.Command {
 		},
 	}
 
+	generate := &cobra.Command{
+		Use:   "generate",
+		Short: "Print a new key without storing it, for the server's bootstrap admin key",
+		Long: "Print a new, random API key. Nothing is stored and no database is needed. Give it to the server as " +
+			bootstrapKeyEnv + " (the Helm chart's bootstrapAdminKey) and it registers it as an admin key at start.",
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			key, err := apikey.Generate()
+			if err != nil {
+				return err
+			}
+			_, err = fmt.Fprintln(cmd.OutOrStdout(), key)
+			return err
+		},
+	}
+
 	// config.RegisterFlags registers local flags, so each leaf takes the typed
 	// config's flags (--config, --environment, ...) itself.
 	for _, c := range []*cobra.Command{create, list, revoke} {
 		config.RegisterFlags(c)
 	}
-	root.AddCommand(create, list, revoke)
+	root.AddCommand(create, list, revoke, generate)
 	return root
 }
 
