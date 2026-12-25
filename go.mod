@@ -3,6 +3,7 @@ module github.com/reliant-labs/ranger
 go 1.27.5
 
 require (
+	buf.build/gen/go/bufbuild/protovalidate/protocolbuffers/go v1.36.12-20261204210525-474a40234d2e.2
 	buf.build/go/protovalidate v1.4.1
 	connectrpc.com/connect/v2 v2.0.2
 	github.com/cespare/xxhash/v2 v2.3.0
@@ -10,7 +11,7 @@ require (
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/oklog/ulid/v2 v2.1.2
 	github.com/reliant-labs/forge v1.37.0
-	github.com/reliant-labs/ranger/gen v0.8.0
+	github.com/reliant-labs/ranger/gen v0.8.1-0.20261224151135-08fbc97267ed
 	github.com/spf13/cobra v1.10.2
 	github.com/uptrace/bun v1.3.0
 	go.opentelemetry.io/otel v1.48.0
@@ -28,7 +29,6 @@ require (
 )
 
 require (
-	buf.build/gen/go/bufbuild/protovalidate/protocolbuffers/go v1.36.12-20261204210525-474a40234d2e.2 // indirect
 	cel.dev/cel-go v0.33.4 // indirect
 	cel.dev/expr v0.26.0 // indirect
 	connectrpc.com/connect v1.21.1 // indirect
@@ -146,5 +146,3 @@ require (
 	sigs.k8s.io/randfill v1.0.0 // indirect
 	sigs.k8s.io/structured-merge-diff/v6 v6.4.2 // indirect
 )
-
-replace github.com/reliant-labs/ranger/gen => ./gen

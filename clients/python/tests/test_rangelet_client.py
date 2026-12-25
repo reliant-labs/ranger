@@ -156,6 +156,18 @@ def test_on_change_initial_then_changes(owner):
         assert events[1] == ([KeyRange(1 << 62, (1 << 62) + 5)], [KeyRange(1 << 61, 1 << 62)], False)
 
 
+@pytest.mark.parametrize("owned", [[(0, 100)], []])
+def test_on_change_first_call_is_initial_after_refused_streams(adapter, owned):
+    # A backend starts beside its adapter: the first streams fail before any set is sent.
+    adapter.set_owned(owned)
+    adapter.own_watch_failures = 2
+    events = []
+    with RangeletClient(adapter.target) as rl:
+        rl.on_change(lambda a, r, i: events.append((a, r, i)))
+        assert adapter.wait_for(lambda: events)
+        assert events[0] == ([KeyRange(*r) for r in owned], [], True)
+
+
 def test_on_change_late_subscriber_gets_initial_state(owner):
     first, second = [], []
     with RangeletClient(owner.target) as rl:

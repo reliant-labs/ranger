@@ -285,6 +285,10 @@ Retain`) and revokes its keys; an existing job is never taken over without
 | **Membership source**         | `heartbeat` (default); `kubernetes` (the pods behind a Service, from its EndpointSlices)                                                                                             | per job: `JobSpec.membership_source`                                                         |
 | **Store**                     | Postgres, behind `internal/store`                                                                                                                                                    | the interface is the seam for etcd or Kubernetes objects                                     |
 
+`uniform` is a baseline that never rebalances: a task that joins after the job's
+first assignment gets nothing until another leaves. See
+[the balancers](docs/concepts.md#the-weighted-move-balancer).
+
 ## Built with Reliant Forge
 
 Ranger is a [Reliant Forge](https://github.com/reliant-labs/forge) project:

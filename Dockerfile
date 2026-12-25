@@ -46,12 +46,11 @@ WORKDIR /app
 # made the image depend on the builder's disk: a clean CI checkout failed on
 # the COPY because the file does not exist, and a dev machine failed on `go
 # mod download` because the host path does not exist inside the container.
-# go.mod already resolves gen/ through its `replace … => ./gen`, so workspace
+# gen/ is part of this module, so workspace
 # mode buys the image nothing. GOWORK=off makes that true for every RUN below.
 ENV GOWORK=off
 
 COPY go.mod go.sum ./
-COPY gen/go.mod gen/go.sum ./gen/
 
 RUN go mod download
 

@@ -37,6 +37,8 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"math/rand/v2"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -60,6 +62,32 @@ func freePort(t *testing.T) int {
 		t.Fatal(err)
 	}
 	return p
+}
+
+// backendPort is a free loopback port below the ephemeral range (Linux starts
+// at 32768), for a backend or adapter that binds it only after other processes
+// have started: a port from freePort can be taken meanwhile as the source port
+// of one of their outgoing connections ("Address already in use"). taken holds
+// the ports already handed out, which are not bound yet.
+func backendPort(t *testing.T, taken map[int]bool) int {
+	t.Helper()
+	for range 100 {
+		port := 20000 + rand.IntN(10000)
+		if taken[port] {
+			continue
+		}
+		l, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:"+strconv.Itoa(port))
+		if err != nil {
+			continue
+		}
+		if err := l.Close(); err != nil {
+			t.Fatal(err)
+		}
+		taken[port] = true
+		return port
+	}
+	t.Fatal("no free port in 20000-29999")
+	return 0
 }
 
 func projectRoot(t *testing.T) string {
@@ -359,8 +387,9 @@ func TestAdapterEndToEnd(t *testing.T) {
 	// Three Python backends, each with its adapter. The adapter registers
 	// the task when the backend calls Start (server.py does once it serves).
 	backends := make([]*backend, 3)
+	taken := map[int]bool{}
 	for i, name := range []string{"a", "b", "c"} {
-		b := &backend{name: name, port: freePort(t), admin: freePort(t), sockDir: shortDir()}
+		b := &backend{name: name, port: backendPort(t, taken), admin: backendPort(t, taken), sockDir: shortDir()}
 		b.adapter = start(t, "adapter-"+name, []string{"RANGER_API_KEY=" + dataplane}, ranger, "adapter",
 			"--mode", "rangelet", "--ranger", rangerURL, "--job", "kv", "--task-id", name, "--address", b.addr(),
 			"--socket", filepath.Join(b.sockDir, "s"), "--admin-addr", fmt.Sprintf("127.0.0.1:%d", b.admin),
