@@ -14,6 +14,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that starts beside its adapter. It arrived with `initial=False`, or not at
   all when the task owned nothing.
 
+- `weighted-move`: a task joining soon after ranges were split could be given
+  nearly every key, most of which moved back over the following rounds. The
+  load window still held reports on the wide, pre-split ranges, which were read
+  as uniform over them. That load is now divided over the current ranges the
+  way newer reports measured it.
+
 ## [0.8.0] - 2026-12-17
 
 ### Added
