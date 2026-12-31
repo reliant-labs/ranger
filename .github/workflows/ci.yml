@@ -188,7 +188,7 @@ jobs:
         # a linter release adds checks, and `latest` would turn this job red
         # on code nobody changed. Bump it deliberately, with the fixes the new
         # release asks for, in the same commit.
-        uses: golangci/golangci-lint-action@v9
+        uses: golangci/golangci-lint-action@v10
         with:
           version: v2.14.0
           install-only: true
